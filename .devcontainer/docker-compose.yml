@@ -1,0 +1,6 @@
+services:
+  octarr:
+    image: oven/bun:slim
+    volumes:
+      - ..:/workspaces/octarr:cached
+    command: sleep infinity

@@ -1,0 +1,13 @@
+{
+  "id": "claude-code",
+  "version": "1.0.0",
+  "name": "Claude Code CLI (native installer)",
+  "description": "Installs the Claude Code CLI via Anthropic's native installer (no Node.js/npm required). The CLI checks for and applies updates itself, so no separate update step is needed.",
+  "options": {
+    "version": {
+      "type": "string",
+      "default": "stable",
+      "description": "Version to install: 'stable', 'latest', or an exact semver (e.g. 2.1.15)."
+    }
+  }
+}
