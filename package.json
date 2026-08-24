@@ -4,9 +4,15 @@
   "type": "module",
   "private": true,
   "devDependencies": {
-    "@types/bun": "latest"
+    "@types/bun": "latest",
+    "syncpack": "latest"
   },
   "peerDependencies": {
     "typescript": "^5"
+  },
+  "scripts": {
+    "syncpack:fix": "syncpack fix --config .config/syncpack.config.ts",
+    "syncpack:format": "syncpack format --config .config/syncpack.config.ts",
+    "syncpack:lint": "syncpack lint --config .config/syncpack.config.ts"
   }
 }
