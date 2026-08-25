@@ -1,0 +1,9 @@
+pre-push:
+  jobs:
+    - name: lockfile-drift-check
+      run: bun install --frozen-lockfile --dry-run
+
+post-checkout:
+  jobs:
+    - name: sync-deps
+      run: bun install

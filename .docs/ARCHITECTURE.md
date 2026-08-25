@@ -33,7 +33,7 @@ The *arr stack typically runs on homelab hardware — anything from a full serve
 | Bundler | Vite |
 | Tests | Vitest |
 | Lint / format | oxc |
-| Dependency version sync | [syncpack](https://syncpack.dev) — pins React and TanStack Router to one exact version across every workspace package (`.syncpackrc.json`, `bun run syncpack:check` / `syncpack:fix`) |
+| Git hooks | [lefthook](https://lefthook.dev) — pre-commit runs `lint-staged` (fmt/lint on staged files), pre-push checks the lockfile isn't drifted, post-checkout syncs dependencies |
 
 ## Project structure
 

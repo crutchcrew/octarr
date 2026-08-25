@@ -17,6 +17,7 @@
     "syncpack:lint": "syncpack lint --config .config/syncpack.config.ts"
   },
   "devDependencies": {
+    "lefthook": "^2.1.10",
     "syncpack": "^15.3.3",
     "turbo": "^2.10.11"
   }
