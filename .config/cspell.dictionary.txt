@@ -1,3 +1,4 @@
+bunx
 chokepoint
 Elysia
 homelab
@@ -6,6 +7,7 @@ inlines
 jellyfin
 octarr
 oxfmt
+oxlfmt
 oxlint
 prowlarr
 radarr
@@ -14,5 +16,6 @@ seerr
 sonarr
 syncpack
 syncpackrc
+tsgolint
 typesafety
 unconfigured
