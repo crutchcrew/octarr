@@ -1,45 +1,45 @@
 {
-  "name": "octarr",
-  "service": "octarr",
-  "dockerComposeFile": "docker-compose.yml",
-  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
-  "postCreateCommand": "bun install",
-  "mounts": [
-    "source=${localEnv:HOME}${localEnv:USERPROFILE}/.gitconfig,target=/home/bun/.gitconfig,type=bind,readonly",
-    "source=${localEnv:SSH_AUTH_SOCK},target=/ssh-agent,type=bind"
-  ],
-  "remoteEnv": {
-    "SSH_AUTH_SOCK": "/ssh-agent"
-  },
-  "forwardPorts": [8888],
-  "portsAttributes": {
-    "8888": { "label": "octarr dev server" }
-  },
-  "features": {
-    "ghcr.io/devcontainers/features/common-utils:2": {
-      "installZsh": "true",
-      "configureZshAsDefaultShell": "true",
-      "installOhMyZsh": "true",
-      "username": "bun",
-      "upgradePackages": "true"
-    },
+	"name": "octarr",
+	"service": "octarr",
+	"dockerComposeFile": "docker-compose.yml",
+	"workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+	"postCreateCommand": "bun install",
+	"mounts": [
+		"source=${localEnv:HOME}${localEnv:USERPROFILE}/.gitconfig,target=/home/bun/.gitconfig,type=bind,readonly",
+		"source=${localEnv:SSH_AUTH_SOCK},target=/ssh-agent,type=bind"
+	],
+	"remoteEnv": {
+		"SSH_AUTH_SOCK": "/ssh-agent"
+	},
+	"forwardPorts": [8888],
+	"portsAttributes": {
+		"8888": { "label": "octarr dev server" }
+	},
+	"features": {
+		"ghcr.io/devcontainers/features/common-utils:2": {
+			"installZsh": "true",
+			"configureZshAsDefaultShell": "true",
+			"installOhMyZsh": "true",
+			"username": "bun",
+			"upgradePackages": "true"
+		},
 		"ghcr.io/devcontainers/features/github-cli:1": {},
-    "./features/claude-code": {}
-  },
-  "customizations": {
-    "vscode": {
-      "extensions": [
-        "oven.bun-vscode",
-        "oxc-project.oxc",
-        "bradlc.vscode-tailwindcss",
-        "streetsidesoftware.code-spell-checker"
-      ],
-      "settings": {
-        "editor.formatOnSave": true,
-        "oxc.enable": true,
-        "cSpell.enabled": true
-      }
-    }
-  },
-  "remoteUser": "bun"
+		"./features/claude-code": {}
+	},
+	"customizations": {
+		"vscode": {
+			"extensions": [
+				"oven.bun-vscode",
+				"oxc-project.oxc",
+				"bradlc.vscode-tailwindcss",
+				"streetsidesoftware.code-spell-checker"
+			],
+			"settings": {
+				"editor.formatOnSave": true,
+				"oxc.enable": true,
+				"cSpell.enabled": true
+			}
+		}
+	},
+	"remoteUser": "bun"
 }

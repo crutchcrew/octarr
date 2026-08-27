@@ -1,0 +1,5 @@
+{
+	"$schema": "https://www.schemastore.org/tsconfig",
+	"extends": "./src/tsconfig/bun.json",
+	"include": ["src"]
+}

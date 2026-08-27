@@ -1,24 +1,32 @@
 {
-  "name": "octarr",
-  "version": "0.0.1",
-  "type": "module",
-  "workspaces": [
-    "apps/*",
-    "packages/*"
-  ],
-  "packageManager": "bun@1.4.0",
-  "scripts": {
-    "build": "turbo run build",
-    "dev": "turbo run dev",
-    "lint": "turbo run lint",
-    "test": "turbo run test",
-    "syncpack:fix": "syncpack fix --config .config/syncpack.config.ts",
-    "syncpack:format": "syncpack format --config .config/syncpack.config.ts",
-    "syncpack:lint": "syncpack lint --config .config/syncpack.config.ts"
-  },
-  "devDependencies": {
-    "lefthook": "^2.1.10",
-    "syncpack": "^15.3.3",
-    "turbo": "^2.10.11"
-  }
+	"name": "octarr",
+	"version": "0.0.1",
+	"workspaces": [
+		"apps/*",
+		"packages/*"
+	],
+	"type": "module",
+	"scripts": {
+		"build": "turbo run build",
+		"dev": "turbo run dev",
+		"fmt": "turbo run fmt",
+		"fmt:check": "turbo run fmt:check",
+		"lint": "turbo run lint",
+		"lint:fix": "turbo run lint:fix",
+		"prepare": "lefthook install > /dev/null",
+		"syncpack:fix": "syncpack fix --config .config/syncpack.config.ts",
+		"syncpack:format": "syncpack format --config .config/syncpack.config.ts",
+		"syncpack:lint": "syncpack lint --config .config/syncpack.config.ts",
+		"test": "turbo run test",
+		"test:watch": "turbo run test:watch"
+	},
+	"devDependencies": {
+		"@octarr/config": "workspace:*",
+		"lefthook": "^2.1.10",
+		"oxfmt": "^0.65.0",
+		"oxlint": "^1.80.0",
+		"syncpack": "^15.3.3",
+		"turbo": "^2.10.11"
+	},
+	"packageManager": "bun@1.4.0"
 }

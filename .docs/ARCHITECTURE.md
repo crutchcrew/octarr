@@ -21,19 +21,20 @@ The *arr stack typically runs on homelab hardware — anything from a full serve
 
 ## Projected tech stack
 
-| Category | Choice |
-| --- | --- |
-| Monorepo | Turbo |
-| Language | TypeScript (primary); Go or TypeScript for WebAssembly modules; `vercel/scriptc` considered if applicable |
-| Environment | Bun — single process, single container |
-| Host routing | Plain Vite SPA; a single [TanStack Router](https://tanstack.com/router) instance, created by the host, that remotes register their own routes into |
-| Client composition | Module Federation (`@module-federation/vite`) — dynamically loads each configured service's remote into the host's persistent shell; React and TanStack Router are shared singletons, so remotes use the host's live router and context instead of a bridge |
-| API layer | Raw `Bun.serve` catch-all dispatches to a runtime-populated registry; each service's own routes are an [Elysia](https://elysiajs.com) app for schema validation and end-to-end typed clients via Eden Treaty |
-| UI rendering | React (Preact may be considered as a lighter-weight swap) |
-| Bundler | Vite |
-| Tests | Vitest |
-| Lint / format | oxc |
-| Git hooks | [lefthook](https://lefthook.dev) — pre-commit runs `lint-staged` (fmt/lint on staged files), pre-push checks the lockfile isn't drifted, post-checkout syncs dependencies |
+| Category                | Choice                                                                                                                                                                                                                                                      |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Monorepo                | Turbo                                                                                                                                                                                                                                                       |
+| Language                | TypeScript (primary); Go or TypeScript for WebAssembly modules; `vercel/scriptc` considered if applicable                                                                                                                                                   |
+| Environment             | Bun — single process, single container                                                                                                                                                                                                                      |
+| Host routing            | Plain Vite SPA; a single [TanStack Router](https://tanstack.com/router) instance, created by the host, that remotes register their own routes into                                                                                                          |
+| Client composition      | Module Federation (`@module-federation/vite`) — dynamically loads each configured service's remote into the host's persistent shell; React and TanStack Router are shared singletons, so remotes use the host's live router and context instead of a bridge |
+| API layer               | Raw `Bun.serve` catch-all dispatches to a runtime-populated registry; each service's own routes are an [Elysia](https://elysiajs.com) app for schema validation and end-to-end typed clients via Eden Treaty                                                |
+| UI rendering            | React (Preact may be considered as a lighter-weight swap)                                                                                                                                                                                                   |
+| Bundler                 | Vite                                                                                                                                                                                                                                                        |
+| Tests                   | Vitest                                                                                                                                                                                                                                                      |
+| Lint / format           | oxc                                                                                                                                                                                                                                                         |
+| Dependency version sync | [syncpack](https://syncpack.dev) — pins React and TanStack Router to one exact version across every workspace package (`.config/syncpack.config.ts`, `bun run syncpack:lint` / `syncpack:format` / `syncpack:fix`)                                          |
+| Git hooks               | [lefthook](https://lefthook.dev) — pre-commit runs `lint-staged` (fmt/lint on staged files), pre-push checks the lockfile isn't drifted, post-checkout syncs dependencies                                                                                   |
 
 ## Project structure
 
@@ -50,20 +51,18 @@ apps/
   (more)/               # music, books, audiobooks, images, etc. once core services are done
 
 packages/                # shared across all octarr applications
-  config/                # shared config for tooling
-	  oxfmt.config.ts
-	  lint/
-		lint-staged/
-	  ts/                   # strictest tsconfigs for client and server based on @tsconfig/base
-		vite/
-		vitest/
+  config/                # shared config for tooling (oxfmt/oxlint/tsconfig/lint-staged presets)
+                          # see packages/config/README.md for the public exports map — the
+                          # source of truth for its API, not this tree
   lib/
     client/               # client-only utilities
     server/               # server-only utilities
     isomorphic/           # utilities usable on both client and server
   ui/
-    components/          # shared UI component library
-    blocks/               # layouts, generic reusable parts of UI
+    src/
+      components/         # shared UI component library
+      blocks/             # layouts, generic reusable parts of UI
+      utils/              # utilities
 ```
 
 ## apps/host
@@ -90,14 +89,12 @@ The host mounts applications dynamically, based on which services are configured
 The host creates a single [TanStack Router](https://tanstack.com/router) instance. For each configured service, it fetches the remote over Module Federation and has the remote register its own routes and nav menu directly into that instance:
 
 ```tsx
-registerRemotes(
-  configuredServices.map(({ id, remoteEntry }) => ({ name: id, entry: remoteEntry })),
-);
+registerRemotes(configuredServices.map(({ id, remoteEntry }) => ({ name: id, entry: remoteEntry })))
 
 for (const { id, basepath } of configuredServices) {
-  const remote = await loadRemote<ServiceModule>(`${id}/app`);
-  remote.registerRoutes(router, basepath); // remote adds its routeTree under basepath
-  shell.registerNavMenu(id, remote.NavMenu);
+	const remote = await loadRemote<ServiceModule>(`${id}/app`)
+	remote.registerRoutes(router, basepath) // remote adds its routeTree under basepath
+	shell.registerNavMenu(id, remote.NavMenu)
 }
 ```
 
@@ -144,23 +141,31 @@ Each application in the stack implements the full feature set of the original UI
 
 ## packages
 
+### config
+
+Centralizes shared tooling config for the monorepo: `oxfmt`, `oxlint`, `tsconfig`, and `lint-staged` presets, each exposed as an explicit subpath export. There's no `vitest` preset — each package writes its own `vitest.config.ts` directly. Today it only ships client-focused presets (plus a `scripts` preset for tooling/config code); server presets are reserved for a future pass. It's built to be extractable from this monorepo later — a real `exports` map as its only public surface, peer (not bundled) dependencies on every tool it configures, and no relative imports reaching outside the package — see its own README's "Extending & extracting" section for details.
+
 ### ui
 
 UI code shared throughout all applications.
 
 **Stack**
+
 - Base UI — headless component library
 - TailwindCSS — simple and lightweight styling
 
 **Contents**
-- `ui/components` — a simple, lightweight UI library that powers all applications' UI
-- `ui/blocks` — shared layouts and reusable, composable components that render larger portions of UI (see [shadcn/blocks](https://ui.shadcn.com/blocks) for a library serving the same purpose)
+
+- `ui/src/components` — a simple, lightweight UI library that powers all applications' UI
+- `ui/src/blocks` — shared layouts and reusable, composable components that render larger portions of UI (see [shadcn/blocks](https://ui.shadcn.com/blocks) for a library serving the same purpose)
+- `ui/src/utils` — UI-only helpers, e.g. class name composition (`cx`) and variant styling (`createVariants`) on top of `class-variance-authority`/`tailwind-merge`
 
 ### lib
 
 Project-related utilities.
 
 **Contents**
+
 - `lib/client` — client-only utilities
 - `lib/server` — server-only utilities
 - `lib/isomorphic` — utilities usable on both client and server
