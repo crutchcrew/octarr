@@ -1,0 +1,4 @@
+{
+	"extends": "@octarr/config/tsconfig/client",
+	"include": ["src", "tests"]
+}
