@@ -14,9 +14,8 @@
 		"lint": "turbo run lint",
 		"lint:fix": "turbo run lint:fix",
 		"prepare": "lefthook install > /dev/null",
-		"syncpack:fix": "syncpack fix --config .config/syncpack.config.ts",
-		"syncpack:format": "syncpack format --config .config/syncpack.config.ts",
-		"syncpack:lint": "syncpack lint --config .config/syncpack.config.ts",
+		"syncpack:fix": "syncpack fix",
+		"syncpack:lint": "syncpack lint",
 		"test": "turbo run test",
 		"test:watch": "turbo run test:watch"
 	},
@@ -25,6 +24,7 @@
 		"lefthook": "^2.1.10",
 		"oxfmt": "^0.65.0",
 		"oxlint": "^1.80.0",
+		"oxlint-tsgolint": "^7.0.2001",
 		"syncpack": "^15.3.3",
 		"turbo": "^2.10.11"
 	},

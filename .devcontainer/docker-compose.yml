@@ -3,4 +3,5 @@ services:
     image: oven/bun:slim
     volumes:
       - ..:/workspaces/octarr:cached
+      - ../../spate:/workspaces/spate:cached
     command: sleep infinity

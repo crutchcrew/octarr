@@ -1,6 +1,7 @@
 bunx
 chokepoint
 Elysia
+fumadocs
 homelab
 indexarr
 inlines

@@ -1,38 +1,51 @@
 {
-  "name": "@octarr/ui",
-  "version": "0.0.1",
-  "license": "MIT",
-  "author": "Crutch Crew",
-  "type": "module",
-  "exports": {
-    "./components": "./src/components/index.ts",
-    "./blocks": "./src/blocks/index.ts"
-  },
-  "scripts": {
-    "fmt": "oxfmt -c .config/oxfmt.config.ts",
-    "fmt:check": "oxfmt -c .config/oxfmt.config.ts --check",
-    "lint": "oxlint -c .config/oxlint.config.ts --type-aware",
-    "lint:fix": "oxlint -c .config/oxlint.config.ts --type-aware --fix",
-    "test": "vitest run -c .config/vitest.config.ts",
-    "test:watch": "vitest -c .config/vitest.config.ts"
-  },
-  "dependencies": {
-    "@base-ui/react": "^1.7.0",
-    "class-variance-authority": "^0.7.1",
-    "clsx": "^2.1.1",
-    "tailwind-merge": "^3.6.0"
-  },
-  "devDependencies": {
-    "@octarr/config": "workspace:*",
-    "@testing-library/react": "^16.3.2",
-    "oxfmt": "^0.65.0",
-    "oxlint": "^1.80.0",
-    "oxlint-tsgolint": ">=7.0.2001",
-    "typescript": "^7.0.2",
-    "vitest": "^4.1.11"
-  },
-  "peerDependencies": {
-    "@types/react": "^19.2.18",
-    "react": "^19.2.8"
-  }
+	"name": "@octarr/ui",
+	"version": "0.0.1",
+	"license": "MIT",
+	"author": "Crutch Crew",
+	"type": "module",
+	"exports": {
+		"./theme.css": "./src/theme.css",
+		"./components": "./src/components/index.ts",
+		"./blocks": "./src/blocks/index.ts",
+		"./provider": "./src/provider.tsx"
+	},
+	"scripts": {
+		"fmt": "oxfmt",
+		"fmt:check": "oxfmt --check",
+		"lint": "oxlint",
+		"lint:fix": "oxlint --fix",
+		"dev": "ladle serve",
+		"test": "vitest run",
+		"test:watch": "vitest"
+	},
+	"dependencies": {
+		"@base-ui/react": "^1.7.0",
+		"class-variance-authority": "^0.7.1",
+		"clsx": "^2.1.1",
+		"lucide-react": "^1.39.0",
+		"tailwind-merge": "^3.6.0"
+	},
+	"devDependencies": {
+		"@ladle/react": "^5.1.1",
+		"@octarr/config": "workspace:*",
+		"@tailwindcss/vite": "^4",
+		"@testing-library/react": "^16.3.2",
+		"@testing-library/user-event": "^14.6.1",
+		"eslint-plugin-testing-library": "^7.16.2",
+		"oxfmt": "^0.65.0",
+		"oxlint": "^1.80.0",
+		"oxlint-tsgolint": ">=7.0.2001",
+		"typescript": "^7.0.2",
+		"vite": "^6.0.5",
+		"vitest": "^4.1.11"
+	},
+	"peerDependencies": {
+		"@types/react": "^19.2",
+		"@types/react-dom": "^19.2",
+		"react": "^19.2",
+		"react-dom": "^19.2",
+		"tailwindcss": "^4",
+		"typescript": "^7.0"
+	}
 }

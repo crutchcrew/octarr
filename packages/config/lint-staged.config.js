@@ -1,0 +1,1 @@
+src/lint-staged.js

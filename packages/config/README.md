@@ -21,15 +21,15 @@ Combination of code infrastructure tooling with configuration presets.
 
 ```ts
 // oxfmt.config.ts
-import { defineConfig } from "oxfmt"
-import { configs } from "@octarr/config/oxfmt"
+import { defineConfig } from 'oxfmt'
+import { configs } from '@octarr/config/oxfmt'
 export default defineConfig(configs.client)
 ```
 
 ```ts
 // oxlint.config.ts
-import { defineConfig } from "oxlint"
-import { configs } from "@octarr/config/oxlint"
+import { defineConfig } from 'oxlint'
+import { configs } from '@octarr/config/oxlint'
 export default defineConfig(configs.client)
 ```
 
@@ -40,7 +40,7 @@ export default defineConfig(configs.client)
 
 ```js
 // lint-staged.config.js
-export { default } from "@octarr/config/lint-staged"
+export { default } from '@octarr/config/lint-staged'
 ```
 
 ## Dependencies

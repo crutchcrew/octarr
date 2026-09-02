@@ -1,4 +1,4 @@
 {
 	"extends": "@octarr/config/tsconfig/client",
-	"include": ["src", "tests"]
+	"include": ["src", "tests", ".ladle"]
 }

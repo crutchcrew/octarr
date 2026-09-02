@@ -3,7 +3,7 @@
 	"tasks": {
 		"build": {
 			"dependsOn": ["^build"],
-			"outputs": ["dist/**"]
+			"outputs": ["dist/**", ".next/**", "!.next/cache/**"]
 		},
 		"dev": {
 			"cache": false,
@@ -13,6 +13,17 @@
 		"fmt:check": {},
 		"lint": {},
 		"lint:fix": {},
+		"story": {
+			"cache": false,
+			"persistent": true
+		},
+		"story:build": {
+			"outputs": ["build/**"]
+		},
+		"story:preview": {
+			"cache": false,
+			"persistent": true
+		},
 		"test": {},
 		"test:watch": {
 			"cache": false,

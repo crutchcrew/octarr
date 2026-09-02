@@ -12,20 +12,20 @@
 		"./tsconfig/vite": "./src/tsconfig/vite.json"
 	},
 	"scripts": {
-		"fmt": "oxfmt -c .config/oxfmt.config.ts",
-		"lint": "oxlint -c .config/oxlint.config.ts --type-aware --type-check",
-		"lint:fix": "oxlint -c .config/oxlint.config.ts --fix"
+		"fmt": "oxfmt",
+		"fmt:check": "oxfmt --check",
+		"lint": "oxlint",
+		"lint:fix": "oxlint --fix"
 	},
 	"dependencies": {
 		"@tsconfig/bases": "^1.0.27"
 	},
 	"peerDependencies": {
-		"happy-dom": "^20",
+		"eslint-plugin-testing-library": "^7.16",
 		"lint-staged": "^17",
 		"oxfmt": "^0.65",
 		"oxlint": "^1",
-		"oxlint-tsgolint": ">=7",
-		"typescript": "^7",
-		"vitest": "^4.1"
+		"oxlint-tsgolint": "^7",
+		"typescript": "^7"
 	}
 }

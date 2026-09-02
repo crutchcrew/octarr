@@ -1,0 +1,9 @@
+{
+	"editor.defaultFormatter": "oxc.oxc-vscode",
+	"editor.formatOnSave": true,
+	"tailwindCSS.codeLens": true,
+	"tailwindCSS.classFunctions": ["cx", "createVariants"],
+	"files.associations": {
+		"*.css": "tailwindcss"
+	}
+}

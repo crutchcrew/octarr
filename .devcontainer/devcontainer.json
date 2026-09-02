@@ -37,7 +37,13 @@
 			"settings": {
 				"editor.formatOnSave": true,
 				"oxc.enable": true,
-				"cSpell.enabled": true
+				"cSpell.enabled": true,
+				"editor.defaultFormatter": "oxc.oxc-vscode",
+				"tailwindCSS.codeLens": true,
+				"tailwindCSS.classFunctions": ["cx", "createVariants"],
+				"files.associations": {
+					"*.css": "tailwindcss"
+				}
 			}
 		}
 	},

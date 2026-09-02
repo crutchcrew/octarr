@@ -1,14 +1,14 @@
 pre-commit:
   jobs:
-    - name: lint-staged
+    - name: 'Typecheck / Lint / Format'
       run: bunx lint-staged
 
 pre-push:
   jobs:
-    - name: lockfile-drift-check
+    - name: 'Lockfile drift check'
       run: bun install --frozen-lockfile --dry-run
 
 post-checkout:
   jobs:
-    - name: sync-deps
+    - name: 'Sync dependencies'
       run: bun install
