@@ -155,6 +155,12 @@ impl Checkout {
 			checkout.write(file);
 		}
 
+		// What makes the folder a workspace, as the development server looks for one
+		ok(std::fs::write(
+			checkout.root.join("package.json"),
+			"{ \"name\": \"octarr\", \"workspaces\": [\"packages/*\"] }\n",
+		));
+
 		// The package the app depends on, linked where its modules are looked for, and the app
 		// linked there too, as a workspace does with every package it has
 		checkout.link("../../../ui", "packages/app/node_modules/@octarr/ui");
@@ -173,6 +179,20 @@ impl Checkout {
 		}
 
 		ok(std::fs::write(path, format!("what {file} holds\n")));
+	}
+
+	/// Writes a file at `file` in the folder the checkout is in, beside the workspace, and returns
+	/// its place.
+	pub(crate) fn write_beside(&self, file: &str) -> PathBuf {
+		let path = self.outside.join(file);
+
+		if let Some(parent) = path.parent() {
+			ok(std::fs::create_dir_all(parent));
+		}
+
+		ok(std::fs::write(&path, format!("what {file} beside holds\n")));
+
+		path
 	}
 
 	/// Makes `at`, under the workspace, a link that leads to `to`.

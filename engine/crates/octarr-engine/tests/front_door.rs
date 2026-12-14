@@ -2372,6 +2372,102 @@ async fn a_development_server_gives_a_signed_out_visitor_its_modules_and_no_othe
 }
 
 #[tokio::test]
+async fn a_development_server_follows_no_link_out_of_its_workspace() {
+	let dir = scratch().canonicalize().unwrap_or_else(|e| panic!("{e}"));
+	// Another checkout beside this one, with a source file of its own
+	let other = scratch().canonicalize().unwrap_or_else(|e| panic!("{e}"));
+	std::fs::create_dir_all(other.join("src")).unwrap_or_else(|e| panic!("{e}"));
+	std::fs::write(
+		other.join("src").join("secret.ts"),
+		"export const secret = 1\n",
+	)
+	.unwrap_or_else(|e| panic!("{e}"));
+	std::fs::create_dir_all(dir.join("src")).unwrap_or_else(|e| panic!("{e}"));
+	std::fs::create_dir_all(dir.join("node_modules")).unwrap_or_else(|e| panic!("{e}"));
+	std::fs::write(dir.join("src").join("page.js"), "export default 1\n")
+		.unwrap_or_else(|e| panic!("{e}"));
+	// Links in this workspace's source directories that lead into the other one
+	std::os::unix::fs::symlink(&other, dir.join("node_modules").join("other"))
+		.unwrap_or_else(|e| panic!("{e}"));
+	std::os::unix::fs::symlink(
+		other.join("src").join("secret.ts"),
+		dir.join("src").join("secret.ts"),
+	)
+	.unwrap_or_else(|e| panic!("{e}"));
+
+	let engine = Engine::start_in(dir.clone(), &[("OCTARR_WEB_DEV", "1")], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let session = engine.session().map(str::to_owned);
+
+	let (status, body) = raw_get(&engine, "/src/page.js", None).await;
+	assert_eq!((status, body.as_str()), (200, "export default 1\n"));
+
+	for target in [
+		"/node_modules/other/src/secret.ts".to_owned(),
+		"/@id/node_modules/other/src/secret.ts".to_owned(),
+		"/src/secret.ts".to_owned(),
+		format!("/@fs{}/node_modules/other/src/secret.ts", dir.display()),
+		format!("/@fs{}/src/secret.ts", other.display()),
+	] {
+		let (status, body) = raw_get(&engine, &target, None).await;
+
+		assert_eq!((status, body.as_str()), (303, ""), "{target}");
+	}
+
+	// This web process would have handed the file over: signed in, the request reaches it
+	let (status, body) = raw_get(
+		&engine,
+		"/node_modules/other/src/secret.ts",
+		session.as_deref(),
+	)
+	.await;
+	assert_eq!((status, body.as_str()), (200, "export const secret = 1\n"));
+}
+
+#[tokio::test]
+async fn a_development_server_keeps_a_backup_made_after_the_start_under_a_modules_name() {
+	let dir = scratch().canonicalize().unwrap_or_else(|e| panic!("{e}"));
+	let backups = dir.join("data").join("backups");
+	std::fs::create_dir_all(dir.join("src")).unwrap_or_else(|e| panic!("{e}"));
+
+	let engine = Engine::start_in(dir.clone(), &[("OCTARR_WEB_DEV", "1")], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let session = engine.session().map(str::to_owned);
+
+	// A backup written while the engine runs, and a second name for it among the modules that
+	// says nothing of a database
+	std::fs::create_dir_all(&backups).unwrap_or_else(|e| panic!("{e}"));
+	let backup = backups.join("octarr-2026-02-01T00-00-00Z.db");
+	std::fs::write(&backup, "SQLite format 3\0 of a backup").unwrap_or_else(|e| panic!("{e}"));
+	std::fs::hard_link(&backup, dir.join("src").join("later.ts")).unwrap_or_else(|e| panic!("{e}"));
+
+	for target in [
+		"/src/later.ts".to_owned(),
+		"/@id/src/later.ts".to_owned(),
+		format!("/@fs{}/src/later.ts", dir.display()),
+	] {
+		let (status, body) = raw_get(&engine, &target, None).await;
+
+		assert_eq!(
+			(status, body.get(..16).unwrap_or(&body)),
+			(303, ""),
+			"{target}"
+		);
+	}
+
+	// This web process would have handed the file over: signed in, the request reaches it
+	let (status, body) = raw_get(&engine, "/src/later.ts", session.as_deref()).await;
+	assert_eq!(status, 200);
+	assert!(
+		body.starts_with("SQLite format 3\0"),
+		"{:?}",
+		body.get(..32)
+	);
+}
+
+#[tokio::test]
 async fn a_development_server_keeps_the_database_whatever_it_is_called() {
 	// A database among the source files and under a name of its own, as the settings allow
 	let dir = scratch().canonicalize().unwrap_or_else(|e| panic!("{e}"));

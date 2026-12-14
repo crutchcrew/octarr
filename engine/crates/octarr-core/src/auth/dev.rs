@@ -8,10 +8,10 @@
 //! that directory by default.
 //!
 //! So a request passes here only when it is one of the few modules the two pages ask for by a
-//! name that is no file's, or when the file it names is, as the disk resolves it, in a source
-//! directory and nothing the engine keeps.
+//! name that is no file's, or when the file it names is, as the disk resolves it, inside the
+//! workspace and in a source directory of it, and is nothing the engine keeps.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs::Metadata;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -38,6 +38,18 @@ const UNDER_DIRECTORY: [&str; 2] = ["/src/", "/node_modules/"];
 
 /// The directories whose files are modules: a package's source, and what it depends on.
 const SOURCE_DIRECTORIES: [&str; 2] = ["src", "node_modules"];
+
+/// Files whose presence makes a directory a workspace's root, as the development server looks
+/// for one. A `package.json` with a `workspaces` field does too.
+const WORKSPACE_FILES: [&str; 2] = ["pnpm-workspace.yaml", "lerna.json"];
+
+/// How deep the walk of the backup directory goes below it. The backup job writes its copies
+/// straight into it; the room below is for what an operator keeps there.
+const BACKUP_DEPTH: usize = 4;
+
+/// How many entries the walk of the backup directory reads before it gives up and takes the file
+/// for a backup.
+const BACKUP_ENTRIES: usize = 4096;
 
 /// What the name of a database ends in by default, and what the copies the backup job writes
 /// carry inside theirs.
@@ -67,6 +79,9 @@ fn id_at(path: &Path) -> Option<FileId> {
 #[derive(Debug, Clone)]
 pub struct DevServer {
 	dir: PathBuf,
+	/// The workspace the server's directory is in, as the disk resolves it. `None` when the
+	/// directory isn't there: then no file is a module.
+	root: Option<PathBuf>,
 	database: PathBuf,
 	backup_dir: PathBuf,
 }
@@ -75,9 +90,15 @@ impl DevServer {
 	/// A server that runs in `dir`, beside an engine that keeps its database at `database` and
 	/// the backups of it in `backup_dir`.
 	#[must_use]
-	pub const fn new(dir: PathBuf, database: PathBuf, backup_dir: PathBuf) -> Self {
+	pub fn new(dir: PathBuf, database: PathBuf, backup_dir: PathBuf) -> Self {
+		let root = dir
+			.canonicalize()
+			.ok()
+			.map(|dir| workspace_root(&dir).to_path_buf());
+
 		Self {
 			dir,
+			root,
 			database,
 			backup_dir,
 		}
@@ -107,6 +128,7 @@ impl DevServer {
 		found.is_file()
 			&& !is_database_name(&file)
 			&& !self.is_database(&found)
+			&& !self.is_backup(&file, &found)
 			&& self.is_source(&file)
 	}
 
@@ -150,41 +172,118 @@ impl DevServer {
 			.any(|kept| id_at(&kept) == Some(id_of(found)))
 	}
 
-	/// Whether `file` is in a source directory, and not among the backups.
-	///
-	/// The directories are counted from the file up to the first one the server's own directory
-	/// is in, or is: a checkout under `~/src` doesn't make everything in it source.
+	/// Whether `file`, as the disk resolves it, is inside the workspace and in a source
+	/// directory of it. Only the directories between the workspace's root and the file count:
+	/// a checkout under `~/src` doesn't make everything in it source, and a link that leads out
+	/// of the workspace, into a `src` of some other checkout, leads to no module.
 	fn is_source(&self, file: &Path) -> bool {
-		let own: Vec<FileId> = self.dir.ancestors().filter_map(id_at).collect();
-		let backups = id_at(&self.backup_dir);
-		let mut left = false;
-		let mut in_source = false;
+		let Some(inside) = self
+			.root
+			.as_deref()
+			.and_then(|root| file.strip_prefix(root).ok())
+		else {
+			return false;
+		};
 
-		for directory in file.ancestors().skip(1) {
-			let Some(id) = id_at(directory) else {
-				return false;
-			};
+		inside.parent().is_some_and(|directories| {
+			directories.components().any(|directory| {
+				directory
+					.as_os_str()
+					.to_str()
+					.is_some_and(|name| SOURCE_DIRECTORIES.contains(&name))
+			})
+		})
+	}
 
-			if backups == Some(id) {
-				return false;
-			}
+	/// Whether `file` is a backup: in the backup directory, or, under another name, the same
+	/// file as one in it, including those the backup job wrote after the engine started.
+	fn is_backup(&self, file: &Path, found: &Metadata) -> bool {
+		let Some(backups) = id_at(&self.backup_dir) else {
+			// No backup directory, no backups
+			return false;
+		};
 
-			left = left || own.contains(&id);
-
-			if !left && is_named(directory, &SOURCE_DIRECTORIES) {
-				in_source = true;
-			}
+		if file
+			.ancestors()
+			.skip(1)
+			.any(|directory| id_at(directory) == Some(backups))
+		{
+			return true;
 		}
 
-		in_source
+		// A file with one name has no other, and its one name is not in the backup directory
+		found.nlink() > 1 && holds(&self.backup_dir, id_of(found))
 	}
 }
 
-fn is_named(directory: &Path, names: &[&str]) -> bool {
-	directory
-		.file_name()
-		.and_then(OsStr::to_str)
-		.is_some_and(|name| names.contains(&name))
+/// Whether the directory `dir`, or one under it, holds the file `wanted` under some name.
+///
+/// The walk follows no link, goes [`BACKUP_DEPTH`] directories down and reads at most
+/// [`BACKUP_ENTRIES`] entries. Where it can't see everything (a directory it can't read, more
+/// than that to read) the answer is yes: a module is refused rather than a backup handed out.
+fn holds(dir: &Path, wanted: FileId) -> bool {
+	let mut left = BACKUP_ENTRIES;
+	let mut pending = vec![(dir.to_path_buf(), 0)];
+
+	while let Some((directory, depth)) = pending.pop() {
+		let Ok(entries) = std::fs::read_dir(&directory) else {
+			return true;
+		};
+
+		for entry in entries {
+			let Some(next) = left.checked_sub(1) else {
+				return true;
+			};
+			left = next;
+
+			let Ok(entry) = entry else {
+				return true;
+			};
+			// Of the entry itself: a link is not followed
+			let Ok(metadata) = entry.metadata() else {
+				return true;
+			};
+
+			if metadata.is_file() && id_of(&metadata) == wanted {
+				return true;
+			}
+
+			if metadata.is_dir() {
+				if depth >= BACKUP_DEPTH {
+					return true;
+				}
+
+				pending.push((entry.path(), depth + 1));
+			}
+		}
+	}
+
+	false
+}
+
+/// The root of the workspace `dir` is in, the way the development server finds it: the nearest
+/// directory, `dir` included, with a workspace file or a `package.json` that lists workspaces.
+/// Without one it is `dir` itself.
+fn workspace_root(dir: &Path) -> &Path {
+	dir.ancestors()
+		.find(|directory| {
+			WORKSPACE_FILES
+				.iter()
+				.any(|name| directory.join(name).is_file())
+				|| lists_workspaces(&directory.join("package.json"))
+		})
+		.unwrap_or(dir)
+}
+
+fn lists_workspaces(manifest: &Path) -> bool {
+	std::fs::read(manifest)
+		.ok()
+		.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+		.is_some_and(|manifest| {
+			manifest
+				.get("workspaces")
+				.is_some_and(|workspaces| !workspaces.is_null())
+		})
 }
 
 /// Whether `file` is called like a database, a file SQLite keeps beside one, or a copy of one:

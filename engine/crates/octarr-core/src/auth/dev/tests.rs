@@ -178,6 +178,136 @@ fn the_database_is_kept_wherever_it_is_and_whatever_it_is_called() {
 }
 
 #[test]
+fn a_link_out_of_the_workspace_leads_to_no_module() {
+	let checkout = Checkout::new();
+	// Another checkout beside this one, with source files of its own
+	let other = checkout.write_beside("other/packages/app/src/secret.ts");
+	checkout.write_beside("other/node_modules/x/index.js");
+	let other_root = other.ancestors().nth(4).map_or_default(Path::to_path_buf);
+
+	// Links inside this workspace's source directories that lead into it
+	crate::auth::testing::ok(std::os::unix::fs::symlink(
+		&other_root,
+		checkout.app.join("node_modules/other"),
+	));
+	crate::auth::testing::ok(std::os::unix::fs::symlink(
+		&other,
+		checkout.app.join("src/secret.ts"),
+	));
+
+	let dev = checkout.dev();
+	let outside = [
+		owned(&[
+			"/node_modules/other/packages/app/src/secret.ts",
+			"/node_modules/other/node_modules/x/index.js",
+			"/@id/node_modules/other/packages/app/src/secret.ts",
+			"/src/secret.ts",
+			"/@id/src/secret.ts",
+		]),
+		vec![
+			checkout.placed("packages/app/node_modules/other/packages/app/src/secret.ts"),
+			checkout.placed("packages/app/src/secret.ts"),
+			format!("/@fs{}", other.display()),
+		],
+	]
+	.concat();
+
+	assert_eq!(wrong(&dev, false, &outside), Vec::<&str>::new());
+	// A link that stays inside the workspace leads to its source still
+	assert!(dev.opens("/node_modules/@octarr/ui/src/components/field/field.astro"));
+}
+
+#[test]
+fn a_backup_made_after_the_start_is_kept_under_any_other_name() {
+	let checkout = Checkout::new();
+	let dev = checkout.dev();
+	let backups = checkout.app.join("data/backups");
+
+	// The backup job's copies, written once the server runs, straight in and one folder down
+	for (backup, module) in [
+		("octarr-2026-02-01T00-00-00Z.db", "src/lib/later.ts"),
+		("kept/monday.copy", "src/lib/monday.ts"),
+	] {
+		let path = backups.join(backup);
+		crate::auth::testing::ok(std::fs::create_dir_all(path.parent().unwrap_or(&backups)));
+		crate::auth::testing::ok(std::fs::write(&path, "SQLite format 3\0 of a backup"));
+		// A second name for it among the modules, which says nothing of a database
+		crate::auth::testing::ok(std::fs::hard_link(&path, checkout.app.join(module)));
+	}
+
+	let kept = owned(&[
+		"/src/lib/later.ts",
+		"/src/lib/monday.ts",
+		"/@id/src/lib/later.ts",
+		"/node_modules/app/src/lib/monday.ts",
+	]);
+
+	assert_eq!(wrong(&dev, false, &kept), Vec::<&str>::new());
+	assert!(!dev.opens(&checkout.placed("packages/app/src/lib/later.ts")));
+	// A module with two names, neither of them a backup, is a module still
+	crate::auth::testing::ok(std::fs::hard_link(
+		checkout.app.join("src/main.css"),
+		checkout.app.join("src/copy.css"),
+	));
+	assert!(dev.opens("/src/main.css"));
+	assert!(dev.opens("/src/copy.css"));
+}
+
+#[test]
+fn a_backup_directory_too_big_to_read_keeps_every_file_with_two_names() {
+	let checkout = Checkout::new();
+	let backups = checkout.app.join("data/backups");
+
+	for index in 0..=BACKUP_ENTRIES {
+		crate::auth::testing::ok(std::fs::write(backups.join(format!("{index}.copy")), ""));
+	}
+
+	crate::auth::testing::ok(std::fs::hard_link(
+		checkout.app.join("src/main.css"),
+		checkout.app.join("src/copy.css"),
+	));
+
+	let dev = checkout.dev();
+
+	// It can't tell, so it refuses; a file with one name needs no walk
+	assert!(!dev.opens("/src/copy.css"));
+	assert!(dev.opens("/src/lib/passkey-json.ts"));
+}
+
+#[test]
+fn a_backup_directory_too_deep_to_read_keeps_every_file_with_two_names() {
+	let checkout = Checkout::new();
+	let deep = (0..=BACKUP_DEPTH).fold(checkout.app.join("data/backups"), |dir, level| {
+		dir.join(level.to_string())
+	});
+	crate::auth::testing::ok(std::fs::create_dir_all(deep));
+	crate::auth::testing::ok(std::fs::hard_link(
+		checkout.app.join("src/main.css"),
+		checkout.app.join("src/copy.css"),
+	));
+
+	let dev = checkout.dev();
+
+	assert!(!dev.opens("/src/copy.css"));
+	assert!(dev.opens("/src/lib/passkey-json.ts"));
+}
+
+#[test]
+fn the_walk_of_the_backups_follows_no_link() {
+	let checkout = Checkout::new();
+	// A link in the backup directory to the source: what it leads to is no backup
+	checkout.link("../../src", "packages/app/data/backups/source");
+	crate::auth::testing::ok(std::fs::hard_link(
+		checkout.app.join("src/main.css"),
+		checkout.app.join("src/copy.css"),
+	));
+
+	let dev = checkout.dev();
+
+	assert!(dev.opens("/src/copy.css"));
+}
+
+#[test]
 fn a_file_named_like_a_database_is_kept_though_no_setting_names_it() {
 	let checkout = Checkout::new();
 

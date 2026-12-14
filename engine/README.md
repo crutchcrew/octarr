@@ -200,15 +200,21 @@ links lead there. So a signed-out request passes only when it is
   `/@vite/client`, `/@id/__x00__astro:toolbar:internal` and
   `/@id/astro/runtime/client/dev-toolbar/entrypoint.js`; or
 - under `/@fs/`, `/@id/`, `/src/` or `/node_modules/`, and the file it names is there and is, as
-  the disk resolves it, in a `src` or `node_modules` directory. The directories count from the
-  file up to the first one the server's own directory is in, so a checkout under `~/src` makes
-  nothing source, and a link from `node_modules` to a package counts for where it leads.
+  the disk resolves it, inside the workspace and in a `src` or `node_modules` directory of it.
+  The workspace is found as the development server finds it: the nearest folder up from the web
+  directory with a `package.json` that lists workspaces (or a `pnpm-workspace.yaml` or
+  `lerna.json`), else the web directory. Only the directories between that root and the file
+  count, so a checkout under `~/src` makes nothing source, and a link counts for where it leads:
+  into a package of the workspace it does, into another checkout it doesn't.
 
 The database is never such a file: not the one at `OCTARR_DATABASE_PATH`, not what SQLite keeps
 beside it (`-wal`, `-shm`, `-journal`), nothing in `OCTARR_BACKUP_DIR`, whatever they are called
 and by whatever link or second name they are reached, and no other file named like a database
-(`.db`). An escape of `;?:@&=+$,#` in such a path is refused too: the server's handlers
-disagree on which file it names.
+(`.db`). For a file with more than one name, the backup directory is read at each request, so a
+backup the job writes later is known too. That walk follows no link, goes four folders down and
+reads 4096 entries at most; where it can't see everything, the file is refused. An escape of
+`;?:@&=+$,#` in such a path is refused too: the server's handlers disagree on which file it
+names.
 
 That still opens the source tree to whoever reaches the port, so the engine refuses to start
 with the switch unless `OCTARR_HOST` is a loopback address, `OCTARR_TRUST_PROXY` is unset and
