@@ -119,7 +119,7 @@ impl Credential {
 	fn excerpt(&self, text: &[u8]) -> String {
 		secret::scrub_start(text, &self.secrets(), ERROR_TEXT_CHARS)
 			.chars()
-			.map(|c| if c.is_control() { ' ' } else { c })
+			.map(|c| if breaks_a_line(c) { ' ' } else { c })
 			.take(ERROR_TEXT_CHARS)
 			.collect::<String>()
 			.trim()
@@ -184,6 +184,13 @@ fn percent_encoded(text: &str) -> String {
 			}
 		})
 		.collect()
+}
+
+/// Whether `c` would start a new line, or do something else than print, where an error is
+/// shown. Unicode's line and paragraph separators are not control characters, and break a line
+/// as one does.
+const fn breaks_a_line(c: char) -> bool {
+	c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
 /// What a Basic credential sends after the word `Basic`.

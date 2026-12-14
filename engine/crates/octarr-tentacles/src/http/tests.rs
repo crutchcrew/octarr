@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use octarr_core::actions::WritePermit;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
 
 use super::*;
 use crate::Instant;
@@ -29,20 +31,28 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// The API key every test client sends. The redaction test searches for it.
 const KEY: &str = "k3y-5f0c9a1e77b24d6a";
 
-/// A server and the requests it has read.
+/// A server and the requests it has read. It stops accepting when it is dropped, and what it
+/// was given to answer with goes once the last answer is written.
 struct Server {
 	address: SocketAddr,
 	requests: Arc<Mutex<Vec<String>>>,
+	accepting: JoinHandle<()>,
 }
 
 impl Server {
 	/// Starts a server that reads each request whole and answers it with `reply`.
-	async fn replying(reply: &'static [u8]) -> std::io::Result<Self> {
-		Self::start(move |mut stream, requests| async move {
-			if let Some(request) = read_request(&mut stream).await {
-				lock(&requests).push(request);
-				let _ = stream.write_all(reply).await;
-				let _ = stream.shutdown().await;
+	async fn replying(reply: impl AsRef<[u8]> + Send + Sync + 'static) -> std::io::Result<Self> {
+		let reply = Arc::new(reply);
+
+		Self::start(move |mut stream, requests| {
+			let reply = Arc::clone(&reply);
+
+			async move {
+				if let Some(request) = read_request(&mut stream).await {
+					lock(&requests).push(request);
+					let _ = stream.write_all((*reply).as_ref()).await;
+					let _ = stream.shutdown().await;
+				}
 			}
 		})
 		.await
@@ -59,13 +69,17 @@ impl Server {
 		let requests = Arc::new(Mutex::new(Vec::new()));
 		let seen = Arc::clone(&requests);
 
-		tokio::spawn(async move {
+		let accepting = tokio::spawn(async move {
 			while let Ok((stream, _)) = listener.accept().await {
 				tokio::spawn(behave(stream, Arc::clone(&seen)));
 			}
 		});
 
-		Ok(Self { address, requests })
+		Ok(Self {
+			address,
+			requests,
+			accepting,
+		})
 	}
 
 	fn requests(&self) -> Vec<String> {
@@ -84,6 +98,12 @@ impl Server {
 
 	fn client(&self, connector: &Connector) -> Result<Client, Error> {
 		Ok(connector.client(TentacleId::new(Kind::Sonarr, "main"), self.settings()?))
+	}
+}
+
+impl Drop for Server {
+	fn drop(&mut self) {
+		self.accepting.abort();
 	}
 }
 
@@ -378,11 +398,8 @@ async fn a_refusal_is_auth_as_soon_as_its_headers_arrive() -> TestResult {
 async fn a_credential_that_lies_across_the_cut_of_an_error_body_leaves_nothing() -> TestResult {
 	// The key starts five characters before the place where the body is cut
 	let filler = "x".repeat(195);
-	let reply: &'static str = Box::leak(
-		format!("HTTP/1.1 500 Oops\r\nconnection: close\r\n\r\n{filler}{KEY} and more")
-			.into_boxed_str(),
-	);
-	let server = Server::replying(reply.as_bytes()).await?;
+	let reply = format!("HTTP/1.1 500 Oops\r\nconnection: close\r\n\r\n{filler}{KEY} and more");
+	let server = Server::replying(reply).await?;
 	let client = server.client(&Connector::new()?)?;
 
 	let result = client.send(Request::get("/"), far()).await;
@@ -482,14 +499,11 @@ async fn a_status_the_request_accepts_is_an_answer_and_no_failure() -> TestResul
 #[tokio::test]
 async fn does_not_follow_a_redirect() -> TestResult {
 	let target = Server::replying(OK_JSON).await?;
-	let reply: &'static str = Box::leak(
-		format!(
-			"HTTP/1.1 302 Found\r\nlocation: http://{}/login\r\ncontent-length: 0\r\n\r\n",
-			target.address
-		)
-		.into_boxed_str(),
+	let reply = format!(
+		"HTTP/1.1 302 Found\r\nlocation: http://{}/login\r\ncontent-length: 0\r\n\r\n",
+		target.address
 	);
-	let server = Server::replying(reply.as_bytes()).await?;
+	let server = Server::replying(reply).await?;
 	let client = server.client(&Connector::new()?)?;
 
 	let result = client.send(Request::get("/"), far()).await;
@@ -592,25 +606,18 @@ async fn refuses_a_body_over_the_size_cap() -> TestResult {
 #[tokio::test]
 async fn no_error_or_config_output_holds_the_credential() -> TestResult {
 	// An app that echoes the key back wherever it can
-	let echo_status: &'static str = Box::leak(
-		format!("HTTP/1.1 500 Oops\r\nconnection: close\r\n\r\nbad key {KEY} in /api/{KEY}")
-			.into_boxed_str(),
-	);
-	let echo_json: &'static str = Box::leak(
-		format!("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{{\"version\": {KEY}}}")
-			.into_boxed_str(),
-	);
-	let echo_type: &'static str = Box::leak(
-		format!("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{{\"version\": [\"{KEY}\"]}}")
-			.into_boxed_str(),
-	);
+	let echo_status =
+		format!("HTTP/1.1 500 Oops\r\nconnection: close\r\n\r\nbad key {KEY} in /api/{KEY}");
+	let echo_json = format!("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{{\"version\": {KEY}}}");
+	let echo_type =
+		format!("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{{\"version\": [\"{KEY}\"]}}");
 	let connector = Connector::new()?;
 	let permit = WritePermit::for_tests();
 	let mut outputs = Vec::new();
 	let mut errors = Vec::new();
 
 	for reply in [echo_status, echo_json, echo_type] {
-		let server = Server::replying(reply.as_bytes()).await?;
+		let server = Server::replying(reply).await?;
 		let client = server.client(&connector)?;
 		// A caller that wrongly puts the key in the query, a form field and a JSON body
 		let request = Request::write(&permit, Method::POST, "/api/v3/command")
@@ -1133,13 +1140,10 @@ async fn sends_a_basic_credential_a_header_and_json_and_reads_a_header_of_the_an
 #[tokio::test]
 async fn a_basic_credential_is_scrubbed_as_it_is_and_as_the_header_carries_it() -> TestResult {
 	let token = basic("octarr");
-	let reply: &'static str = Box::leak(
-		format!(
-			"HTTP/1.1 500 Oops\r\nconnection: close\r\n\r\nheader Basic {token} of octarr:{KEY}"
-		)
-		.into_boxed_str(),
+	let reply = format!(
+		"HTTP/1.1 500 Oops\r\nconnection: close\r\n\r\nheader Basic {token} of octarr:{KEY}"
 	);
-	let server = Server::replying(reply.as_bytes()).await?;
+	let server = Server::replying(reply).await?;
 	let settings = basic_settings(&server, "octarr")?;
 	let shown = format!("{settings:?}");
 	let client = Connector::new()?.client(TentacleId::new(Kind::Transmission, "main"), settings);
@@ -1268,14 +1272,11 @@ async fn every_kind_of_credential_is_scrubbed_however_an_app_spells_it() -> Test
 	let mut rows = Vec::new();
 
 	for (kind, credential, forms) in kinds {
-		let reply: &'static str = Box::leak(
-			format!(
-				"HTTP/1.1 500 Oops\r\nconnection: close\r\n\r\n{filler}{} and more",
-				forms[2]
-			)
-			.into_boxed_str(),
+		let reply = format!(
+			"HTTP/1.1 500 Oops\r\nconnection: close\r\n\r\n{filler}{} and more",
+			forms[2]
 		);
-		let server = Server::replying(reply.as_bytes()).await?;
+		let server = Server::replying(reply).await?;
 		let settings = Settings::new(&format!("http://{}", server.address), credential)?;
 		let client = Connector::new()?.client(TentacleId::new(Kind::Sonarr, "main"), settings);
 
@@ -1304,6 +1305,73 @@ async fn every_kind_of_credential_is_scrubbed_however_an_app_spells_it() -> Test
 			"{kind}"
 		);
 	}
+	Ok(())
+}
+
+/// What an app sent is kept as one line. Unicode's line and paragraph separators break a line
+/// as a newline does, and are not control characters.
+#[tokio::test]
+async fn the_text_of_an_app_in_an_error_is_one_line() -> TestResult {
+	let text = "one\u{2028}two\u{2029}three\r\nfour\tfive";
+	let server = Server::replying(format!(
+		"HTTP/1.1 500 Oops\r\nconnection: close\r\n\r\n{text}"
+	))
+	.await?;
+	let client = server.client(&Connector::new()?)?;
+
+	let status = client.send(Request::get("/"), far()).await;
+	let decoded = client.redact(Error::Decode(format!("{text}\u{2028}")));
+
+	assert_eq!(
+		status,
+		Err(Error::Status {
+			code: 500,
+			body: "one two three  four five".to_owned(),
+		})
+	);
+	assert_eq!(
+		decoded,
+		Error::Decode("one two three  four five".to_owned())
+	);
+	Ok(())
+}
+
+/// A test server owns what it answers with, and lets go of it once it is dropped: a test that
+/// answers with megabytes does not keep them for the rest of the run.
+#[tokio::test]
+async fn a_test_server_lets_go_of_its_reply_when_it_is_dropped() -> TestResult {
+	struct Reply(Vec<u8>, Arc<AtomicBool>);
+
+	impl AsRef<[u8]> for Reply {
+		fn as_ref(&self) -> &[u8] {
+			&self.0
+		}
+	}
+
+	impl Drop for Reply {
+		fn drop(&mut self) {
+			self.1.store(true, Ordering::SeqCst);
+		}
+	}
+
+	let released = Arc::new(AtomicBool::new(false));
+	let server = Server::replying(Reply(OK_JSON.to_vec(), Arc::clone(&released))).await?;
+	let client = server.client(&Connector::new()?)?;
+
+	client.send(Request::get("/"), far()).await?;
+	let while_up = released.load(Ordering::SeqCst);
+	drop(server);
+	// The accepting task is dropped the next time the runtime gets to it
+	for _ in 0..100 {
+		if released.load(Ordering::SeqCst) {
+			break;
+		}
+
+		tokio::task::yield_now().await;
+	}
+
+	assert!(!while_up);
+	assert!(released.load(Ordering::SeqCst));
 	Ok(())
 }
 
@@ -1337,15 +1405,12 @@ async fn a_decode_error_keeps_its_start_whatever_length_the_app_gave_it() -> Tes
 				"x".repeat(before),
 				"y".repeat(tail)
 			);
-			let reply: &'static str = Box::leak(
-				format!(
-					"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+			let reply = format!(
+				"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
 					 connection: close\r\n\r\n{body}",
-					body.len()
-				)
-				.into_boxed_str(),
+				body.len()
 			);
-			let server = Server::replying(reply.as_bytes()).await?;
+			let server = Server::replying(reply).await?;
 			let client = server.client(&Connector::new()?)?;
 
 			rows.push(
@@ -1385,16 +1450,13 @@ async fn a_decode_error_keeps_its_start_whatever_length_the_app_gave_it() -> Tes
 /// for is kept at all.
 #[tokio::test]
 async fn a_response_prints_neither_its_headers_nor_its_body() -> TestResult {
-	let reply: &'static str = Box::leak(
-		format!(
-			"HTTP/1.1 200 OK\r\ncontent-type: application/json; echo=zq7-another-secret\r\n\
+	let reply = format!(
+		"HTTP/1.1 200 OK\r\ncontent-type: application/json; echo=zq7-another-secret\r\n\
 			 x-echo: {KEY}\r\n\
 			 set-cookie: session={KEY}\r\nx-wanted: abc123\r\nconnection: close\r\n\r\n\
 			 {{\"key\":\"{KEY}\"}}"
-		)
-		.into_boxed_str(),
 	);
-	let server = Server::replying(reply.as_bytes()).await?;
+	let server = Server::replying(reply).await?;
 	let client = server.client(&Connector::new()?)?;
 
 	let response = client
