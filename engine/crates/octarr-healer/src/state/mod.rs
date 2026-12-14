@@ -88,8 +88,8 @@ mod testing;
 mod tests;
 
 pub use budget::{
-	BudgetCause, BudgetCheck, BudgetError, BudgetPolicy, BudgetRule, Budgets, LONGEST_BUDGET,
-	SHORTEST_BUDGET, Then,
+	BudgetCheck, BudgetError, BudgetPolicy, BudgetRule, Budgets, LONGEST_BUDGET, SHORTEST_BUDGET,
+	Then,
 };
 pub use derive::derive;
 pub use item::{Clock, Derived, Flags, ItemState};

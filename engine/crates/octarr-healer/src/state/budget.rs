@@ -8,6 +8,8 @@
 use std::fmt;
 use std::time::Duration;
 
+use crate::cause::Cause;
+
 use super::item::{Clock, Derived};
 use super::time::Timestamp;
 
@@ -262,20 +264,20 @@ impl BudgetRule {
 	pub const fn then(self) -> Then {
 		match self {
 			Self::FirstSearch | Self::BacklogSearch => Then::Search,
-			Self::ReleaseNight => Then::Cause(BudgetCause::ReleaseNight),
-			Self::Metadata => Then::Cause(BudgetCause::NoMetadata),
-			Self::Stalled => Then::Cause(BudgetCause::StalledTransfer),
-			Self::Import => Then::Cause(BudgetCause::NotImported),
-			Self::MediaServer => Then::Cause(BudgetCause::NotInMediaServer),
-			Self::FileCheck => Then::Cause(BudgetCause::UnverifiedFile),
-			Self::Subtitles => Then::Cause(BudgetCause::NoSubtitles),
+			Self::ReleaseNight => Then::Cause(Cause::ReleaseNight),
+			Self::Metadata => Then::Cause(Cause::NoMetadata),
+			Self::Stalled => Then::Cause(Cause::StalledTransfer),
+			Self::Import => Then::Cause(Cause::NotImported),
+			Self::MediaServer => Then::Cause(Cause::NotInMediaServer),
+			Self::FileCheck => Then::Cause(Cause::UnverifiedFile),
+			Self::Subtitles => Then::Cause(Cause::NoSubtitles),
 			Self::RejectedByProfile => Then::StopgapPolicy,
 		}
 	}
 
 	/// The catalogue cause the budget points at when it runs out.
 	#[must_use]
-	pub const fn cause(self) -> BudgetCause {
+	pub const fn cause(self) -> Cause {
 		self.then().cause()
 	}
 }
@@ -292,7 +294,7 @@ pub enum Then {
 	/// Search for the item. The catalogue files a search that is late under `F-S1`.
 	Search,
 	/// Open an incident with this cause.
-	Cause(BudgetCause),
+	Cause(Cause),
 	/// Let the stopgap policy decide. The catalogue files the lasting rejection under `F-D1`.
 	StopgapPolicy,
 }
@@ -300,61 +302,12 @@ pub enum Then {
 impl Then {
 	/// The catalogue cause behind this outcome.
 	#[must_use]
-	pub const fn cause(self) -> BudgetCause {
+	pub const fn cause(self) -> Cause {
 		match self {
-			Self::Search => BudgetCause::SearchOverdue,
+			Self::Search => Cause::SearchOverdue,
 			Self::Cause(cause) => cause,
-			Self::StopgapPolicy => BudgetCause::RejectedByProfile,
+			Self::StopgapPolicy => Cause::RejectedByProfile,
 		}
-	}
-}
-
-/// The causes of the failure catalogue that a budget can point at.
-///
-/// The catalogue is far longer than this. These are only the ids the budget table names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum BudgetCause {
-	/// `F-S1`: a wanted item whose search is late.
-	SearchOverdue,
-	/// `F-S15`: the item has just become due and the profile accepts none of the releases yet.
-	ReleaseNight,
-	/// `F-Q1`: a transfer that receives nothing and has no seed to receive from.
-	StalledTransfer,
-	/// `F-Q2`: a transfer that never got its metadata.
-	NoMetadata,
-	/// `F-I0`: a finished download that was not imported.
-	NotImported,
-	/// `F-L3`: an imported file the media server does not list.
-	NotInMediaServer,
-	/// `F-L7`: no subtitles the owner can read.
-	NoSubtitles,
-	/// `F-L10`: the file has not passed its file check.
-	UnverifiedFile,
-	/// `F-D1`: releases exist and the profile accepts none of them.
-	RejectedByProfile,
-}
-
-impl BudgetCause {
-	/// The id of the cause in the failure catalogue.
-	#[must_use]
-	pub const fn id(self) -> &'static str {
-		match self {
-			Self::SearchOverdue => "F-S1",
-			Self::ReleaseNight => "F-S15",
-			Self::StalledTransfer => "F-Q1",
-			Self::NoMetadata => "F-Q2",
-			Self::NotImported => "F-I0",
-			Self::NotInMediaServer => "F-L3",
-			Self::NoSubtitles => "F-L7",
-			Self::UnverifiedFile => "F-L10",
-			Self::RejectedByProfile => "F-D1",
-		}
-	}
-}
-
-impl fmt::Display for BudgetCause {
-	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		f.write_str(self.id())
 	}
 }
 
