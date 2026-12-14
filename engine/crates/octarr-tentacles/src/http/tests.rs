@@ -6,6 +6,8 @@
 //! which can be before a socket event arrives, so a deadline would fire in a test that is not
 //! about deadlines.
 
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -1205,8 +1207,7 @@ async fn every_kind_of_credential_is_scrubbed_however_an_app_spells_it() -> Test
 				.collect()
 		};
 		// As `serde_json` writes it, without the quotes around it
-		let json = serde_json::to_string(raw)?;
-		let json = json.trim_matches('"').to_owned();
+		let json = serde_json::to_string(raw)?.trim_matches('"').to_owned();
 		// As a writer that escapes more than it has to writes it
 		let escaped: String = raw
 			.chars()
@@ -1279,7 +1280,9 @@ async fn every_kind_of_credential_is_scrubbed_however_an_app_spells_it() -> Test
 		let client = Connector::new()?.client(TentacleId::new(Kind::Sonarr, "main"), settings);
 
 		let cut = client.send(Request::get("/"), far()).await;
-		let redacted = client.redact(Error::Decode(forms.join(" ")));
+		// One error for each spelling: an error keeps only the start of its text
+		let redact = |form: &String| client.redact(Error::Decode(format!("a {form} b")));
+		let redacted: Vec<Error> = forms.iter().map(redact).collect();
 
 		rows.push((kind, forms.len(), cut, redacted));
 	}
@@ -1289,7 +1292,7 @@ async fn every_kind_of_credential_is_scrubbed_however_an_app_spells_it() -> Test
 	for (kind, forms, cut, redacted) in rows {
 		assert_eq!(
 			redacted,
-			Error::Decode(vec!["[redacted]"; forms].join(" ")),
+			vec![Error::Decode("a [redacted] b".to_owned()); forms],
 			"{kind}"
 		);
 		assert_eq!(
@@ -1301,6 +1304,78 @@ async fn every_kind_of_credential_is_scrubbed_however_an_app_spells_it() -> Test
 			"{kind}"
 		);
 	}
+	Ok(())
+}
+
+/// A decoder quotes the value it could not read, and the app chose that value and its length.
+/// The error keeps the start of it, read as the body of an error response is: the key comes out
+/// where it begins in the kept text, however it is spelled and however far it runs, and what
+/// comes after the kept text costs nothing and shows nowhere.
+#[tokio::test]
+async fn a_decode_error_keeps_its_start_whatever_length_the_app_gave_it() -> TestResult {
+	/// How much text an error keeps, in characters.
+	const KEPT: usize = 200;
+	let prefix = "invalid type: string \"";
+	// The key with every character percent-encoded, the hex digits in either case
+	let mut spelled = String::new();
+	for (index, byte) in KEY.bytes().enumerate() {
+		if index % 2 == 0 {
+			write!(spelled, "%{byte:02X}")?;
+		} else {
+			write!(spelled, "%{byte:02x}")?;
+		}
+	}
+	// The key begins the value, begins at the last kept character, and begins after it
+	let places = [0, KEPT - 1 - prefix.len(), KEPT - prefix.len()];
+	let mut rows = Vec::new();
+
+	for before in places {
+		// A value longer than what is read of it, and one four thousand times that
+		for tail in [1024, 4 * 1024 * 1024] {
+			let body = format!(
+				"{{\"n\":\"{}{spelled} {}\"}}",
+				"x".repeat(before),
+				"y".repeat(tail)
+			);
+			let reply: &'static str = Box::leak(
+				format!(
+					"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+					 connection: close\r\n\r\n{body}",
+					body.len()
+				)
+				.into_boxed_str(),
+			);
+			let server = Server::replying(reply.as_bytes()).await?;
+			let client = server.client(&Connector::new()?)?;
+
+			rows.push(
+				client
+					.json::<BTreeMap<String, u64>>(Request::get("/"), far())
+					.await,
+			);
+		}
+	}
+
+	let decode = |text: String| Err(Error::Decode(text));
+	let at_the_start = format!(
+		"{prefix}[redacted] {}",
+		"y".repeat(KEPT - prefix.len() - spelled.len() - 1)
+	);
+	let at_the_end = format!("{prefix}{}[", "x".repeat(places[1]));
+	let after = format!("{prefix}{}", "x".repeat(places[2]));
+	assert_eq!(spelled.len(), KEY.len() * 3);
+	// The same from the value of a kilobyte and from the one of four megabytes
+	assert_eq!(
+		rows,
+		[
+			decode(at_the_start.clone()),
+			decode(at_the_start),
+			decode(at_the_end.clone()),
+			decode(at_the_end),
+			decode(after.clone()),
+			decode(after),
+		]
+	);
 	Ok(())
 }
 

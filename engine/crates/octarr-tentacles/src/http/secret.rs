@@ -26,29 +26,23 @@ impl Secret {
 		&self.0
 	}
 
-	/// `text` with every occurrence of the secret replaced. An app can echo a credential back in an
-	/// error body, so the HTTP layer passes every message it keeps through this.
+	/// `text` with every occurrence of the secret replaced. It reads the whole text: for a text
+	/// of the caller's own. What an app sent goes through the HTTP layer's errors, which read no
+	/// further than they keep.
 	///
 	/// The app that repeats a URL, a form or a JSON body repeats the secret as that one spells
 	/// it, so each character is found in each of its spellings, in any mix of them: as it is,
-	/// percent-encoded, a space as a plus, and escaped as a JSON string holds it. A list of
-	/// whole spellings could not hold them all: a JSON writer may escape any character or
-	/// leave it.
+	/// percent-encoded, a space as a plus, escaped as a JSON string holds it, and escaped as a
+	/// decoder that quotes a value prints it. A list of whole spellings could not hold them
+	/// all: a JSON writer may escape any character or leave it.
 	#[must_use]
 	pub fn scrub(&self, text: &str) -> String {
-		scrub(text, std::slice::from_ref(self))
+		without(text, &[Pattern::of(self)], text.len())
 	}
 }
 
-/// `text` with every one of `secrets` replaced: see [`Secret::scrub`].
-pub(super) fn scrub(text: &str, secrets: &[Secret]) -> String {
-	let secrets: Vec<Pattern> = secrets.iter().map(Pattern::of).collect();
-
-	without(text, &secrets, text.len())
-}
-
-/// The first `kept` characters of `body` as text, with every one of `secrets` replaced. Bytes
-/// that are not UTF-8 are replaced too.
+/// The first `kept` characters of `body` as text, with every one of `secrets` replaced as
+/// [`Secret::scrub`] replaces one. Bytes that are not UTF-8 are replaced too.
 ///
 /// Only the start of the body is read, so the work is bounded by `kept` and by the secrets,
 /// whatever the size of the body.
@@ -156,8 +150,8 @@ impl Pattern {
 	///
 	/// That is the longest spelling of each character, added up. The escapes are the long ones:
 	/// three characters for each UTF-8 byte when percent-encoded and six for each UTF-16 unit in
-	/// a JSON string, so six for most characters and twelve at most. The escapes are ASCII, so
-	/// their bytes are their characters.
+	/// a JSON string, so six for most characters and twelve at most. The escape of a decoder is
+	/// never longer than those. The escapes are ASCII, so their bytes are their characters.
 	fn longest(&self) -> usize {
 		self.0
 			.iter()
@@ -200,7 +194,9 @@ impl Pattern {
 }
 
 /// Every way an app writes `character` when it repeats a text: as it is, percent-encoded as a
-/// URL or a form holds it, and escaped as a JSON string holds it.
+/// URL or a form holds it, and escaped as a JSON string holds it. And the way a decoder writes
+/// it in an error that quotes a value: serde prints a string as Rust's `Debug` does, with
+/// `\u{1f}` for a character that does not print.
 fn spellings(character: char) -> Vec<Spelling> {
 	let (mut bytes, mut units) = ([0; 4], [0; 2]);
 	let bytes = character.encode_utf8(&mut bytes).as_bytes();
@@ -216,11 +212,13 @@ fn spellings(character: char) -> Vec<Spelling> {
 		'\n' => Some("\\n"),
 		'\r' => Some("\\r"),
 		'\t' => Some("\\t"),
+		'\0' => Some("\\0"),
 		_ => None,
 	};
-	let escapes: [Vec<String>; 2] = [
+	let escapes: [Vec<String>; 3] = [
 		bytes.iter().map(|byte| format!("%{byte:02x}")).collect(),
 		units.iter().map(|unit| format!("\\u{unit:04x}")).collect(),
+		vec![format!("\\u{{{:x}}}", u32::from(character))],
 	];
 	let hex = escapes.into_iter().map(|parts| Spelling {
 		text: parts.concat(),
@@ -276,9 +274,12 @@ mod tests {
 		let other = secret.scrub("a zq7%c3%A9\\u00Ab\\u002F b");
 		// The secret's own letters keep their case, and the `u` of an escape is not a digit
 		let apart = secret.scrub("a ZQ7é«/ zq7é\\U00AB/ b");
+		// As a decoder quotes a value that holds a character that does not print
+		let quoted = Secret::new("zq7\u{1f}\"x").scrub(&format!("a {:?} b", "zq7\u{1f}\"x"));
 
 		assert_eq!(mixed, "a [redacted] b");
 		assert_eq!(other, "a [redacted] b");
+		assert_eq!(quoted, "a \"[redacted]\" b");
 		assert_eq!(apart, "a ZQ7é«/ zq7é\\U00AB/ b");
 	}
 

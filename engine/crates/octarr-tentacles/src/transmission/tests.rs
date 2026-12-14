@@ -2,6 +2,7 @@
 //!
 //! Like the HTTP layer's tests, only the tests about time run on the paused clock.
 
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use octarr_mocks::Fault;
@@ -455,6 +456,66 @@ async fn a_value_the_list_cannot_read_does_not_carry_the_password_into_the_error
 		assert!(!message.contains(&secret), "{message}");
 		assert!(message.contains("[redacted]"), "{message}");
 	}
+	Ok(())
+}
+
+/// The daemon words its own error, at any length it likes. The error keeps the start of it,
+/// read as the body of an error response is: the password comes out where it begins in the
+/// kept text, however it is spelled and however far it runs, and what comes after the kept text
+/// costs nothing and shows nowhere.
+#[tokio::test]
+async fn a_fault_message_keeps_its_start_whatever_length_the_daemon_gave_it() -> TestResult {
+	/// How much text an error keeps, in characters.
+	const KEPT: usize = 200;
+	let prefix = "RPC error 8: HTTP error from backend service: ";
+	// The password as a JSON writer that escapes every character writes it
+	let mut spelled = String::new();
+	for (index, unit) in PASSWORD.encode_utf16().enumerate() {
+		if index % 2 == 0 {
+			write!(spelled, "\\u{unit:04X}")?;
+		} else {
+			write!(spelled, "\\u{unit:04x}")?;
+		}
+	}
+	// The password begins the message, begins at the last kept character, and begins after it
+	let places = [0, KEPT - 1 - prefix.len(), KEPT - prefix.len()];
+	let mut rows = Vec::new();
+
+	for before in places {
+		// A message longer than what is read of it, and one four thousand times that
+		for tail in [1024, 4 * 1024 * 1024] {
+			let rig = Rig::start().await?;
+			let client = rig.client(no_cache())?;
+			rig.mock.state().refusal = Some(format!(
+				"{}{spelled} {}",
+				"x".repeat(before),
+				"y".repeat(tail)
+			));
+
+			rows.push(client.pause(&rig.permit, &id(1), far()).await);
+		}
+	}
+
+	let status = |body: String| Err(Error::Status { code: 400, body });
+	let at_the_start = format!(
+		"{prefix}[redacted] {}",
+		"y".repeat(KEPT - prefix.len() - spelled.len() - 1)
+	);
+	let at_the_end = format!("{prefix}{}[", "x".repeat(places[1]));
+	let after = format!("{prefix}{}", "x".repeat(places[2]));
+	assert_eq!(spelled.len(), PASSWORD.len() * 6);
+	// The same from the message of a kilobyte and from the one of four megabytes
+	assert_eq!(
+		rows,
+		[
+			status(at_the_start.clone()),
+			status(at_the_start),
+			status(at_the_end.clone()),
+			status(at_the_end),
+			status(after.clone()),
+			status(after),
+		]
+	);
 	Ok(())
 }
 

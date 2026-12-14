@@ -631,6 +631,11 @@ pub struct TransmissionState {
 	/// should keep asking. With an empty `session_id` the 409 names no id at all.
 	#[serde(skip)]
 	pub refuses_sessions: bool,
+	/// Answers every call that changes something with an error that says this, and carries
+	/// none of them out: a daemon, or something in its place, that writes what it likes into
+	/// an error.
+	#[serde(skip)]
+	pub refusal: Option<String>,
 	#[serde(skip)]
 	next_id: i64,
 }
@@ -668,6 +673,7 @@ impl TransmissionState {
 			start_added_torrents: true,
 			removed: Vec::new(),
 			refuses_sessions: false,
+			refusal: None,
 			next_id: 1,
 		}
 	}
@@ -1086,6 +1092,16 @@ async fn rpc(
 		.and_then(Value::as_object)
 		.unwrap_or(&empty);
 	let unknown = matches!(fault, Some(Extension(Fault::UnknownEnum)));
+
+	if !READS.contains(&method)
+		&& let Some(refusal) = &state.refusal
+	{
+		return answer(
+			fields.get("id").unwrap_or(&Value::Null),
+			fail(code::HTTP_ERROR, refusal),
+		);
+	}
+
 	let Some(id) = fields.get("id") else {
 		// A request without an id is a notification: it is carried out only when that changes
 		// something, and nothing is answered

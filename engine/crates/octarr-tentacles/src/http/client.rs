@@ -24,8 +24,9 @@ use crate::sync::lock;
 /// few thousand series is a few megabytes of JSON.
 const DEFAULT_MAX_BODY: usize = 32 * 1024 * 1024;
 
-/// How much of an error response's body an [`Error::Status`] keeps.
-const ERROR_BODY_CHARS: usize = 200;
+/// How much text an [`Error`] keeps of what an app sent, in characters: the start of an error
+/// response's body, of an error the app reports in its own form, or of what a decoder quotes.
+const ERROR_TEXT_CHARS: usize = 200;
 
 /// The connection pool, the TLS setup and the audit, shared by every tentacle. The head makes one
 /// and hands it to each tentacle it builds.
@@ -108,22 +109,21 @@ pub enum Credential {
 }
 
 impl Credential {
-	/// `text` with the credential taken out, in every spelling [`Secret::scrub`] knows.
-	fn scrub(&self, text: &str) -> String {
-		secret::scrub(text, &self.secrets())
-	}
-
-	/// The start of an error body as one line of text, with the credential taken out.
+	/// The start of a text an app sent as one line, with the credential taken out. Every text
+	/// of an app that an [`Error`] keeps is made by this and by nothing else: an error
+	/// response's body, an error the app reports in its own form, and what a decoder quotes.
 	///
-	/// Only the excerpt is kept, so only the start of the body is read: what the excerpt holds,
-	/// and as much after it as a credential that begins inside it can reach. A body of any
+	/// Only the excerpt is kept, so only the start of the text is read: what the excerpt holds,
+	/// and as much after it as a credential that begins inside it can reach. A text of any
 	/// size costs the same.
-	fn excerpt(&self, body: &[u8]) -> String {
-		excerpt(&secret::scrub_start(
-			body,
-			&self.secrets(),
-			ERROR_BODY_CHARS,
-		))
+	fn excerpt(&self, text: &[u8]) -> String {
+		secret::scrub_start(text, &self.secrets(), ERROR_TEXT_CHARS)
+			.chars()
+			.map(|c| if c.is_control() { ' ' } else { c })
+			.take(ERROR_TEXT_CHARS)
+			.collect::<String>()
+			.trim()
+			.to_owned()
 	}
 
 	/// Every text of this credential that must not show anywhere. For a user and a password
@@ -761,19 +761,23 @@ impl Client {
 		})
 	}
 
-	/// `error` with the credential taken out of any text it holds. Every error of a request goes
-	/// through this. A tentacle that makes an error of its own from what an app sent, such as a
-	/// second decoding step, passes it through here too.
+	/// `error` with any text it holds cut to its start, and the credential taken out of that.
+	/// Every error of a request goes through this. A tentacle that makes an error of its own
+	/// from what an app sent, such as a second decoding step, passes it through here too.
+	///
+	/// The text can be the app's and of any length: a daemon's own error message, or a value a
+	/// decoder quotes. So it is read as an error response's body is, by the same helper, and no
+	/// further than that reads.
 	pub(crate) fn redact(&self, error: Error) -> Error {
-		let credential = &self.inner.settings.credential;
+		let excerpt = |text: String| self.inner.settings.credential.excerpt(text.as_bytes());
 
 		match error {
-			Error::Reset(detail) => Error::Reset(credential.scrub(&detail)),
-			Error::Connect(detail) => Error::Connect(credential.scrub(&detail)),
-			Error::Decode(detail) => Error::Decode(credential.scrub(&detail)),
+			Error::Reset(detail) => Error::Reset(excerpt(detail)),
+			Error::Connect(detail) => Error::Connect(excerpt(detail)),
+			Error::Decode(detail) => Error::Decode(excerpt(detail)),
 			Error::Status { code, body } => Error::Status {
 				code,
-				body: credential.scrub(&body),
+				body: excerpt(body),
 			},
 			other => other,
 		}
@@ -817,16 +821,6 @@ fn signal<T>(result: &Result<T, Error>) -> Signal {
 		// Any other answer shows the app is up, even one octarr could not use
 		Ok(_) | Err(_) => Signal::Success,
 	}
-}
-
-/// The start of an error body as one line of text.
-fn excerpt(body: &str) -> String {
-	body.chars()
-		.map(|c| if c.is_control() { ' ' } else { c })
-		.take(ERROR_BODY_CHARS)
-		.collect::<String>()
-		.trim()
-		.to_owned()
 }
 
 /// One request on its way. It reports to the audit when it is dropped, so a request whose caller
