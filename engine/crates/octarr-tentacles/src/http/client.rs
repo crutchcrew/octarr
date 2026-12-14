@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use tokio::time::timeout_at;
 
 use super::audit::{Audit, Class, Outcome};
-use super::{Error, Secret, decode};
+use super::{Error, Secret, decode, secret};
 use crate::Instant;
 use crate::breaker::{Breaker, BreakerConfig, Signal};
 use crate::health::{Kind, LastError, TentacleId};
@@ -108,24 +108,36 @@ pub enum Credential {
 }
 
 impl Credential {
-	/// `text` with the credential taken out, in every spelling [`Secret::scrub`] knows. For a
-	/// user and a password that is the password and the base64 of the pair, which anyone can
-	/// decode.
+	/// `text` with the credential taken out, in every spelling [`Secret::scrub`] knows.
 	fn scrub(&self, text: &str) -> String {
-		let secrets = match self {
+		secret::scrub(text, &self.secrets())
+	}
+
+	/// The start of an error body as one line of text, with the credential taken out.
+	///
+	/// Only the excerpt is kept, so only the start of the body is read: what the excerpt holds,
+	/// and as much after it as a credential that begins inside it can reach. A body of any
+	/// size costs the same.
+	fn excerpt(&self, body: &[u8]) -> String {
+		excerpt(&secret::scrub_start(
+			body,
+			&self.secrets(),
+			ERROR_BODY_CHARS,
+		))
+	}
+
+	/// Every text of this credential that must not show anywhere. For a user and a password
+	/// that is the password and the base64 of the pair, which anyone can decode.
+	fn secrets(&self) -> Vec<Secret> {
+		match self {
 			Self::None => Vec::new(),
 			Self::Bearer(secret)
 			| Self::MediaBrowser(secret)
 			| Self::Header { value: secret, .. } => vec![secret.clone()],
-			// The longer one first: what is left of it would not be found afterwards
 			Self::Basic { user, password } => {
 				vec![Secret::new(basic_token(user, password)), password.clone()]
 			}
-		};
-
-		secrets
-			.iter()
-			.fold(text.to_owned(), |text, secret| secret.scrub(&text))
+		}
 	}
 
 	/// The header this credential is sent as, marked sensitive so the HTTP stack never prints it.
@@ -743,13 +755,9 @@ impl Client {
 			});
 		}
 
-		// The credential comes out of the whole body before the body is cut: cut first, and a
-		// credential that lies across the cut would leave its start behind
-		let text = settings.credential.scrub(&String::from_utf8_lossy(&body));
-
 		Err(Error::Status {
 			code: status.as_u16(),
-			body: excerpt(&text),
+			body: settings.credential.excerpt(&body),
 		})
 	}
 
