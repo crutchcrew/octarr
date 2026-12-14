@@ -1,10 +1,14 @@
 //! The healer service.
+//!
+//! The service itself is what the engine registers: the routes, the job, the page and the summary
+//! for Home. The public modules beside it are pure: they read no clock, database or network, and
+//! take what they need from the caller.
 
-// What the engine registers: the routes, the job, the page and the summary for Home
 mod service;
 
 pub mod cause;
 pub mod classify;
+pub mod diagnose;
 pub mod import;
 pub mod media;
 pub mod search;
