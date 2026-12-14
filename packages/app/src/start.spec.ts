@@ -28,6 +28,14 @@ function instructions(dockerfile: string): string[] {
 		.filter((line) => line !== '' && !line.startsWith('#'))
 }
 
+/**
+ * A `COPY` source as a path from the build context's root, which `.` stands for. Docker reads a
+ * source with a leading slash, or one that climbs out with `..`, inside the context all the same.
+ */
+function inContext(source: string): string {
+	return posix.relative('/', posix.resolve('/', source)) || '.'
+}
+
 /** Whether `path` is `parent` or lies inside it; both from the repository's root. */
 function within(path: string, parent: string): boolean {
 	return parent === '.' || path === parent || path.startsWith(`${parent}/`)
@@ -62,7 +70,7 @@ function copied(words: string[], workdir: string): [string, string][] {
 
 	const operands = words.filter((word) => !word.startsWith('--'))
 	const destination = operands.at(-1) ?? ''
-	const sources = operands.slice(0, -1).map((source) => posix.normalize(source).replace(/\/$/u, ''))
+	const sources = operands.slice(0, -1).map((source) => inContext(source))
 	const intoDirectory = sources.length > 1 || destination.endsWith('/')
 
 	return sources.flatMap((source): [string, string][] => {
@@ -248,6 +256,31 @@ describe('the start wrapper in the image', () => {
 		)
 		expect(found).not.toContain(
 			'packages/app/src/start.ts is copied to /app/packages/app/src/start.ts, where nothing loads it',
+		)
+	})
+
+	it('reads a source with a leading slash from the build context, as Docker does', async () => {
+		const text = await readDockerfile()
+		const slashed = text.replace(ANSWERS, ANSWERS.replace('COPY packages/', 'COPY /packages/'))
+
+		const added = text.replace(
+			ANSWERS,
+			`${ANSWERS}COPY /packages/app/src ./extra-src\nCOPY / /repository/\nCOPY /packages/app/src/server/engine.ts ./misplaced.ts\n`,
+		)
+
+		const kept = await problems(slashed)
+		const found = await problems(added)
+
+		expect(slashed).not.toBe(text)
+		expect(kept).toEqual([])
+		expect(found).toContain(
+			'packages/app/src/start.ts is copied to /app/packages/app/extra-src/start.ts, where nothing loads it',
+		)
+		expect(found).toContain(
+			'packages/app/src/start.ts is copied to /repository/packages/app/src/start.ts, where nothing loads it',
+		)
+		expect(found).toContain(
+			'packages/app/src/server/engine.ts is copied to /app/packages/app/misplaced.ts, where nothing loads it',
 		)
 	})
 })
