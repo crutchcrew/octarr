@@ -1,0 +1,308 @@
+//! The Radarr tentacle: reads of the library, the queue, the collections and the commands, over
+//! API v3.
+//!
+//! Every path and field here was checked against the `OpenAPI` file and the controllers in
+//! Radarr's source at the tag `v7.0.3.10918`. Each request is a `GET`, and each was read in the
+//! controller that serves it: none changes anything in Radarr. The tentacle only reads: it has no
+//! method that takes a `WritePermit`.
+//!
+//! It follows the Sonarr tentacle, and takes from the crate's `arr` module what the two apps
+//! truly share. A movie is not a series: the records of the library are Radarr's own.
+
+mod models;
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::arr;
+use crate::cache::{Cache, Subscription};
+use crate::contract::{Contract, Drift, VersionRange};
+use crate::health::{Base, Health, Kind, Tentacle, TentacleId};
+use crate::http::{Connector, Error, Request, Secret, Settings};
+use crate::paging::{Paged, Walk};
+use crate::{BoxFuture, Instant};
+
+pub use crate::arr::{
+	Command, CommandResult, CommandStatus, CommandTrigger, DownloadProtocol, MediaInfo, Quality,
+	QualityModel, QualityProfile, QualityProfileItem, QueueStatus, StatusMessage, SystemStatus,
+	TrackedDownloadState, TrackedDownloadStatus,
+};
+pub use models::{
+	Collection, CollectionMovie, MediaManagementConfig, Movie, MovieCollection, MovieFile,
+	MovieStatistics, MovieStatus, QueueItem,
+};
+
+/// The versions of Radarr that serve the API this tentacle was written for. API v3 is older, and
+/// `wanted/missing` came with Radarr 5.6.
+const VERSIONS: VersionRange = VersionRange {
+	min: &[5, 6],
+	below: &[8],
+};
+
+/// The name Radarr gives itself in `system/status`.
+const APP_NAME: &str = "Radarr";
+
+/// The queue, with the downloads Radarr could not match to a movie: a stuck download is often
+/// one of those. Sorted by a key that does not change while a download runs, so pages hold still.
+const QUEUE_QUERY: &[(&str, &str)] = &[
+	("sortKey", "added"),
+	("sortDirection", "ascending"),
+	("includeUnknownMovieItems", "true"),
+];
+
+/// The monitored movies that have no file, by title: a key that does not change while the list
+/// is read.
+const MISSING_QUERY: &[(&str, &str)] = &[
+	("sortKey", "movieMetadata.sortTitle"),
+	("sortDirection", "ascending"),
+	("monitored", "true"),
+];
+
+/// How long the tentacle keeps what it read, and how it walks the paged lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+	/// How long the queue stays fresh. It changes while downloads run.
+	pub queue_ttl: Duration,
+	/// How long movies, movie files, missing movies, quality profiles and collections stay
+	/// fresh. They change when something is imported or edited.
+	pub library_ttl: Duration,
+	/// How the queue and the missing movies are walked.
+	pub walk: Walk,
+}
+
+impl Default for Options {
+	fn default() -> Self {
+		Self {
+			queue_ttl: Duration::from_secs(5),
+			library_ttl: Duration::from_secs(60),
+			walk: Walk::default(),
+		}
+	}
+}
+
+/// One Radarr.
+///
+/// The lists come back behind an [`Arc`]: every caller inside the freshness window shares one
+/// copy, read with one request.
+#[derive(Debug)]
+pub struct Radarr {
+	base: Base,
+	movies: Cache<(), Arc<Vec<Movie>>>,
+	movie_files: Cache<i64, Arc<Vec<MovieFile>>>,
+	queue: Cache<(), Arc<Paged<QueueItem>>>,
+	missing: Cache<(), Arc<Paged<Movie>>>,
+	quality_profiles: Cache<(), Arc<Vec<QualityProfile>>>,
+	collections: Cache<(), Arc<Vec<Collection>>>,
+}
+
+impl Radarr {
+	/// The connection settings of a Radarr at `base_url` that takes `api_key`.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] when `base_url` is not a plain HTTP or HTTPS address.
+	pub fn settings(base_url: &str, api_key: Secret) -> Result<Settings, Error> {
+		arr::settings(base_url, api_key)
+	}
+
+	/// The tentacle for the Radarr the configuration calls `instance`.
+	#[must_use]
+	pub fn new(
+		connector: &Connector,
+		instance: &str,
+		settings: Settings,
+		options: Options,
+	) -> Self {
+		let base = Base::new(connector, TentacleId::new(Kind::Radarr, instance), settings);
+		let client = base.client();
+		let library = options.library_ttl;
+
+		Self {
+			movies: arr::list(client, library, "/api/v3/movie"),
+			movie_files: arr::list_of(client, library, "/api/v3/moviefile", "movieId"),
+			queue: arr::paged(
+				client,
+				options.queue_ttl,
+				options.walk,
+				"/api/v3/queue",
+				QUEUE_QUERY,
+				|item: &QueueItem| item.id,
+			),
+			missing: arr::paged(
+				client,
+				library,
+				options.walk,
+				"/api/v3/wanted/missing",
+				MISSING_QUERY,
+				|movie: &Movie| movie.id,
+			),
+			quality_profiles: arr::list(client, library, "/api/v3/qualityprofile"),
+			collections: arr::list(client, library, "/api/v3/collection"),
+			base,
+		}
+	}
+
+	/// What Radarr says about itself. Never cached: the probe reads the version from it.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn system_status(&self, deadline: Instant) -> Result<SystemStatus, Error> {
+		self.base
+			.client()
+			.json(Request::get("/api/v3/system/status"), deadline)
+			.await
+	}
+
+	/// Every movie. A movie that has a file carries it in [`Movie::movie_file`], media info
+	/// included, so the files of the whole library come with this one read.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn movies(&self, deadline: Instant) -> Result<Arc<Vec<Movie>>, Error> {
+		self.movies.get(&(), deadline).await
+	}
+
+	/// The files of one movie. Radarr keeps one file per movie, so the list holds one file or
+	/// none.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn movie_files(
+		&self,
+		movie_id: i64,
+		deadline: Instant,
+	) -> Result<Arc<Vec<MovieFile>>, Error> {
+		self.movie_files.get(&movie_id, deadline).await
+	}
+
+	/// The whole queue, with the downloads Radarr could not match to a movie.
+	///
+	/// Radarr serves the queue in numbered pages only, so this is a best-effort read. When
+	/// [`Paged::shift_seen`] is `true` the queue kept changing while it was read, and an item may
+	/// be missing from it. When it is `false` an item can still have been missed: a caller that
+	/// would act on an item being gone reads again first.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of a page's request.
+	pub async fn queue(&self, deadline: Instant) -> Result<Arc<Paged<QueueItem>>, Error> {
+		self.queue.get(&(), deadline).await
+	}
+
+	/// Keeps the queue fresh, by reading it every `every`, for as long as the returned
+	/// subscription lives. Await `changed()` on it to hear when the queue differs.
+	#[must_use]
+	pub fn watch_queue(&self, every: Duration) -> Subscription<(), Arc<Paged<QueueItem>>> {
+		self.queue.subscribe(&(), every)
+	}
+
+	/// Every monitored movie that has no file, whether it is out yet or not: see
+	/// [`Movie::is_available`]. Paged like the queue, and a best effort in the same way.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of a page's request.
+	pub async fn wanted_missing(&self, deadline: Instant) -> Result<Arc<Paged<Movie>>, Error> {
+		self.missing.get(&(), deadline).await
+	}
+
+	/// Every quality profile.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn quality_profiles(
+		&self,
+		deadline: Instant,
+	) -> Result<Arc<Vec<QualityProfile>>, Error> {
+		self.quality_profiles.get(&(), deadline).await
+	}
+
+	/// Every collection. A movie Radarr adds from a collection gets the collection's quality
+	/// profile, which need not be the one its other movies have.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn collections(&self, deadline: Instant) -> Result<Arc<Vec<Collection>>, Error> {
+		self.collections.get(&(), deadline).await
+	}
+
+	/// The commands Radarr is running or ran lately. Never cached: a caller asks to see progress.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn commands(&self, deadline: Instant) -> Result<Vec<Command>, Error> {
+		self.base
+			.client()
+			.json(Request::get("/api/v3/command"), deadline)
+			.await
+	}
+
+	/// One command. [`Error::Status`] with 404 when Radarr no longer knows it.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn command(&self, id: i64, deadline: Instant) -> Result<Command, Error> {
+		self.base
+			.client()
+			.json(Request::get(format!("/api/v3/command/{id}")), deadline)
+			.await
+	}
+
+	/// How Radarr handles files: where a deleted file goes, and what an import does. Never
+	/// cached: a caller that asks whether a deleted file can be brought back wants the setting as
+	/// it is now.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn media_management(
+		&self,
+		deadline: Instant,
+	) -> Result<MediaManagementConfig, Error> {
+		self.base
+			.client()
+			.json(Request::get("/api/v3/config/mediamanagement"), deadline)
+			.await
+	}
+}
+
+impl Tentacle for Radarr {
+	fn id(&self) -> &TentacleId {
+		self.base.id()
+	}
+
+	fn health(&self) -> Health {
+		self.base.health()
+	}
+
+	fn probe(&self, deadline: Instant) -> BoxFuture<'_, Health> {
+		Box::pin(self.base.probe(self, deadline))
+	}
+}
+
+impl Contract for Radarr {
+	fn version(&self, deadline: Instant) -> BoxFuture<'_, Result<String, Error>> {
+		Box::pin(async move { Ok(self.system_status(deadline).await?.version) })
+	}
+
+	fn check<'a>(
+		&'a self,
+		version: &'a str,
+		deadline: Instant,
+	) -> BoxFuture<'a, Result<Vec<Drift>, Error>> {
+		Box::pin(async move {
+			let status = self.system_status(deadline).await?;
+
+			Ok(arr::drift(VERSIONS, APP_NAME, version, status))
+		})
+	}
+}

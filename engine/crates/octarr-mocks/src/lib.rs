@@ -18,7 +18,10 @@
 // past the default macro recursion limit
 #![recursion_limit = "256"]
 
+mod arr;
+pub mod prowlarr;
 pub mod qbittorrent;
+pub mod radarr;
 mod server;
 pub mod sonarr;
 

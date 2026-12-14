@@ -18,10 +18,9 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub use crate::arr::command;
+use crate::arr::{authorized, by_id, moved, not_found, of_parent, page, start_command};
 use crate::server::{self, App, Fault, Mock, lock};
-
-/// The header Sonarr reads its API key from.
-const API_KEY_HEADER: &str = "x-api-key";
 
 /// What the mock serves.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -43,6 +42,9 @@ pub struct SonarrState {
 	pub quality_profiles: Vec<Value>,
 	/// The commands, as `CommandResource` values.
 	pub commands: Vec<Value>,
+	/// How Sonarr handles files, as a `MediaManagementConfigResource` value.
+	#[serde(default = "media_management")]
+	pub media_management: Value,
 	/// How far a paged list has been moved by [`Fault::ReorderPages`].
 	#[serde(skip)]
 	moved: usize,
@@ -55,6 +57,7 @@ impl SonarrState {
 		Self {
 			api_key: api_key.to_owned(),
 			version: "4.0.15.2941".to_owned(),
+			media_management: media_management(),
 			..Self::default()
 		}
 	}
@@ -304,26 +307,31 @@ pub fn quality_profile(id: i64, name: &str) -> Value {
 	})
 }
 
-/// A command in `status`.
+/// The media management settings of a fresh install, plus a recycle bin.
 #[must_use]
-pub fn command(id: i64, name: &str, status: &str) -> Value {
+pub fn media_management() -> Value {
 	json!({
-		"id": id,
-		"name": name,
-		"commandName": name,
-		"message": "",
-		"body": { "name": name, "trigger": "scheduled", "sendUpdatesToClient": false },
-		"priority": "normal",
-		"status": status,
-		"result": "unknown",
-		"queued": "2030-01-01T00:00:00Z",
-		"started": "2030-01-01T00:00:01Z",
-		"ended": if status == "completed" { json!("2030-01-01T00:00:05Z") } else { Value::Null },
-		"duration": if status == "completed" { json!("00:00:04.0000000") } else { Value::Null },
-		"trigger": "scheduled",
-		"stateChangeTime": "2030-01-01T00:00:01Z",
-		"sendUpdatesToClient": false,
-		"updateScheduledTask": true,
+		"id": 1,
+		"autoUnmonitorPreviouslyDownloadedEpisodes": false,
+		"recycleBin": "/example/recycle",
+		"recycleBinCleanupDays": 7,
+		"downloadPropersAndRepacks": "preferAndUpgrade",
+		"createEmptySeriesFolders": false,
+		"deleteEmptyFolders": false,
+		"fileDate": "none",
+		"rescanAfterRefresh": "always",
+		"setPermissionsLinux": false,
+		"chmodFolder": "755",
+		"chownGroup": "",
+		"episodeTitleRequired": "always",
+		"skipFreeSpaceCheckWhenImporting": false,
+		"minimumFreeSpaceWhenImporting": 100,
+		"copyUsingHardlinks": true,
+		"useScriptImport": false,
+		"scriptImportPath": "",
+		"importExtraFiles": false,
+		"extraFileExtensions": "srt",
+		"enableMediaInfo": true,
 	})
 }
 
@@ -367,16 +375,16 @@ pub async fn start_on(listen: SocketAddr, state: SonarrState) -> io::Result<Mock
 		.route("/api/v3/queue", get(queue))
 		.route("/api/v3/wanted/missing", get(wanted_missing))
 		.route("/api/v3/qualityprofile", get(quality_profiles))
-		.route("/api/v3/command", get(commands).post(start_command))
+		.route("/api/v3/command", get(commands).post(start_command_route))
 		.route("/api/v3/command/{id}", get(one_command))
+		.route(
+			"/api/v3/config/mediamanagement",
+			get(media_management_config),
+		)
 		.fallback(not_found)
 		.with_state(Arc::clone(&state));
 	let app = App {
-		authorized: Box::new(move |headers| {
-			headers
-				.get(API_KEY_HEADER)
-				.is_some_and(|value| value.as_bytes() == api_key.as_bytes())
-		}),
+		authorized: authorized(api_key),
 		refusal: || {
 			(
 				StatusCode::UNAUTHORIZED,
@@ -394,6 +402,10 @@ pub async fn start_on(listen: SocketAddr, state: SonarrState) -> io::Result<Mock
 			"result",
 			"trigger",
 			"authentication",
+			"downloadPropersAndRepacks",
+			"fileDate",
+			"rescanAfterRefresh",
+			"episodeTitleRequired",
 		],
 	};
 
@@ -405,18 +417,6 @@ pub async fn start_on(listen: SocketAddr, state: SonarrState) -> io::Result<Mock
 
 type Shared = State<Arc<Mutex<SonarrState>>>;
 type Params = Query<HashMap<String, String>>;
-
-async fn not_found() -> Response {
-	(
-		StatusCode::NOT_FOUND,
-		Json(json!({ "message": "NotFound" })),
-	)
-		.into_response()
-}
-
-fn bad_request(message: &str) -> Response {
-	(StatusCode::BAD_REQUEST, Json(json!({ "message": message }))).into_response()
-}
 
 async fn system_status(State(state): Shared) -> Json<Value> {
 	let state = lock(&state);
@@ -460,92 +460,16 @@ async fn all_series(State(state): Shared) -> Json<Value> {
 	Json(Value::Array(lock(&state).series.clone()))
 }
 
-fn by_id(records: &[Value], id: i64) -> Response {
-	records
-		.iter()
-		.find(|record| record["id"] == json!(id))
-		.map_or_else(
-			|| {
-				(
-					StatusCode::NOT_FOUND,
-					Json(json!({ "message": "NotFound" })),
-				)
-					.into_response()
-			},
-			|record| Json(record.clone()).into_response(),
-		)
-}
-
 async fn one_series(State(state): Shared, Path(id): Path<i64>) -> Response {
 	by_id(&lock(&state).series, id)
 }
 
-/// The records of `all` that belong to the series named by the `seriesId` parameter.
-fn of_series(all: &[Value], params: &HashMap<String, String>) -> Response {
-	let Some(series_id) = params.get("seriesId").and_then(|id| id.parse::<i64>().ok()) else {
-		return bad_request("seriesId must be provided");
-	};
-	let records: Vec<Value> = all
-		.iter()
-		.filter(|record| record["seriesId"] == json!(series_id))
-		.cloned()
-		.collect();
-
-	Json(records).into_response()
-}
-
 async fn episodes(State(state): Shared, Query(params): Params) -> Response {
-	of_series(&lock(&state).episodes, &params)
+	of_parent(&lock(&state).episodes, &params, "seriesId")
 }
 
 async fn episode_files(State(state): Shared, Query(params): Params) -> Response {
-	of_series(&lock(&state).episode_files, &params)
-}
-
-/// One page of `records`, in Sonarr's paging envelope.
-fn page(
-	mut records: Vec<Value>,
-	params: &HashMap<String, String>,
-	default_sort: &str,
-	moved: usize,
-) -> Json<Value> {
-	let number = |name: &str, default: usize| {
-		params
-			.get(name)
-			.and_then(|value| value.parse().ok())
-			.filter(|n| *n > 0)
-			.unwrap_or(default)
-	};
-	let (page, page_size) = (number("page", 1), number("pageSize", 10));
-	let total = records.len();
-
-	if total > 0 {
-		records.rotate_left(moved % total);
-	}
-
-	let records: Vec<Value> = records
-		.into_iter()
-		.skip((page - 1) * page_size)
-		.take(page_size)
-		.collect();
-
-	Json(json!({
-		"page": page,
-		"pageSize": page_size,
-		"sortKey": params.get("sortKey").map_or(default_sort, String::as_str),
-		"sortDirection": params.get("sortDirection").map_or("ascending", String::as_str),
-		"totalRecords": total,
-		"records": records,
-	}))
-}
-
-/// How far to move a paged list for this request: one more record each time the fault applies.
-fn moved(state: &mut SonarrState, fault: Option<Extension<Fault>>) -> usize {
-	if matches!(fault, Some(Extension(Fault::ReorderPages))) {
-		state.moved += 1;
-	}
-
-	state.moved
+	of_parent(&lock(&state).episode_files, &params, "seriesId")
 }
 
 async fn queue(
@@ -563,7 +487,7 @@ async fn queue(
 		.filter(|item| unknown || !item["seriesId"].is_null())
 		.cloned()
 		.collect();
-	let moved = moved(&mut state, fault);
+	let moved = moved(&mut state.moved, fault);
 
 	page(records, &params, "timeleft", moved)
 }
@@ -591,7 +515,7 @@ async fn wanted_missing(
 		})
 		.cloned()
 		.collect();
-	let moved = moved(&mut state, fault);
+	let moved = moved(&mut state.moved, fault);
 
 	page(records, &params, "episodes.airDateUtc", moved)
 }
@@ -608,17 +532,12 @@ async fn one_command(State(state): Shared, Path(id): Path<i64>) -> Response {
 	by_id(&lock(&state).commands, id)
 }
 
+async fn media_management_config(State(state): Shared) -> Json<Value> {
+	Json(lock(&state).media_management.clone())
+}
+
 /// Starts a command, as the real app does on this route. octarr's tentacle never calls it: it is
 /// here so that a write that should not have been sent has an effect a test can see.
-async fn start_command(State(state): Shared, Json(body): Json<Value>) -> Response {
-	let mut state = lock(&state);
-	let id = i64::try_from(state.commands.len())
-		.unwrap_or(i64::MAX)
-		.saturating_add(1);
-	let name = body["name"].as_str().unwrap_or("Unknown");
-	let started = command(id, name, "queued");
-
-	state.commands.push(started.clone());
-
-	(StatusCode::CREATED, Json(started)).into_response()
+async fn start_command_route(State(state): Shared, Json(body): Json<Value>) -> Response {
+	start_command(&mut lock(&state).commands, &body)
 }

@@ -19,7 +19,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const KEY: &str = "s0narr-key-41c7e2a9d05b";
 
 /// Every read the tentacle has, by name.
-const READS: [&str; 9] = [
+const READS: [&str; 10] = [
 	"system_status",
 	"series",
 	"episodes",
@@ -29,6 +29,7 @@ const READS: [&str; 9] = [
 	"quality_profiles",
 	"commands",
 	"command",
+	"media_management",
 ];
 
 fn far() -> Instant {
@@ -82,6 +83,7 @@ impl Rig {
 			"quality_profiles" => sonarr.quality_profiles(deadline).await.map(drop),
 			"commands" => sonarr.commands(deadline).await.map(drop),
 			"command" => sonarr.command(1, deadline).await.map(drop),
+			"media_management" => sonarr.media_management(deadline).await.map(drop),
 			_ => Err(Error::Invalid("no such read")),
 		}
 	}
@@ -227,6 +229,34 @@ async fn reads_missing_episodes_and_commands() -> TestResult {
 }
 
 #[tokio::test]
+async fn reads_where_a_deleted_file_goes() -> TestResult {
+	let rig = Rig::start().await?;
+	let sonarr = rig.sonarr(Options::default())?;
+
+	let kept = sonarr.media_management(far()).await?;
+	rig.mock.state().media_management["recycleBin"] = json!("");
+	rig.mock.state().media_management["autoUnmonitorPreviouslyDownloadedEpisodes"] = json!(true);
+	let gone = sonarr.media_management(far()).await?;
+	rig.mock.state().media_management = json!({ "id": 1, "recycleBin": null });
+	let bare = sonarr.media_management(far()).await?;
+
+	assert_eq!(kept.recycle_bin.as_deref(), Some("/example/recycle"));
+	assert_eq!(kept.recycle_bin_cleanup_days, 7);
+	assert!(!kept.auto_unmonitor_previously_downloaded_episodes);
+	assert!(kept.copy_using_hardlinks);
+	assert_eq!(kept.minimum_free_space_when_importing, 100);
+	assert_eq!(gone.recycle_bin.as_deref(), Some(""));
+	assert!(gone.auto_unmonitor_previously_downloaded_episodes);
+	assert_eq!(bare.recycle_bin, None);
+	assert_eq!(bare.recycle_bin_cleanup_days, 0);
+	assert_eq!(
+		rig.mock.requests_to("/api/v3/config/mediamanagement").len(),
+		3
+	);
+	Ok(())
+}
+
+#[tokio::test]
 async fn every_read_sends_the_key_and_none_writes() -> TestResult {
 	let rig = Rig::start().await?;
 
@@ -290,7 +320,7 @@ async fn an_injected_401_is_auth_on_every_read() -> TestResult {
 
 	let classes = rig.classes(Duration::from_secs(30)).await?;
 
-	assert_eq!(classes, [Some(ErrorClass::Auth); 9]);
+	assert_eq!(classes, [Some(ErrorClass::Auth); 10]);
 	Ok(())
 }
 
@@ -302,7 +332,7 @@ async fn an_injected_5xx_is_status_on_every_read() -> TestResult {
 	let classes = rig.classes(Duration::from_secs(30)).await?;
 	let one = rig.read("queue", far()).await;
 
-	assert_eq!(classes, [Some(ErrorClass::Status); 9]);
+	assert_eq!(classes, [Some(ErrorClass::Status); 10]);
 	assert!(matches!(one, Err(Error::Status { code: 503, .. })));
 	Ok(())
 }
@@ -314,7 +344,7 @@ async fn an_injected_reset_is_reset_on_every_read() -> TestResult {
 
 	let classes = rig.classes(Duration::from_secs(30)).await?;
 
-	assert_eq!(classes, [Some(ErrorClass::Reset); 9]);
+	assert_eq!(classes, [Some(ErrorClass::Reset); 10]);
 	Ok(())
 }
 
@@ -325,7 +355,7 @@ async fn injected_malformed_json_is_decode_on_every_read() -> TestResult {
 
 	let classes = rig.classes(Duration::from_secs(30)).await?;
 
-	assert_eq!(classes, [Some(ErrorClass::Decode); 9]);
+	assert_eq!(classes, [Some(ErrorClass::Decode); 10]);
 	Ok(())
 }
 
@@ -337,8 +367,8 @@ async fn an_injected_timeout_is_timeout_on_every_read_at_the_deadline() -> TestR
 
 	let classes = rig.classes(Duration::from_secs(5)).await?;
 
-	assert_eq!(classes, [Some(ErrorClass::Timeout); 9]);
-	assert_eq!(started.elapsed(), Duration::from_secs(45));
+	assert_eq!(classes, [Some(ErrorClass::Timeout); 10]);
+	assert_eq!(started.elapsed(), Duration::from_secs(50));
 	Ok(())
 }
 
@@ -350,7 +380,7 @@ async fn an_injected_slow_body_is_cut_off_at_the_deadline() -> TestResult {
 
 	let classes = rig.classes(Duration::from_secs(5)).await?;
 
-	assert_eq!(classes, [Some(ErrorClass::Timeout); 9]);
+	assert_eq!(classes, [Some(ErrorClass::Timeout); 10]);
 	Ok(())
 }
 
@@ -363,7 +393,7 @@ async fn an_injected_slow_body_that_arrives_in_time_is_read_whole() -> TestResul
 	let classes = rig.classes(Duration::from_secs(30)).await?;
 	let queue = sonarr.queue(far()).await?;
 
-	assert_eq!(classes, [None; 9]);
+	assert_eq!(classes, [None; 10]);
 	assert_eq!(queue.records.len(), 4);
 	Ok(())
 }
@@ -380,7 +410,7 @@ async fn an_injected_unknown_enum_value_reads_as_unknown() -> TestResult {
 	let queue = sonarr.queue(far()).await?;
 	let command = sonarr.command(1, far()).await?;
 
-	assert_eq!(classes, [None; 9]);
+	assert_eq!(classes, [None; 10]);
 	assert_eq!(series[0].status, SeriesStatus::Unknown(future.clone()));
 	assert_eq!(series[0].series_type, SeriesType::Unknown(future.clone()));
 	assert_eq!(queue.records.len(), 4);

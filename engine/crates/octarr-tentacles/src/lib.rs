@@ -18,6 +18,7 @@
 //! A tentacle reads no environment variable and keeps no metrics registry: it takes its connection
 //! settings as parameters and exposes snapshots.
 
+mod arr;
 pub mod breaker;
 pub mod cache;
 pub mod contract;
@@ -25,7 +26,9 @@ pub mod download;
 pub mod health;
 pub mod http;
 pub mod paging;
+pub mod prowlarr;
 pub mod qbittorrent;
+pub mod radarr;
 pub mod sonarr;
 mod sync;
 pub mod time;

@@ -10,6 +10,10 @@
 //! - [`Sonarr`] holds a [`Base`] and one [`Cache`] per list that more than one service reads.
 //! - [`Contract`] says how to read the app's version and what versions fit.
 //! - [`Tentacle`] hands its three methods to the [`Base`].
+//!
+//! What Sonarr has in common with Radarr and Prowlarr (the credential, the paging envelope, the
+//! records they write in one shape) is in the crate's `arr` module. A tentacle for an app outside
+//! that family builds its own caches from [`Cache::new`].
 
 mod models;
 #[cfg(test)]
@@ -18,23 +22,23 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::de::DeserializeOwned;
-
+use crate::arr;
 use crate::cache::{Cache, Subscription};
 use crate::contract::{Contract, Drift, VersionRange};
 use crate::health::{Base, Health, Kind, Tentacle, TentacleId};
-use crate::http::{Client, Connector, Credential, Error, Request, Secret, Settings};
-use crate::paging::{self, Page, Paged, Walk};
+use crate::http::{Connector, Error, Request, Secret, Settings};
+use crate::paging::{Paged, Walk};
 use crate::{BoxFuture, Instant};
 
-pub use models::{
-	Command, CommandResult, CommandStatus, CommandTrigger, DownloadProtocol, Episode, EpisodeFile,
-	MediaInfo, Quality, QualityModel, QualityProfile, QualityProfileItem, QueueItem, QueueStatus,
-	Season, SeasonStatistics, Series, SeriesStatistics, SeriesStatus, SeriesType, StatusMessage,
-	SystemStatus, TrackedDownloadState, TrackedDownloadStatus,
+pub use crate::arr::{
+	Command, CommandResult, CommandStatus, CommandTrigger, DownloadProtocol, MediaInfo, Quality,
+	QualityModel, QualityProfile, QualityProfileItem, QueueStatus, StatusMessage, SystemStatus,
+	TrackedDownloadState, TrackedDownloadStatus,
 };
-
-use models::PageEnvelope;
+pub use models::{
+	Episode, EpisodeFile, MediaManagementConfig, QueueItem, Season, SeasonStatistics, Series,
+	SeriesStatistics, SeriesStatus, SeriesType,
+};
 
 /// The versions of Sonarr that serve the API this tentacle was written for.
 const VERSIONS: VersionRange = VersionRange {
@@ -44,9 +48,6 @@ const VERSIONS: VersionRange = VersionRange {
 
 /// The name Sonarr gives itself in `system/status`.
 const APP_NAME: &str = "Sonarr";
-
-/// The header Sonarr reads its API key from.
-const API_KEY_HEADER: &str = "X-Api-Key";
 
 /// The queue, with the downloads Sonarr could not match to a series: a stuck download is often
 /// one of those. Sorted by a key that does not change while a download runs, so pages hold still.
@@ -107,13 +108,7 @@ impl Sonarr {
 	///
 	/// [`Error::Invalid`] when `base_url` is not a plain HTTP or HTTPS address.
 	pub fn settings(base_url: &str, api_key: Secret) -> Result<Settings, Error> {
-		Settings::new(
-			base_url,
-			Credential::Header {
-				name: API_KEY_HEADER,
-				value: api_key,
-			},
-		)
+		arr::settings(base_url, api_key)
 	}
 
 	/// The tentacle for the Sonarr the configuration calls `instance`.
@@ -129,10 +124,10 @@ impl Sonarr {
 		let library = options.library_ttl;
 
 		Self {
-			series: list(client, library, "/api/v3/series"),
-			episodes: of_series(client, library, "/api/v3/episode"),
-			episode_files: of_series(client, library, "/api/v3/episodefile"),
-			queue: paged(
+			series: arr::list(client, library, "/api/v3/series"),
+			episodes: arr::list_of(client, library, "/api/v3/episode", "seriesId"),
+			episode_files: arr::list_of(client, library, "/api/v3/episodefile", "seriesId"),
+			queue: arr::paged(
 				client,
 				options.queue_ttl,
 				options.walk,
@@ -140,7 +135,7 @@ impl Sonarr {
 				QUEUE_QUERY,
 				|item: &QueueItem| item.id,
 			),
-			missing: paged(
+			missing: arr::paged(
 				client,
 				library,
 				options.walk,
@@ -148,7 +143,7 @@ impl Sonarr {
 				MISSING_QUERY,
 				|episode: &Episode| episode.id,
 			),
-			quality_profiles: list(client, library, "/api/v3/qualityprofile"),
+			quality_profiles: arr::list(client, library, "/api/v3/qualityprofile"),
 			base,
 		}
 	}
@@ -266,6 +261,23 @@ impl Sonarr {
 			.json(Request::get(format!("/api/v3/command/{id}")), deadline)
 			.await
 	}
+
+	/// How Sonarr handles files: where a deleted file goes, and what an import does. Never
+	/// cached: a caller that asks whether a deleted file can be brought back wants the setting as
+	/// it is now.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn media_management(
+		&self,
+		deadline: Instant,
+	) -> Result<MediaManagementConfig, Error> {
+		self.base
+			.client()
+			.json(Request::get("/api/v3/config/mediamanagement"), deadline)
+			.await
+	}
 }
 
 impl Tentacle for Sonarr {
@@ -294,100 +306,8 @@ impl Contract for Sonarr {
 	) -> BoxFuture<'a, Result<Vec<Drift>, Error>> {
 		Box::pin(async move {
 			let status = self.system_status(deadline).await?;
-			let mut drifts: Vec<Drift> = VERSIONS.drift("version", version).into_iter().collect();
 
-			// Radarr and Prowlarr answer the same path, so a wrong address would otherwise pass
-			if let Some(name) = status.app_name.filter(|name| name != APP_NAME) {
-				drifts.push(Drift {
-					what: "app name".to_owned(),
-					expected: APP_NAME.to_owned(),
-					found: name,
-				});
-			}
-
-			Ok(drifts)
+			Ok(arr::drift(VERSIONS, APP_NAME, version, status))
 		})
 	}
-}
-
-/// A cache of a list Sonarr returns whole.
-fn list<T>(client: &Client, ttl: Duration, path: &'static str) -> Cache<(), Arc<Vec<T>>>
-where
-	T: DeserializeOwned + PartialEq + Send + Sync + 'static,
-{
-	let client = client.clone();
-
-	Cache::new(ttl, move |&(), deadline| {
-		let client = client.clone();
-
-		Box::pin(async move {
-			client
-				.json(Request::get(path), deadline)
-				.await
-				.map(Arc::new)
-		})
-	})
-}
-
-/// A cache of a list Sonarr returns per series, keyed by the series' id.
-fn of_series<T>(client: &Client, ttl: Duration, path: &'static str) -> Cache<i64, Arc<Vec<T>>>
-where
-	T: DeserializeOwned + PartialEq + Send + Sync + 'static,
-{
-	let client = client.clone();
-
-	Cache::new(ttl, move |&series_id, deadline| {
-		let client = client.clone();
-
-		Box::pin(async move {
-			let request = Request::get(path).query("seriesId", series_id);
-
-			client.json(request, deadline).await.map(Arc::new)
-		})
-	})
-}
-
-/// A cache of a list Sonarr returns in pages. `query` is sent with every page and `id` names a
-/// record.
-fn paged<T>(
-	client: &Client,
-	ttl: Duration,
-	walk: Walk,
-	path: &'static str,
-	query: &'static [(&'static str, &'static str)],
-	id: fn(&T) -> i64,
-) -> Cache<(), Arc<Paged<T>>>
-where
-	T: DeserializeOwned + PartialEq + Send + Sync + 'static,
-{
-	let client = client.clone();
-
-	Cache::new(ttl, move |&(), deadline| {
-		let client = client.clone();
-
-		Box::pin(async move {
-			let fetch = |page: u32, page_size: u32| {
-				let mut request = Request::get(path)
-					.query("page", page)
-					.query("pageSize", page_size);
-
-				for (name, value) in query {
-					request = request.query(name, value);
-				}
-
-				let client = &client;
-
-				async move {
-					let envelope: PageEnvelope<T> = client.json(request, deadline).await?;
-
-					Ok(Page {
-						total: envelope.total_records,
-						records: envelope.records,
-					})
-				}
-			};
-
-			paging::collect(walk, id, fetch).await.map(Arc::new)
-		})
-	})
 }

@@ -17,12 +17,16 @@
 //! A `state` has the shape of `SonarrState` or `QBittorrentState`. Without one the mock serves
 //! that type's `example`. Port 0 picks a free port. Once every mock listens, one line per mock
 //! goes to standard output, `<name> <base URL>`, and the process serves until it is killed.
+//!
+//! `radarr` and `prowlarr` entries work the same way, with a `RadarrState` and a `ProwlarrState`.
 
 use std::io::Write;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
+use octarr_mocks::prowlarr::{self, ProwlarrState};
 use octarr_mocks::qbittorrent::{self, QBittorrentState};
+use octarr_mocks::radarr::{self, RadarrState};
 use octarr_mocks::sonarr::{self, SonarrState};
 use serde::Deserialize;
 
@@ -39,6 +43,8 @@ struct Entry<S> {
 struct File {
 	sonarr: Option<Entry<SonarrState>>,
 	qbittorrent: Option<Entry<QBittorrentState>>,
+	radarr: Option<Entry<RadarrState>>,
+	prowlarr: Option<Entry<ProwlarrState>>,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -84,6 +90,30 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 		}
 		None => None,
 	};
+	let radarr = match file.radarr {
+		Some(entry) => {
+			let mut state = entry
+				.state
+				.unwrap_or_else(|| RadarrState::example(&entry.api_key));
+			state.api_key = entry.api_key;
+			let mock = radarr::start_on(entry.listen, state).await?;
+			lines.push(format!("radarr {}", mock.url()));
+			Some(mock)
+		}
+		None => None,
+	};
+	let prowlarr = match file.prowlarr {
+		Some(entry) => {
+			let mut state = entry
+				.state
+				.unwrap_or_else(|| ProwlarrState::example(&entry.api_key));
+			state.api_key = entry.api_key;
+			let mock = prowlarr::start_on(entry.listen, state).await?;
+			lines.push(format!("prowlarr {}", mock.url()));
+			Some(mock)
+		}
+		None => None,
+	};
 
 	let mut out = std::io::stdout().lock();
 
@@ -96,6 +126,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 
 	std::future::pending::<()>().await;
 	drop((sonarr, qbittorrent));
+	drop((radarr, prowlarr));
 
 	Ok(())
 }
