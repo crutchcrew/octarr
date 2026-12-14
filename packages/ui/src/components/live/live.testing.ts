@@ -1,6 +1,7 @@
 import { mock, spyOn, type Mock } from 'bun:test'
 
 import type { StreamListener } from './live.client'
+import { forgetPage } from './live.page'
 import './live.element'
 
 /** The address a `fetch` was called with. */
@@ -30,6 +31,9 @@ export class FakeStream {
 
 	private readonly answer = Promise.withResolvers<Response>()
 
+	/* What the server answered with, once it has: a spec reads whether the page still holds it. */
+	public body: ReadableStream<Uint8Array> | undefined
+
 	private controller: ReadableStreamDefaultController<Uint8Array> | undefined
 
 	public constructor(url: string, init: RequestInit) {
@@ -42,15 +46,15 @@ export class FakeStream {
 		})
 	}
 
-	/** The server answered: the stream is open. */
-	public open(type = 'text/event-stream'): void {
-		const body = new ReadableStream<Uint8Array>({
+	/** The server answered: the stream is open, unless the status or the type say otherwise. */
+	public open(type = 'text/event-stream', status = 200): void {
+		this.body = new ReadableStream<Uint8Array>({
 			start: (controller) => {
 				this.controller = controller
 			},
 		})
 
-		this.answer.resolve(new Response(body, { headers: { 'Content-Type': type } }))
+		this.answer.resolve(new Response(this.body, { status, headers: { 'Content-Type': type } }))
 	}
 
 	/** The server answered with a status and no stream. */
@@ -95,6 +99,9 @@ export interface FakeServer {
  * spec to answer it. Call it in the test that drives the server.
  */
 export function fakeServer(): FakeServer {
+	// A new server is a new page: what the last page's stream was found to be is forgotten
+	forgetPage()
+
 	const server: FakeServer = { streams: [], fragments: mock(async () => fragment('')) }
 
 	async function answer(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {

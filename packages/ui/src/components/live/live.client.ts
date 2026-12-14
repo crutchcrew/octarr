@@ -1,7 +1,6 @@
-import * as v from 'valibot'
-
-import { sameOrigin } from '../../lib/same-origin'
+import { parseChange } from './live.change'
 import { EventParser, type StreamEvent } from './live.events'
+import { pageOf } from './live.page'
 
 /**
  * The page's event stream, which every `<oc-live>` shares: one request, open only while a region
@@ -12,14 +11,16 @@ import { EventParser, type StreamEvent } from './live.events'
  * The contract with the server that publishes it:
  *
  * - The stream is at `/api/v1/events`, on the page's own origin. A page that moves it names the
- *   address in `<meta name="oc-live-stream" content="…">`, which is read once, as the first
- *   region joins. An address on another origin is never asked.
+ *   address in `<meta name="oc-live-stream" content="…">`, which is read once in the life of
+ *   the document, as the first region joins. An address on another origin is never asked.
  * - The request is a `GET` with `Accept: text/event-stream` and the session's cookie, and nothing
  *   else: no `Last-Event-ID`, no query.
- * - The answer is 200 with `Content-Type: text/event-stream`, never a redirect: one fails the
- *   request like an outage. It should not be cached or buffered on the way.
- * - 401 or 403 says the session may not listen. That ends it for the page: every region shows
- *   stale and nothing is asked again until the page is loaded anew.
+ * - The answer is 200, no other 2xx, with the media type `text/event-stream` (parameters such as
+ *   `charset` are fine), never a redirect: one fails the request like an outage. It should not be
+ *   cached or buffered on the way.
+ * - 401 or 403 says the session may not listen. That ends it for the document: every region,
+ *   those that join later included, shows stale and nothing is asked again until the page is
+ *   loaded anew.
  * - Any other answer, a request that fails and a stream that ends are a break. The stream is
  *   asked for again after a wait (see `backoff`), and once it answers every region fetches once,
  *   because changes may have been missed.
@@ -37,11 +38,6 @@ import { EventParser, type StreamEvent } from './live.events'
  *   up at once is not asked every second.
  * - The server sends no `retry:` and no `id:`. Both are read past.
  */
-export const DEFAULT_STREAM_URL = '/api/v1/events'
-
-/** The `<meta name>` whose `content` is the stream's address, for a page that moves it. */
-export const STREAM_META = 'oc-live-stream'
-
 /**
  * `connecting` until the first answer, `open` while the stream is read, `offline` after a break
  * and `ended` once the server refused the session, after which nothing is asked again.
@@ -58,8 +54,6 @@ export interface StreamListener {
 }
 
 interface Stream {
-	/* Where the stream is. Undefined when the page names an address that is not its own origin's. */
-	url: URL | undefined
 	listeners: Set<StreamListener>
 	status: StreamStatus
 	/* Ends the request there is, as it waits for its answer and as it is read. */
@@ -79,11 +73,6 @@ const LONGEST_WAIT = 30_000
 /* The page's one stream, while a region listens. */
 let stream: Stream | undefined
 
-/** Whether a topic a region listens to covers one the server named. */
-export function topicMatches(listened: string, changed: string): boolean {
-	return changed === listened || changed.startsWith(`${listened}.`)
-}
-
 /**
  * How long to wait before the next attempt: a second, doubling with every failure up to half a
  * minute, and a random half of that taken off. Without the randomness every open page would come
@@ -93,19 +82,6 @@ export function backoff(failures: number): number {
 	const ceiling = Math.min(LONGEST_WAIT, FIRST_WAIT * 2 ** failures)
 
 	return ceiling / 2 + (Math.random() * ceiling) / 2
-}
-
-/* What a `change` event says, as the contract above has it. */
-const Change = v.object({ topics: v.array(v.string()), version: v.optional(v.number()) })
-
-/* The event's data is that, written as JSON. */
-const ChangeData = v.pipe(v.string(), v.parseJson(), Change)
-
-/** Reads the data of a `change` event. Undefined for anything that is not the contract's shape. */
-export function parseChange(data: string): v.InferOutput<typeof Change> | undefined {
-	const change = v.safeParse(ChangeData, data)
-
-	return change.success ? change.output : undefined
 }
 
 function setStatus(current: Stream, status: StreamStatus): void {
@@ -150,10 +126,15 @@ async function read(
 		return 'ended'
 	}
 
-	const isStream = response.headers.get('Content-Type')?.includes('text/event-stream') === true
+	const media = (response.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase()
 
 	// An answer that came after the last region left is nobody's
-	if (!response.ok || !isStream || response.body === null || current.abort !== abort) {
+	if (
+		response.status !== 200 ||
+		media !== 'text/event-stream' ||
+		response.body === null ||
+		current.abort !== abort
+	) {
 		return 'broken'
 	}
 
@@ -174,21 +155,32 @@ async function read(
 	const reader = response.body.getReader()
 	const decoder = new TextDecoder()
 
-	for (;;) {
-		// oxlint-disable-next-line no-await-in-loop -- A stream is read one chunk after the other: there is nothing to run side by side
-		const { done, value } = await reader.read()
+	try {
+		for (;;) {
+			// oxlint-disable-next-line no-await-in-loop -- A stream is read one chunk after the other: there is nothing to run side by side
+			const { done, value } = await reader.read()
 
-		if (done) {
-			return 'broken'
+			if (done) {
+				return 'broken'
+			}
+
+			current.failures = 0
+			parser.feed(decoder.decode(value, { stream: true }))
 		}
-
-		current.failures = 0
-		parser.feed(decoder.decode(value, { stream: true }))
+	} finally {
+		// However the reading ended, a listener that threw included, the body is let go of
+		reader.cancel().catch(ignore)
+		reader.releaseLock()
 	}
 }
 
+/* A body that will not cancel has nothing more to say. */
+function ignore(): void {
+	// Nothing to do
+}
+
 function connect(current: Stream): void {
-	const { url } = current
+	const { url } = pageOf()
 
 	// One request at a time, and none during a wait: the wait is what a break costs, and a region
 	// that joins meanwhile does not shorten it
@@ -197,7 +189,7 @@ function connect(current: Stream): void {
 		url === undefined ||
 		current.abort !== undefined ||
 		current.timer !== undefined ||
-		current.status === 'ended'
+		pageOf().ended
 	) {
 		return
 	}
@@ -211,8 +203,11 @@ function connect(current: Stream): void {
 		}
 
 		current.abort = undefined
+		// The attempt is over whichever way it went: an answer that was not read is not left open
+		abort.abort()
 
 		if (end === 'ended') {
+			pageOf().ended = true
 			setStatus(current, 'ended')
 
 			return
@@ -251,16 +246,17 @@ function start(current: Stream): void {
 }
 
 function create(): Stream {
-	const address =
-		document.querySelector(`meta[name="${STREAM_META}"]`)?.getAttribute('content') ??
-		DEFAULT_STREAM_URL
+	const { url, ended } = pageOf()
 
-	const url = sameOrigin(address)
+	let status: StreamStatus = url === undefined ? 'offline' : 'connecting'
+
+	if (ended) {
+		status = 'ended'
+	}
 
 	return {
-		url,
 		listeners: new Set(),
-		status: url === undefined ? 'offline' : 'connecting',
+		status,
 		abort: undefined,
 		timer: undefined,
 		failures: 0,

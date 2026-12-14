@@ -169,6 +169,33 @@ describe('oc-confirm-action', () => {
 		expect(dialog.api.open).toHaveBeenCalledTimes(1)
 	})
 
+	it('can be asked again once the answer only moved to a place on this page', async () => {
+		const navigate = spyOn(location, 'assign').mockImplementation(() => {
+			// The spec's page goes nowhere
+		})
+
+		const { host, form, button, dialog } = mountAction()
+		const done = mock<(event: Event) => void>()
+
+		form.setAttribute('action', '/downloads/remove-and-scroll')
+		spyOn(toast, 'success')
+		spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ redirect: '#downloads' }))
+		dialog.api.open.mockResolvedValue({ returnValue: 'confirm' })
+		host.addEventListener('oc-confirm-action:done', done)
+		button.click()
+		await settle()
+
+		const after = [host.dataset.pending, button.hasAttribute('aria-busy')]
+
+		button.click()
+		await settle()
+
+		expect(navigate.mock.calls[0]).toEqual(['http://octarr.test/#downloads'])
+		expect(after).toEqual([undefined, false])
+		expect(done).toHaveBeenCalledTimes(2)
+		expect(dialog.api.open).toHaveBeenCalledTimes(2)
+	})
+
 	it('shows the server’s refusal and leaves everything as it was', async () => {
 		const failure = spyOn(toast, 'error')
 		const success = spyOn(toast, 'success')

@@ -18,11 +18,14 @@ function localeOf(element: Element): string | undefined {
 	}
 }
 
-/* What the element last wrote, and the `datetime` it wrote it for. */
+/*
+ * What the element last wrote, and the `datetime` it wrote it for. Without a title it wrote the
+ * value in place of words it had made before, as no time could be read.
+ */
 interface Written {
 	datetime: string
 	text: string
-	title: string
+	title: string | null
 }
 
 /**
@@ -130,9 +133,9 @@ class TimeElement extends HTMLElement implements Ticking {
 	}
 
 	/*
-	 * Without a time to read, the server's own text stays as it is. Words this element made for
-	 * an earlier `datetime` do not: they would stand for a time that is gone. The value itself is
-	 * shown in their place.
+	 * Without a time to read, the server's own text stays as it is. What this element wrote for
+	 * an earlier `datetime` does not: it would stand for a time that is gone, or for a value that
+	 * is no longer there. The value itself is shown in its place, and kept up with.
 	 */
 	private retract(time: HTMLElement | null, datetime: string): void {
 		const { written } = this
@@ -143,13 +146,21 @@ class TimeElement extends HTMLElement implements Ticking {
 			return
 		}
 
-		if (time.textContent === written.text) {
-			time.textContent = datetime === '' ? UNKNOWN_TIME : datetime
-		}
-
-		if (time.getAttribute('title') === written.title) {
+		if (written.title !== null && time.getAttribute('title') === written.title) {
 			time.removeAttribute('title')
 		}
+
+		if (time.textContent !== written.text) {
+			return
+		}
+
+		const text = datetime === '' ? UNKNOWN_TIME : datetime
+
+		if (time.textContent !== text) {
+			time.textContent = text
+		}
+
+		this.written = { datetime, text, title: null }
 	}
 }
 

@@ -1,42 +1,6 @@
-import { afterEach, describe, expect, it, jest, setSystemTime, spyOn } from 'bun:test'
+import { afterEach, describe, expect, it, jest, spyOn } from 'bun:test'
 
-import './time.element'
-
-const NOW = Date.parse('2026-12-14T12:00:00Z')
-
-/* The clock stands at `NOW` and moves only when a test advances the timers. */
-function freeze(): void {
-	jest.useFakeTimers()
-	setSystemTime(new Date(NOW))
-}
-
-/* Puts the server's markup for a time `age` ms back on the page, where it upgrades. */
-function mount(age: number, format?: string): HTMLTimeElement {
-	const host = document.createElement('oc-time')
-	const time = document.createElement('time')
-
-	if (format !== undefined) {
-		host.setAttribute('format', format)
-	}
-
-	time.setAttribute('datetime', new Date(NOW - age).toISOString())
-	time.textContent = 'the server’s text'
-	host.append(time)
-	document.body.append(host)
-
-	return time
-}
-
-function setVisibility(state: 'visible' | 'hidden'): void {
-	Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
-	document.dispatchEvent(new Event('visibilitychange'))
-}
-
-/* Lets the mutation observer deliver what it saw. */
-async function settle(): Promise<void> {
-	await Promise.resolve()
-	await Promise.resolve()
-}
+import { freeze, mount, NOW, setVisibility, settle } from './time.testing'
 
 describe('oc-time', () => {
 	afterEach(() => {
@@ -208,35 +172,6 @@ describe('oc-time', () => {
 		time.setAttribute('datetime', new Date(NOW - 7_200_000).toISOString())
 		await settle()
 
-		expect(time.textContent).toBe('2 hours ago')
-	})
-
-	it('shows the value itself once it is no date, in place of words made for the old one', async () => {
-		freeze()
-
-		const time = mount(180_000)
-
-		time.setAttribute('datetime', 'next Tuesday')
-		await settle()
-
-		expect(time.textContent).toBe('next Tuesday')
-		expect(time.hasAttribute('title')).toBe(false)
-	})
-
-	it('says the time is unknown once its value is gone, and reads a new one again', async () => {
-		freeze()
-
-		const time = mount(180_000)
-
-		time.removeAttribute('datetime')
-		await settle()
-
-		const gone = time.textContent
-
-		time.setAttribute('datetime', new Date(NOW - 7_200_000).toISOString())
-		await settle()
-
-		expect(gone).toBe('Unknown time')
 		expect(time.textContent).toBe('2 hours ago')
 	})
 

@@ -72,3 +72,22 @@ export async function settle(): Promise<void> {
 export function fieldsOf(init: RequestInit | undefined): Record<string, string> {
 	return init?.body instanceof URLSearchParams ? Object.fromEntries(init.body) : {}
 }
+
+/** Puts a file the reader chose into a file input, as the browser does. */
+export function choose(input: HTMLInputElement | null, file: File): void {
+	const transfer = new DataTransfer()
+
+	transfer.items.add(file)
+
+	if (input) {
+		input.files = transfer.files
+	}
+}
+
+/** A form that sends a file, with the file input it needs. */
+export function withFileInput(form: HTMLFormElement): HTMLInputElement | null {
+	form.enctype = 'multipart/form-data'
+	form.insertAdjacentHTML('afterbegin', '<input type="file" name="cover">')
+
+	return form.querySelector('input[type="file"]')
+}

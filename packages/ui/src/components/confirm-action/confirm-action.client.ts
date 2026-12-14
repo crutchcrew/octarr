@@ -40,12 +40,56 @@ const FAILED: ActionOutcome = { ok: false, message: undefined, redirect: undefin
 export interface Operation {
 	url: URL
 	body: FormData | URLSearchParams
-	/* The same for the same address and fields, whichever form they came from. */
+	/*
+	 * The same for the same address, encoding and fields, whichever form they came from. A file
+	 * is known by the very `File` it is and what it says of itself: the same file read again
+	 * matches, another one of the same name does not.
+	 */
 	key: string
 }
 
 /* The operations on their way to the server, from anywhere on the page. */
 const pending = new Set<string>()
+
+/* A number for every file a form was read with, so two files of one name stay two. */
+const files = new WeakMap<File, number>()
+
+let filesSeen = 0
+
+function fileToken(file: File): string {
+	let id = files.get(file)
+
+	if (id === undefined) {
+		filesSeen += 1
+		id = filesSeen
+		files.set(file, id)
+	}
+
+	return JSON.stringify([id, file.name, file.size, file.type, file.lastModified])
+}
+
+/* How the form encodes its fields. One the browser does not know is the one it uses instead. */
+const ENCODINGS = new Set([
+	'application/x-www-form-urlencoded',
+	'multipart/form-data',
+	'text/plain',
+])
+
+function encodingOf(form: HTMLFormElement): string {
+	const named = form.enctype.trim().toLowerCase()
+
+	return ENCODINGS.has(named) ? named : 'application/x-www-form-urlencoded'
+}
+
+/**
+ * Whether going to an address leaves this document: only its `#fragment` differs, so the page
+ * stays as it is and scrolls.
+ */
+export function isSameDocument(address: string): boolean {
+	const url = sameOrigin(address)
+
+	return url !== undefined && url.pathname === location.pathname && url.search === location.search
+}
 
 /** Where the form posts, or undefined when that is another origin, which is never fetched. */
 export function actionOf(form: HTMLFormElement): URL | undefined {
@@ -119,18 +163,22 @@ export function operationOf(
 	try {
 		const data = new FormData(form, submitter)
 		const fields = new URLSearchParams()
+		const entries: string[][] = []
 
 		data.set(CONFIRMED_FIELD, 'true')
 
 		for (const [name, value] of data) {
 			// A file has no place in a form that is not multipart: the browser would send its name
 			fields.append(name, value instanceof File ? value.name : value)
+			entries.push(value instanceof File ? [name, 'file', fileToken(value)] : [name, value])
 		}
+
+		const enctype = encodingOf(form)
 
 		return {
 			url,
-			body: form.enctype === 'multipart/form-data' ? data : fields,
-			key: `${url.href}\n${fields.toString()}`,
+			body: enctype === 'multipart/form-data' ? data : fields,
+			key: JSON.stringify([url.href, enctype, entries]),
 		}
 	} catch {
 		return undefined
@@ -168,8 +216,9 @@ export async function submitConfirmed(operation: Operation): Promise<ActionOutco
 
 	const outcome = await send(operation)
 
-	// On the way to another page it stays taken: nothing here is sent again
-	if (outcome.redirect === undefined) {
+	// On the way to another page it stays taken: nothing here is sent again. A redirect within
+	// this document leaves the page where it is, and the operation free
+	if (outcome.redirect === undefined || isSameDocument(outcome.redirect)) {
 		pending.delete(operation.key)
 	}
 

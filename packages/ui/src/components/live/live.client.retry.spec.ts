@@ -180,4 +180,114 @@ describe('live stream breaks', () => {
 
 		expect(server.streams).toHaveLength(1)
 	})
+
+	it.each([
+		['a 204', 'text/event-stream', 204],
+		['a 206', 'text/event-stream', 206],
+		['a type that only begins like the stream’s', 'text/event-stream-plus', 200],
+		['a type that names the stream in a parameter', 'application/json; for=text/event-stream', 200],
+	])('takes %s for no stream', async (_what, type, status) => {
+		jest.useFakeTimers()
+
+		const server = fakeServer()
+		const listener = fakeListener()
+		const leave = subscribe(listener)
+
+		server.streams[0]?.open(type, status)
+		await settle()
+		leave()
+
+		expect(listener.status.mock.calls.at(-1)).toEqual(['offline'])
+	})
+
+	it('reads a stream whose type is written in another case, with parameters', async () => {
+		const server = fakeServer()
+		const listener = fakeListener()
+		const leave = subscribe(listener)
+
+		server.streams[0]?.open(' Text/Event-Stream ; charset=utf-8')
+		await settle()
+		leave()
+
+		expect(listener.status.mock.calls.at(-1)).toEqual(['open'])
+	})
+
+	it.each([
+		[
+			'the answer is refused',
+			(stream: FakeStream) => {
+				stream.refuse(503)
+			},
+		],
+		[
+			'the answer is no stream',
+			(stream: FakeStream) => {
+				stream.open('text/html')
+			},
+		],
+	])('ends the request when %s, so its body is not left open', async (_what, answer) => {
+		jest.useFakeTimers()
+
+		const server = fakeServer()
+		const leave = subscribe(fakeListener())
+
+		for (const stream of server.streams) {
+			answer(stream)
+		}
+
+		await settle()
+
+		const closed = server.streams[0]?.closed
+
+		leave()
+
+		expect(closed).toBe(true)
+	})
+
+	it('lets go of the stream it was reading when the reading fails', async () => {
+		jest.useFakeTimers()
+
+		const server = fakeServer()
+		const leave = subscribe(fakeListener())
+
+		server.streams[0]?.open()
+		await settle()
+		server.streams[0]?.fail()
+		await settle()
+
+		const [stream] = server.streams
+
+		leave()
+
+		expect(stream.closed).toBe(true)
+		expect(stream.body?.locked).toBe(false)
+	})
+
+	it('ends the request and tries again when a listener throws', async () => {
+		jest.useFakeTimers()
+		spyOn(Math, 'random').mockReturnValue(1)
+
+		const server = fakeServer()
+		const listener = fakeListener()
+
+		listener.change.mockImplementation(() => {
+			throw new Error('A region broke')
+		})
+
+		const leave = subscribe(listener)
+
+		server.streams[0]?.open()
+		await settle()
+		server.streams[0]?.change('downloads')
+		await settle()
+
+		const [stream] = server.streams
+		const after = [stream.closed, stream.body?.locked, listener.status.mock.calls.at(-1)]
+
+		jest.advanceTimersByTime(1000)
+		leave()
+
+		expect(after).toEqual([true, false, ['offline']])
+		expect(server.streams).toHaveLength(2)
+	})
 })

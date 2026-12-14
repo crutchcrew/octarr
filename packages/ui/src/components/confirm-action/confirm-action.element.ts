@@ -1,7 +1,12 @@
 import type { UiAlertDialogElement } from '@ui-sdk/web/alert-dialog'
 import { toast } from '@ui-sdk/web/toast'
 
-import { operationOf, submitConfirmed, type Operation } from './confirm-action.client'
+import {
+	isSameDocument,
+	operationOf,
+	submitConfirmed,
+	type Operation,
+} from './confirm-action.client'
 
 /* The question the dialog is asking, until it is answered or taken back. */
 interface Question {
@@ -11,6 +16,7 @@ interface Question {
 
 /* The form the question is about, and the button that asked it. */
 interface Asked {
+	host: HTMLElement
 	form: HTMLFormElement
 	button: HTMLElement | null
 	submitter: HTMLElement | null
@@ -18,9 +24,18 @@ interface Asked {
 	operation: Operation
 }
 
-/* Whether the form would now send something else than the dialog asks about. */
+/*
+ * Whether the form would now send something else than the dialog asks about. A form that a swap
+ * took off the page, or put another in place of, is no longer the one the reader sees.
+ */
 function isChanged(asked: Asked): boolean {
-	return operationOf(asked.form, asked.submitter)?.key !== asked.operation.key
+	const { host, form } = asked
+
+	return (
+		!form.isConnected ||
+		host.querySelector('form') !== form ||
+		operationOf(form, asked.submitter)?.key !== asked.operation.key
+	)
 }
 
 /* Says a success in a toast, if there is anything to say, and hands back what it said. */
@@ -101,11 +116,12 @@ class ConfirmActionElement extends HTMLElement {
 		}
 
 		// Whatever goes wrong on the way, the button is not left waiting for good
-		this.ask({ form, button, submitter: event.submitter, operation }, dialog).catch(() => {
-			this.withdraw()
-			this.setPending(button, false)
-			this.sending = false
-		})
+		this.ask({ host: this, form, button, submitter: event.submitter, operation }, dialog).catch(
+			() => {
+				this.withdraw()
+				this.release(button)
+			},
+		)
 	}
 
 	/* Takes the question back: the dialog closes, and its answer is no longer acted on. */
@@ -139,6 +155,8 @@ class ConfirmActionElement extends HTMLElement {
 			attributes: true,
 			characterData: true,
 		})
+		// A swap that puts another form in this one's place changes nothing inside the old one
+		question.watcher.observe(this, { subtree: true, childList: true })
 
 		const answer = await dialog.api.open()
 
@@ -161,26 +179,38 @@ class ConfirmActionElement extends HTMLElement {
 
 		const outcome = await submitConfirmed(operation)
 
-		// On the way to another page the button stays busy: nothing here can be sent again
-		if (outcome?.ok === true && outcome.redirect !== undefined) {
-			report(outcome.message ?? this.getAttribute('success-message'))
-			location.assign(outcome.redirect)
+		if (outcome?.ok === true) {
+			const message = report(outcome.message ?? this.getAttribute('success-message'))
+
+			if (outcome.redirect !== undefined) {
+				location.assign(outcome.redirect)
+
+				// On the way to another page the button stays busy: nothing here can be sent
+				// again. Within this document the page stays, and so does the form
+				if (!isSameDocument(outcome.redirect)) {
+					return
+				}
+			}
+
+			this.release(button)
+			this.dispatchEvent(
+				new CustomEvent('oc-confirm-action:done', { bubbles: true, detail: { message } }),
+			)
 
 			return
 		}
 
-		this.setPending(button, false)
-		this.sending = false
+		this.release(button)
 
-		if (outcome?.ok === true) {
-			const message = report(outcome.message ?? this.getAttribute('success-message'))
-
-			this.dispatchEvent(
-				new CustomEvent('oc-confirm-action:done', { bubbles: true, detail: { message } }),
-			)
-		} else if (outcome !== undefined) {
+		if (outcome !== undefined) {
 			toast.error(outcome.message ?? this.getAttribute('error-message') ?? 'The action failed.')
 		}
+	}
+
+	/* The server answered: the button can be pressed again. */
+	private release(button: HTMLElement | null): void {
+		this.setPending(button, false)
+		this.sending = false
 	}
 
 	/* The button stays focusable while it waits, so the focus is not thrown to the page. */

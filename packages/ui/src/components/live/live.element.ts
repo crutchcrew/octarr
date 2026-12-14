@@ -1,6 +1,7 @@
 import { sameOrigin } from '../../lib/same-origin'
 import { announce } from './live.announce'
-import { subscribe, topicMatches, type StreamListener, type StreamStatus } from './live.client'
+import { topicMatches } from './live.change'
+import { subscribe, type StreamListener, type StreamStatus } from './live.client'
 import { fetchFragment, type Fragment } from './live.fragment'
 import { morph, snapshot, type MorphResult } from './live.morph'
 

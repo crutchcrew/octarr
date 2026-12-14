@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test'
 
-import { mountAction, settle, unanswered, type Answer } from './confirm-action.testing'
+import {
+	choose,
+	mountAction,
+	settle,
+	unanswered,
+	withFileInput,
+	type Answer,
+} from './confirm-action.testing'
 
 describe('oc-confirm-action question', () => {
 	afterEach(() => {
@@ -110,6 +117,77 @@ describe('oc-confirm-action question', () => {
 		await settle()
 
 		expect(during).toEqual([1, undefined])
+		expect(request).toHaveBeenCalledTimes(1)
+	})
+
+	it('posts nothing when a swap put another form in place of the one it asked about', async () => {
+		const request = spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
+		const { host, form, button, dialog } = mountAction()
+		const answer = Promise.withResolvers<Answer>()
+
+		dialog.api.open.mockReturnValue(answer.promise)
+		button.click()
+		dialog.open = true
+		// The same markup again, as a region fetched again brings it: the host and dialog stay
+		form.replaceWith(form.cloneNode(true))
+		await settle()
+
+		const closed = !dialog.open
+
+		answer.resolve({ returnValue: 'confirm' })
+		await settle()
+
+		expect(host.isConnected).toBe(true)
+		expect(closed).toBe(true)
+		expect(request).not.toHaveBeenCalled()
+	})
+
+	it('posts nothing when the form’s encoding changed under the open dialog', async () => {
+		const request = spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
+		const { form, button, dialog } = mountAction()
+		const answer = Promise.withResolvers<Answer>()
+
+		dialog.api.open.mockReturnValue(answer.promise)
+		button.click()
+		dialog.open = true
+		form.setAttribute('enctype', 'multipart/form-data')
+		await settle()
+
+		const closed = !dialog.open
+
+		answer.resolve({ returnValue: 'confirm' })
+		await settle()
+
+		expect(closed).toBe(true)
+		expect(request).not.toHaveBeenCalled()
+	})
+
+	it('posts nothing when another file of the same name was chosen before the answer', async () => {
+		const request = spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
+		const { form, button, dialog } = mountAction()
+		const answer = Promise.withResolvers<Answer>()
+		const input = withFileInput(form)
+
+		choose(input, new File(['one'], 'cover.png', { type: 'image/png', lastModified: 1 }))
+		dialog.api.open.mockReturnValue(answer.promise)
+		button.click()
+		choose(input, new File(['one'], 'cover.png', { type: 'image/png', lastModified: 1 }))
+		answer.resolve({ returnValue: 'confirm' })
+		await settle()
+
+		expect(request).not.toHaveBeenCalled()
+	})
+
+	it('posts a file that was read again unchanged', async () => {
+		const request = spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
+		const { form, button, dialog } = mountAction()
+
+		form.setAttribute('action', '/downloads/remove?case=unchanged-file')
+		choose(withFileInput(form), new File(['one'], 'cover.png', { type: 'image/png' }))
+		dialog.api.open.mockResolvedValue({ returnValue: 'confirm' })
+		button.click()
+		await settle()
+
 		expect(request).toHaveBeenCalledTimes(1)
 	})
 })
