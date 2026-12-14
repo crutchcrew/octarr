@@ -7,6 +7,7 @@ pub mod cause;
 pub mod classify;
 pub mod import;
 pub mod media;
+pub mod search;
 pub mod sniff;
 pub mod state;
 pub mod titles;
