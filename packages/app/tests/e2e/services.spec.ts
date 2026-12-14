@@ -87,12 +87,36 @@ test.describe('services', () => {
 		await expect(page.locator('[data-service="downloads"]')).toContainText(/transfers/u)
 	})
 
+	test('Home and Apps are whole with scripts off', async ({ browser }) => {
+		const context = await browser.newContext({ javaScriptEnabled: false })
+		const page = await context.newPage()
+
+		await signIn(page)
+
+		await expect(page.locator('[data-apps]')).toContainText('3 of 3 apps answer.')
+
+		await page.goto('/apps')
+
+		await expect(page.locator('[data-app="qbittorrent"]')).toContainText('Answers')
+		// The server writes the time in words before any script could
+		await expect(page.locator('[data-config] time')).toHaveAttribute('datetime', /Z$/u)
+
+		await context.close()
+	})
+
 	test('taking a service’s app away turns that service off and leaves the other on', async ({
 		page,
 	}) => {
 		await signIn(page)
+		await page.goto('/apps')
+		await expect(page.locator('[data-app="qbittorrent"]')).toContainText('Answers')
 
 		rmSync(join(SERVICES.dir, 'config', 'torrents.toml'))
+
+		// The open page hears of the change on the event stream and draws the apps again, with no
+		// reload. The engine looks at the directory every few seconds.
+		await expect(page.locator('[data-app="qbittorrent"]')).toHaveCount(0, { timeout: 20_000 })
+		await expect(page.locator('[data-missing="downloads"]')).toContainText('kind = "qbittorrent"')
 
 		const nav = page.getByRole('navigation', { name: 'Main' })
 
