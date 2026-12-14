@@ -1,8 +1,9 @@
-//! The writer's authorizer: what the SQL of a write closure or of a migration may not do.
+//! The authorizer: what the SQL of a write closure, of a migration or of a service may not do.
 //!
 //! SQLite asks the authorizer about every statement while it is compiled, so a refusal comes
 //! before the statement changes anything. One authorizer stays on the writer for its whole life;
-//! the [`Gate`] says which rule it applies right now.
+//! the [`Gate`] says which rule it applies right now. Every reader has one too, for the reads of
+//! a service ([`Scope::Confined`]): the rest of the time it lets everything through.
 //!
 //! The authorizer is not asked when SQLite ends a transaction on its own: a conflict under
 //! `OR ROLLBACK`, a trigger's `RAISE(ROLLBACK)`. The statements after that would each commit by
@@ -28,6 +29,10 @@ pub(crate) enum Scope {
 	/// A service's migration: no transaction control, and schema changes and data writes only on
 	/// objects of `main` whose names start with this prefix (`<owner>_`).
 	Service(String),
+	/// A service's read or write while the engine runs: what its migrations may do, and reads
+	/// only of tables whose names start with this prefix too. No other owner's rows are in reach,
+	/// the head's among them.
+	Confined(String),
 }
 
 /// Why the authorizer refused a statement.
@@ -35,7 +40,8 @@ pub(crate) enum Scope {
 pub(crate) enum Denial {
 	/// A `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or `RELEASE`.
 	TransactionControl,
-	/// A service's migration reached outside its prefix: the object, as `<type> <name>`.
+	/// A service's migration, read or write reached outside its prefix: the object, as
+	/// `<type> <name>`.
 	Outside(String),
 }
 
@@ -74,6 +80,26 @@ impl Gate {
 		Ok(gate)
 	}
 
+	/// Puts the authorizer on a read-only `connection`, which commits nothing: there is no
+	/// commit to guard.
+	pub(crate) fn install_on_reader(connection: &mut Connection) -> rusqlite::Result<Self> {
+		let gate = Self::default();
+		let state = Arc::clone(&gate.0);
+
+		connection.authorizer(Some(move |context: AuthContext<'_>| {
+			let mut state = lock(&state);
+
+			match denial(&state.scope, &context) {
+				Some(denial) => {
+					state.denied.get_or_insert(denial);
+					Authorization::Deny
+				}
+				None => Authorization::Allow,
+			}
+		}))?;
+		Ok(gate)
+	}
+
 	/// Runs `work` under `scope`, and gives its value with the first statement the authorizer
 	/// refused meanwhile. The scope is the engine's again afterwards, also when `work` panics, so
 	/// the rollback that follows is allowed.
@@ -103,7 +129,7 @@ fn denial(scope: &Scope, context: &AuthContext<'_>) -> Option<Denial> {
 	let prefix = match scope {
 		Scope::Engine => return None,
 		Scope::Callback => None,
-		Scope::Service(prefix) => Some(prefix.as_str()),
+		Scope::Service(prefix) | Scope::Confined(prefix) => Some(prefix.as_str()),
 	};
 
 	if matches!(
@@ -113,7 +139,16 @@ fn denial(scope: &Scope, context: &AuthContext<'_>) -> Option<Denial> {
 		return Some(Denial::TransactionControl);
 	}
 
-	outside(prefix?, context).map(Denial::Outside)
+	let prefix = prefix?;
+
+	if let (Scope::Confined(_), AuthAction::Read { table_name, .. }) = (scope, &context.action) {
+		// SQLite's own tables hold no owner's rows: the schema, the sequences, the statistics
+		let own = table_name.starts_with(prefix) || table_name.starts_with("sqlite_");
+
+		return (!own).then(|| Denial::Outside(format!("table {table_name}")));
+	}
+
+	outside(prefix, context).map(Denial::Outside)
 }
 
 /// The object a service's migration may not touch, as `<type> <name>`; `None` when the action

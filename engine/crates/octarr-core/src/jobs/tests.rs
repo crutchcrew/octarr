@@ -1458,3 +1458,39 @@ async fn sessions_sweep_deletes_what_expired_on_the_runners_clock() {
 	assert_eq!(left().await, (1, 1));
 	assert!(handle.stop(Duration::ZERO).await.is_clean());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_job_that_is_held_back_keeps_its_schedule_and_leaves_no_record() {
+	let bench = Bench::new().await;
+	let log = Starts::default();
+	let active = Arc::new(AtomicBool::new(false));
+	let job = {
+		let active = Arc::clone(&active);
+		working("held", 10 * SECOND, SECOND, &log).when(move || active.load(Ordering::SeqCst))
+	};
+	let handle = bench.start(job).await;
+
+	// Three turns pass while it is held back
+	sleep(35 * SECOND).await;
+	let held = starts(&log);
+	let refused = ok(handle.trigger("svc", "held")).finished().await;
+	let while_held = handle.job("svc", "held");
+	let recorded = bench.runs("held").await;
+	let leased = bench.lease("held").await;
+
+	active.store(true, Ordering::SeqCst);
+	sleep(11 * SECOND).await;
+	let resumed = starts(&log);
+	let on_request = ok(handle.trigger("svc", "held")).finished().await;
+
+	assert_eq!(held, Vec::<i64>::new());
+	assert_eq!(refused, Err(TriggerError::Paused));
+	assert_eq!(while_held.as_ref().map(|job| job.runs), Some(0));
+	// The schedule goes on: the next turn is known while the job is held back
+	assert!(while_held.is_some_and(|job| job.next_run_at.is_some()));
+	assert_eq!(recorded, []);
+	assert_eq!(leased, None);
+	assert_eq!(resumed.len(), 1, "{resumed:?}");
+	assert_eq!(on_request.map(|run| run.outcome), Ok(Outcome::Succeeded));
+	assert!(handle.stop(Duration::ZERO).await.is_clean());
+}

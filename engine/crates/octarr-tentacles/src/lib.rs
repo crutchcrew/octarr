@@ -29,6 +29,7 @@ pub mod download;
 pub mod health;
 pub mod http;
 pub mod jellyfin;
+mod kinds;
 pub mod paging;
 pub mod prowlarr;
 pub mod qbittorrent;

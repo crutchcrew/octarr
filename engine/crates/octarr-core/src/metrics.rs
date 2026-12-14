@@ -336,6 +336,14 @@ impl<const N: usize> Gauge<N> {
 			self.0.update(&labels, |series| series.value += amount);
 		}
 	}
+
+	/// Drops the series of `labels`, for a thing that is gone: an app taken out of the
+	/// configuration is no longer down, it is not there.
+	pub fn remove(&self, labels: [&str; N]) {
+		let key: Vec<String> = labels.iter().map(|value| (*value).to_owned()).collect();
+
+		locked(&self.0.series).remove(&key);
+	}
 }
 
 /// A histogram family with `N` labels.
@@ -366,6 +374,25 @@ impl<const N: usize> Histogram<N> {
 
 #[cfg(test)]
 mod tests {
+	#[test]
+	fn a_gauge_series_that_is_removed_is_gone() -> Result<(), super::RegisterError> {
+		let registry = super::Registry::new();
+		let up = registry.gauge("octarr_app_up", "Whether an app answers", ["app"])?;
+		up.set(["tv"], 1.0);
+		up.set(["movies"], 0.0);
+
+		up.remove(["tv"]);
+		up.remove(["nothing"]);
+		let rendered = registry.render();
+
+		assert!(!rendered.contains("app=\"tv\""), "{rendered}");
+		assert!(
+			rendered.contains("octarr_app_up{app=\"movies\"} 0\n"),
+			"{rendered}"
+		);
+		Ok(())
+	}
+
 	use super::*;
 
 	fn registered<T>(result: Result<T, RegisterError>) -> T {

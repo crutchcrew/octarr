@@ -522,3 +522,163 @@ fn times_are_unix_milliseconds() {
 		"{now}"
 	);
 }
+
+/// A database with a table of the `healer` service, one of the `downloads` service and the
+/// head's own.
+async fn with_two_services(dir: &TempDir) -> Database {
+	let db = dir.db().await;
+	execute(
+		&db,
+		"CREATE TABLE healer_notes (id INTEGER PRIMARY KEY, note TEXT NOT NULL);
+		CREATE TABLE downloads_notes (id INTEGER PRIMARY KEY, note TEXT NOT NULL);
+		INSERT INTO healer_notes (note) VALUES ('mine');
+		INSERT INTO downloads_notes (note) VALUES ('theirs');",
+	)
+	.await;
+	db
+}
+
+#[tokio::test]
+async fn a_service_reads_and_writes_its_own_tables() {
+	let dir = TempDir::new();
+	let db = with_two_services(&dir).await;
+	let healer = db.confined_to("healer");
+
+	let written = ok(healer
+		.write(|tx| {
+			Ok::<_, DbError>(tx.execute("INSERT INTO healer_notes (note) VALUES ('more')", [])?)
+		})
+		.await);
+	let read: i64 = ok(healer
+		.read(|connection| {
+			Ok::<_, DbError>(connection.query_row(
+				"SELECT count(*) FROM healer_notes WHERE note <> ''",
+				[],
+				|row| row.get(0),
+			)?)
+		})
+		.await);
+
+	assert_eq!((written, read), (1, 2));
+	assert_eq!(healer.owner(), "healer");
+}
+
+#[tokio::test]
+async fn a_service_cannot_read_another_owners_table() {
+	let dir = TempDir::new();
+	let db = with_two_services(&dir).await;
+	let healer = db.confined_to("healer");
+	let read = |sql: &'static str| {
+		let healer = healer.clone();
+
+		async move {
+			healer
+				.read(move |connection| {
+					Ok::<_, DbError>(connection.query_row(sql, [], |row| row.get::<_, i64>(0))?)
+				})
+				.await
+		}
+	};
+
+	let other_service = err(read("SELECT count(*) FROM downloads_notes").await);
+	let head = err(read("SELECT count(*) FROM sessions").await);
+	// Through its own table too
+	let joined = err(read(
+		"SELECT count(*) FROM healer_notes JOIN users ON users.username = healer_notes.note",
+	)
+	.await);
+	let in_a_subquery = err(read("SELECT (SELECT count(*) FROM job_runs) FROM healer_notes").await);
+	// The reader is as it was for the next caller, the head among them
+	let after = number(&db, "SELECT count(*) FROM downloads_notes").await;
+
+	assert!(
+		matches!(&other_service, DbError::Outside { owner, object }
+			if owner == "healer" && object == "table downloads_notes"),
+		"{other_service}"
+	);
+	assert!(
+		matches!(&head, DbError::Outside { object, .. } if object == "table sessions"),
+		"{head}"
+	);
+	assert!(
+		matches!(&joined, DbError::Outside { object, .. } if object == "table users"),
+		"{joined}"
+	);
+	assert!(
+		matches!(&in_a_subquery, DbError::Outside { object, .. } if object == "table job_runs"),
+		"{in_a_subquery}"
+	);
+	assert_eq!(after, 1);
+}
+
+#[tokio::test]
+async fn a_service_cannot_write_another_owners_table_and_keeps_nothing_of_the_attempt() {
+	let dir = TempDir::new();
+	let db = with_two_services(&dir).await;
+	let healer = db.confined_to("healer");
+
+	let refused = err(healer
+		.write(|tx| {
+			tx.execute("INSERT INTO healer_notes (note) VALUES ('before')", [])?;
+			// The error is dropped on purpose: the write must fail whatever the closure does
+			let _ = tx.execute("DELETE FROM downloads_notes", []);
+			let _ = tx.execute("UPDATE users SET role = 'admin'", []);
+			Ok::<_, DbError>(())
+		})
+		.await);
+	let made = err(healer
+		.write(|tx| Ok::<_, DbError>(tx.execute_batch("CREATE TABLE downloads_more (id)")?))
+		.await);
+	let copied = err(healer
+		.write(|tx| {
+			Ok::<_, DbError>(tx.execute(
+				"INSERT INTO healer_notes (note) SELECT token_hash FROM sessions",
+				[],
+			)?)
+		})
+		.await);
+
+	assert!(
+		matches!(&refused, DbError::Outside { object, .. } if object == "table downloads_notes"),
+		"{refused}"
+	);
+	assert!(matches!(made, DbError::Outside { .. }), "{made}");
+	assert!(
+		matches!(&copied, DbError::Outside { object, .. } if object == "table sessions"),
+		"{copied}"
+	);
+	assert_eq!(number(&db, "SELECT count(*) FROM healer_notes").await, 1);
+	assert_eq!(number(&db, "SELECT count(*) FROM downloads_notes").await, 1);
+	// The head's own writes go on as before
+	execute(&db, "INSERT INTO downloads_notes (note) VALUES ('head')").await;
+	assert_eq!(number(&db, "SELECT count(*) FROM downloads_notes").await, 2);
+}
+
+#[tokio::test]
+async fn a_service_cannot_end_its_transaction_or_leave_the_file() {
+	let dir = TempDir::new();
+	let db = with_two_services(&dir).await;
+	let healer = db.confined_to("healer");
+	let other = dir.path().join("other.db").display().to_string();
+
+	let committed = err(healer
+		.write(|tx| Ok::<_, DbError>(tx.execute_batch("COMMIT")?))
+		.await);
+	let attached = err(healer
+		.write(move |tx| {
+			Ok::<_, DbError>(tx.execute_batch(&format!("ATTACH DATABASE '{other}' AS other"))?)
+		})
+		.await);
+	let pragma = err(healer
+		.read(|connection| {
+			Ok::<_, DbError>(
+				connection.query_row("PRAGMA table_list", [], |row| row.get::<_, String>(1))?,
+			)
+		})
+		.await);
+
+	assert!(matches!(committed, DbError::Sqlite(_)), "{committed}");
+	assert!(matches!(attached, DbError::Outside { .. }), "{attached}");
+	assert!(matches!(pragma, DbError::Outside { .. }), "{pragma}");
+	assert!(format!("{healer:?}").contains("healer"));
+}

@@ -82,6 +82,8 @@ impl RouteClass {
 	pub const WEB: Self = Self("web");
 	/// The engine's own API under `/api/v1/`, the event stream among it.
 	pub const API: Self = Self("api");
+	/// The API of a service, and of the head's own `/api/v1/core`.
+	pub const SERVICE: Self = Self("service");
 	const OTHER: Self = Self("other");
 
 	/// Marks `response` as this class's.

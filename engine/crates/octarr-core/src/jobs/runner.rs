@@ -94,6 +94,8 @@ pub enum TriggerError {
 	Stopping,
 	/// Another engine on the same database holds the job's lease: it is running the job.
 	LeaseHeld,
+	/// The job does not run right now ([`Job::when`](super::Job::when)): its service is off.
+	Paused,
 }
 
 impl fmt::Display for TriggerError {
@@ -102,6 +104,7 @@ impl fmt::Display for TriggerError {
 			Self::UnknownJob => "no such job",
 			Self::Stopping => "the job runner is stopping",
 			Self::LeaseHeld => "another engine on this database is running the job",
+			Self::Paused => "the job is paused: its service is off",
 		})
 	}
 }
@@ -380,6 +383,8 @@ enum Pass {
 ///   ended less than its shortest interval ago.
 /// - **History.** Every finished run is a row in `job_runs`; [`job_runs_prune`](super::job_runs_prune)
 ///   keeps the table bounded.
+/// - **Paused.** A job declared with [`Job::when`](super::Job::when) keeps its schedule while its
+///   condition says no, and each turn passes without a run, a lease or a record.
 /// - **Shutdown.** [`JobsHandle::stop`] stops scheduling, tells running jobs
 ///   ([`JobContext::stopping`]), and waits for them up to a deadline. Then it cuts what still
 ///   runs, and returns, so the database can close. A run the shutdown ended, by the job's own
@@ -604,6 +609,15 @@ impl Inner {
 			lock(&entry.state).next_run_at = None;
 
 			let on_request = !waiters.is_empty();
+
+			// A job that is held back takes no lease and leaves no record: its turn just passes
+			if !entry.job.is_active() {
+				wait = entry.job.next_delay();
+				self.expect_next(&entry, wait);
+				answer(waiters, &Err(TriggerError::Paused));
+				continue;
+			}
+
 			let (run, next) = match self.pass(&entry, on_request, &mut kill).await {
 				Pass::Ran(run) => (Ok(run), entry.job.next_delay()),
 				Pass::Held => (Err(TriggerError::LeaseHeld), entry.job.next_delay()),

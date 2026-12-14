@@ -95,7 +95,7 @@ use tokio::sync::Semaphore;
 pub use rusqlite;
 
 pub use self::backup::{BackupError, BackupReport};
-use self::guard::{Gate, Scope};
+use self::guard::{Denial, Gate, Scope};
 pub use self::migrate::{
 	AppliedMigration, Migration, MigrationError, MigrationReport, MigrationSet,
 };
@@ -146,6 +146,13 @@ pub enum DbError {
 	Closed,
 	/// The blocking task didn't finish: the closure panicked, or the runtime is shutting down.
 	Task(String),
+	/// A service's statement reached outside its own tables ([`ServiceDatabase`]).
+	Outside {
+		/// The service.
+		owner: String,
+		/// What it reached for, as `<type> <name>`.
+		object: String,
+	},
 }
 
 impl DbError {
@@ -198,6 +205,10 @@ impl fmt::Display for DbError {
 			),
 			Self::Closed => f.write_str("the database is closed"),
 			Self::Task(error) => write!(f, "the database task did not finish: {error}"),
+			Self::Outside { owner, object } => write!(
+				f,
+				"the {owner} service reached for {object}: a service reads and writes only tables named {owner}_…"
+			),
 		}
 	}
 }
@@ -261,7 +272,7 @@ struct Inner {
 	/// One permit per read-only connection.
 	permits: Arc<Semaphore>,
 	/// The read-only connections not in use.
-	idle: Mutex<Vec<Connection>>,
+	idle: Mutex<Vec<Reader>>,
 	closed: AtomicBool,
 	/// Held for the whole of [`Database::close`]; `true` once it finished.
 	closing: tokio::sync::Mutex<bool>,
@@ -280,6 +291,91 @@ impl fmt::Debug for Database {
 			.field("readers", &self.inner.readers)
 			.field("closed", &self.inner.closed.load(Ordering::Acquire))
 			.finish_non_exhaustive()
+	}
+}
+
+/// Runs `work` with the authorizer behind `gate` confined to the tables of `owner`. A statement
+/// that reached outside them fails the call whatever `work` made of it, so a write is rolled
+/// back.
+fn confined<T, E: From<DbError>>(
+	gate: &Gate,
+	owner: &'static str,
+	work: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+	let (result, denial) = gate.within(Scope::Confined(format!("{owner}_")), work);
+
+	match denial {
+		Some(Denial::Outside(object)) => Err(DbError::Outside {
+			owner: owner.to_owned(),
+			object,
+		}
+		.into()),
+		// The statement failed as not authorized: the closure's error says so
+		Some(Denial::TransactionControl) | None => result,
+	}
+}
+
+/// A service's handle on the engine's database: [`Database::read`] and [`Database::write`] over
+/// the same connections, confined to the tables whose names start with the service's id and an
+/// underscore, the prefix its migrations are held to. A statement that reads or writes any other
+/// table fails with [`DbError::Outside`], and a write that did is rolled back: another service's
+/// rows and the head's (the accounts, the sessions) are out of reach. Clone it freely.
+///
+/// A service gets one from its [`Context`](crate::service::Context). There is no other way to
+/// one, and none from it to the [`Database`] it wraps.
+#[derive(Clone)]
+pub struct ServiceDatabase {
+	db: Database,
+	owner: &'static str,
+}
+
+impl fmt::Debug for ServiceDatabase {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.debug_struct("ServiceDatabase")
+			.field("owner", &self.owner)
+			.finish_non_exhaustive()
+	}
+}
+
+impl ServiceDatabase {
+	/// The service the handle is confined to.
+	#[must_use]
+	pub fn owner(&self) -> &'static str {
+		self.owner
+	}
+
+	/// [`Database::read`], confined to the service's tables.
+	///
+	/// # Errors
+	///
+	/// What [`Database::read`] returns, and [`DbError::Outside`] when a statement read another
+	/// table.
+	pub async fn read<T, E>(
+		&self,
+		read: impl FnOnce(&Connection) -> Result<T, E> + Send + 'static,
+	) -> Result<T, E>
+	where
+		T: Send + 'static,
+		E: From<DbError> + Send + 'static,
+	{
+		self.db.read_as(Some(self.owner), read).await
+	}
+
+	/// [`Database::write`], confined to the service's tables.
+	///
+	/// # Errors
+	///
+	/// What [`Database::write`] returns, and [`DbError::Outside`] when a statement read or wrote
+	/// another table: nothing of the transaction is kept then.
+	pub async fn write<T, E>(
+		&self,
+		work: impl FnOnce(&Transaction<'_>) -> Result<T, E> + Send + 'static,
+	) -> Result<T, E>
+	where
+		T: Send + 'static,
+		E: From<DbError> + Send + 'static,
+	{
+		self.db.write_as(Some(self.owner), work).await
 	}
 }
 
@@ -341,9 +437,15 @@ fn open_writer(path: &Path) -> Result<(Connection, Gate), DbError> {
 	Ok((connection, gate))
 }
 
-fn open_reader(path: &Path) -> Result<Connection, DbError> {
+/// A read-only connection and the gate of its authorizer.
+struct Reader {
+	connection: Connection,
+	gate: Gate,
+}
+
+fn open_reader(path: &Path) -> Result<Reader, DbError> {
 	let failed = open_error(path);
-	let connection = Connection::open_with_flags(
+	let mut connection = Connection::open_with_flags(
 		path,
 		OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
 	)
@@ -353,7 +455,8 @@ fn open_reader(path: &Path) -> Result<Connection, DbError> {
 	connection
 		.pragma_update(None, "query_only", true)
 		.map_err(&failed)?;
-	Ok(connection)
+	let gate = Gate::install_on_reader(&mut connection).map_err(&failed)?;
+	Ok(Reader { connection, gate })
 }
 
 /// `PRAGMA wal_checkpoint(<mode>)`: busy, frames in the WAL, frames checkpointed.
@@ -427,6 +530,19 @@ impl Database {
 		T: Send + 'static,
 		E: From<DbError> + Send + 'static,
 	{
+		self.read_as(None, read).await
+	}
+
+	/// [`read`](Self::read), confined to the tables of `owner` when one is given.
+	async fn read_as<T, E>(
+		&self,
+		owner: Option<&'static str>,
+		read: impl FnOnce(&Connection) -> Result<T, E> + Send + 'static,
+	) -> Result<T, E>
+	where
+		T: Send + 'static,
+		E: From<DbError> + Send + 'static,
+	{
 		if self.is_closed() {
 			return Err(DbError::Closed.into());
 		}
@@ -448,17 +564,20 @@ impl Database {
 			}
 
 			let pooled = lock(&inner.idle).pop();
-			let connection = match pooled {
-				Some(connection) => connection,
+			let reader = match pooled {
+				Some(reader) => reader,
 				// The one that was here was dropped below
 				None => open_reader(&inner.path)?,
 			};
-			let result = read(&connection);
+			let result = match owner {
+				None => read(&reader.connection),
+				Some(owner) => confined(&reader.gate, owner, || read(&reader.connection)),
+			};
 
 			// A connection a closure left inside a transaction would pin an old snapshot for the
 			// next caller: it is dropped, and the next read opens a fresh one
-			if connection.is_autocommit() {
-				lock(&inner.idle).push(connection);
+			if reader.connection.is_autocommit() {
+				lock(&inner.idle).push(reader);
 			}
 
 			result
@@ -522,6 +641,19 @@ impl Database {
 		T: Send + 'static,
 		E: From<DbError> + Send + 'static,
 	{
+		self.write_as(None, work).await
+	}
+
+	/// [`write`](Self::write), confined to the tables of `owner` when one is given.
+	async fn write_as<T, E>(
+		&self,
+		owner: Option<&'static str>,
+		work: impl FnOnce(&Transaction<'_>) -> Result<T, E> + Send + 'static,
+	) -> Result<T, E>
+	where
+		T: Send + 'static,
+		E: From<DbError> + Send + 'static,
+	{
 		let gate = self.inner.gate.clone();
 
 		self.with_writer(move |connection| {
@@ -530,13 +662,25 @@ impl Database {
 				.map_err(|error| E::from(DbError::from(error)))?;
 			// The closure gets the transaction, never its end: only this wrapper commits, and what
 			// rolls back when the closure fails is everything it did
-			let value = gate.within(Scope::Callback, || work(&transaction)).0?;
+			let value = match owner {
+				None => gate.within(Scope::Callback, || work(&transaction)).0,
+				Some(owner) => confined(&gate, owner, || work(&transaction)),
+			}?;
 			transaction
 				.commit()
 				.map_err(|error| E::from(DbError::from(error)))?;
 			Ok(value)
 		})
 		.await
+	}
+
+	/// This database as the service `owner` gets it: confined to the tables whose names start
+	/// with `<owner>_`. Only the head's service registry hands one out, for an id it has checked.
+	pub(crate) fn confined_to(&self, owner: &'static str) -> ServiceDatabase {
+		ServiceDatabase {
+			db: self.clone(),
+			owner,
+		}
 	}
 
 	/// Applies every migration the database doesn't have yet: the head's own set first, then each
@@ -676,7 +820,7 @@ impl Database {
 
 			// 5. The readers
 			for reader in readers {
-				keep_first(reader.close().map_err(|(_, error)| error.into()));
+				keep_first(reader.connection.close().map_err(|(_, error)| error.into()));
 			}
 
 			// 6. The writer, last: closing the last connection removes the WAL

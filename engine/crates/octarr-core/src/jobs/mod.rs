@@ -113,6 +113,8 @@ pub type JobFuture = Pin<Box<dyn Future<Output = Result<(), JobError>> + Send>>;
 
 type RunFn = Arc<dyn Fn(JobContext) -> JobFuture + Send + Sync>;
 
+type WhenFn = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// Why a run failed. The message is what the run's record keeps.
 #[derive(Debug)]
 pub enum JobError {
@@ -283,6 +285,8 @@ pub struct Job {
 	jitter: Option<Duration>,
 	timeout: Duration,
 	run: RunFn,
+	/// Whether the job runs at all right now ([`Job::when`]).
+	when: Option<WhenFn>,
 }
 
 impl fmt::Debug for Job {
@@ -321,7 +325,20 @@ impl Job {
 			jitter: None,
 			timeout: DEFAULT_TIMEOUT,
 			run: Arc::new(move |context| Box::pin(run(context))),
+			when: None,
 		}
+	}
+
+	/// Runs the job only while `active` says so. While it says no, a turn of the schedule passes
+	/// without a run and without a record, and a run on request is refused
+	/// ([`TriggerError::Paused`]); the schedule itself goes on, so the job runs again within an
+	/// interval of `active` saying yes. A service's jobs are held by whether the service is on.
+	///
+	/// `active` is asked on the runner's own tasks: it must return quickly and never panic.
+	#[must_use]
+	pub fn when(mut self, active: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+		self.when = Some(Arc::new(active));
+		self
 	}
 
 	/// How far each interval may move either way (default: a tenth of the interval), so jobs with
@@ -373,6 +390,11 @@ impl Job {
 
 	fn start(&self, context: JobContext) -> JobFuture {
 		(self.run)(context)
+	}
+
+	/// Whether the job runs right now.
+	fn is_active(&self) -> bool {
+		self.when.as_ref().is_none_or(|active| active())
 	}
 }
 

@@ -10,53 +10,9 @@ use crate::contract::{Contract, ContractProbe, ContractStatus};
 use crate::http::{Client, Connector, ErrorClass, Settings};
 use crate::{BoxFuture, Instant};
 
-/// The app a tentacle reaches into.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-	/// Bazarr
-	Bazarr,
-	/// FlareSolverr
-	FlareSolverr,
-	/// gluetun
-	Gluetun,
-	/// Jellyfin
-	Jellyfin,
-	/// ntfy
-	Ntfy,
-	/// Prowlarr
-	Prowlarr,
-	/// qBittorrent
-	QBittorrent,
-	/// Radarr
-	Radarr,
-	/// Seerr
-	Seerr,
-	/// Sonarr
-	Sonarr,
-	/// Transmission
-	Transmission,
-}
-
-impl Kind {
-	/// The kind in lower case, as counters and logs name it.
-	#[must_use]
-	pub const fn as_str(self) -> &'static str {
-		match self {
-			Self::Bazarr => "bazarr",
-			Self::FlareSolverr => "flaresolverr",
-			Self::Gluetun => "gluetun",
-			Self::Jellyfin => "jellyfin",
-			Self::Ntfy => "ntfy",
-			Self::Prowlarr => "prowlarr",
-			Self::QBittorrent => "qbittorrent",
-			Self::Radarr => "radarr",
-			Self::Seerr => "seerr",
-			Self::Sonarr => "sonarr",
-			Self::Transmission => "transmission",
-		}
-	}
-}
+/// The app a tentacle reaches into. The head defines it, because the configuration and the
+/// services name apps by it too.
+pub use octarr_core::apps::Kind;
 
 /// Which tentacle: the app's kind and the name of this instance of it. A stack can run two of one
 /// app, so the kind alone does not say which.

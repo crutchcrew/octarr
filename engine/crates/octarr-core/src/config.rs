@@ -19,6 +19,8 @@ use url::Url;
 
 use crate::net::TrustedProxies;
 
+pub mod files;
+
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 7575;
 pub const DEFAULT_WEB_PORT: u16 = 7576;
@@ -340,6 +342,15 @@ pub struct Config {
 	pub accounts: Accounts,
 	pub web: Web,
 	pub events: Events,
+	pub apps: AppsDir,
+}
+
+/// Where the apps of the stack are described. What the directory holds is read by
+/// [`files::AppsConfig::load`], at start and at every reload, apart from the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppsDir {
+	/// `OCTARR_CONFIG_DIR`, absolute. Unset: no apps. The image sets it to `/config`.
+	pub config_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -380,6 +391,9 @@ impl Config {
 					usize::try_from(count).unwrap_or(usize::MAX)
 				}),
 		};
+		let apps = AppsDir {
+			config_dir: env.get(files::CONFIG_DIR).map(|dir| absolute(base, dir)),
+		};
 
 		if web.dev {
 			development(&http, &web, &mut issues);
@@ -400,6 +414,7 @@ impl Config {
 				accounts,
 				web,
 				events,
+				apps,
 			})
 		} else {
 			Err(ConfigError { issues })

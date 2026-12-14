@@ -25,7 +25,9 @@ serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 tokio.workspace = true
+toml.workspace = true
 tower.workspace = true
+ts-rs = { workspace = true, optional = true }
 url.workspace = true
 uuid.workspace = true
 webauthn-rs.workspace = true
@@ -37,6 +39,8 @@ tokio = { workspace = true, features = ["test-util"] }
 [features]
 # Lets tests make a `WritePermit`. Only `[dev-dependencies]` may turn this on.
 test-support = []
+# The TypeScript types of what the API sends, for `bun run types`. Never in a release build.
+ts = ["dep:ts-rs"]
 
 [lints]
 workspace = true
