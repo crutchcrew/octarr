@@ -57,3 +57,39 @@ jobs:
         with:
           path: node_modules/.vite/task-cache
           key: ${{ steps.task-cache.outputs.cache-primary-key }}
+
+  e2e:
+    name: End-to-end tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+        env:
+          VP_GIT_HOOKS: 0
+
+      - name: Install Chromium
+        working-directory: packages/app
+        run: bun --bun playwright install --with-deps chromium
+
+      - name: Build and run the suite
+        working-directory: packages/app
+        run: bun run e2e
+
+      - name: Upload the Playwright report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright
+          path: packages/app/playwright-report/
+          retention-days: 7

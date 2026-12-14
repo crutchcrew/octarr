@@ -16,12 +16,15 @@
       "version": "0.0.1",
       "dependencies": {
         "@astrojs/node": "^11.2.0",
+        "@crutchcrew/invariant": "^1.1.1",
         "@octarr/ui": "workspace:*",
         "astro": "^7.5.0",
         "tailwindcss": "^4.3.5",
+        "valibot": "^1.6.0",
       },
       "devDependencies": {
         "@astrojs/check": "^0.9.12",
+        "@playwright/test": "^1.66.0",
         "@tailwindcss/vite": "^4.3.5",
         "typescript": "^6.0.3",
       },
@@ -144,6 +147,8 @@
     "@configg/bases": ["@configg/bases@0.1.20", "", { "dependencies": { "@configg/oxlint-plugin": "0.1.20", "@oxlint/plugins": "^1.83.0", "@tsconfig/bases": "^1.0.28" }, "peerDependencies": { "@ianvs/prettier-plugin-sort-imports": "^4", "eslint-plugin-testing-library": "^7.16", "oxfmt": ">=0.65.0", "oxlint": "^1.12.0", "oxlint-tsgolint": "^7", "prettier": "^3.5.0", "prettier-plugin-astro": ">=0.14", "prettier-plugin-svelte": "^3", "prettier-plugin-tailwindcss": ">=0.6", "typescript": "^7" }, "optionalPeers": ["@ianvs/prettier-plugin-sort-imports", "eslint-plugin-testing-library", "oxfmt", "oxlint", "oxlint-tsgolint", "prettier", "prettier-plugin-astro", "prettier-plugin-svelte", "prettier-plugin-tailwindcss"] }, "sha512-jxZx8YvKm9I9uZoxna9bPHjQqrQMHm64Z4uJ1664kRqm1DeiD6SfKrsccEq8F+NfttckaoTNYONetJ2pcvLK8g=="],
 
     "@configg/oxlint-plugin": ["@configg/oxlint-plugin@0.1.20", "", { "dependencies": { "@oxlint/plugins": "^1.83.0" } }, "sha512-oE3DGzFn0w9dzy43UR5T+UtHg0Fmjxsh6j0wG5t0aAL2MpoYj7jmUD/PEg/RWpm+BPobxgNLD+Hf+zF9/cFH3Q=="],
+
+    "@crutchcrew/invariant": ["@crutchcrew/invariant@1.1.1", "", {}, "sha512-pprhHcLNZR9/sxvKjQmUt9RDs1Txq54ChzWu9nWSI7DvJ7GjkzGHHbYN49H2GeLTQ4zgas+D5a4uiRJBzKQyfA=="],
 
     "@emmetio/abbreviation": ["@emmetio/abbreviation@2.3.3", "", { "dependencies": { "@emmetio/scanner": "^1.0.4" } }, "sha512-mgv58UrU3rh4YgbE/TzgLQwJ3pFsHHhCLqY20aJq+9comytTXUDNGG/SMtSeMJdkpxgXSXunBGLD8Boka3JyVA=="],
 
@@ -320,6 +325,8 @@
     "@oxlint/binding-win32-x64-msvc": ["@oxlint/binding-win32-x64-msvc@1.96.0", "", { "os": "win32", "cpu": "x64" }, "sha512-gLx6y/CsxfNZdfBfSLbVHB75AHDfV2/XdilDqPgh7oNRL6y72s75TCbMt500km+Mk5izFYNYXX8+LYR6U4n/zA=="],
 
     "@oxlint/plugins": ["@oxlint/plugins@1.96.0", "", {}, "sha512-BeFxs0TMVwJgHRbGGRsnTqgCgs3nst0VcCirPJAlxxezvJekrL321ZIpyQ5TwP3QomZtYzeL494gys/kmeM1ZQ=="],
+
+    "@playwright/test": ["@playwright/test@1.66.0", "", { "dependencies": { "playwright": "1.66.0" }, "bin": { "playwright": "cli.js" } }, "sha512-P+EWb/ZNUIcVi5ohPAEZaNk1udV7Q+aW+AuQ4P2QKKOrU90AGjBL4TV0zZKNTON7KkEX6i7OQJisgwIqfozbAw=="],
 
     "@polka/url": ["@polka/url@1.0.0-next.29", "", {}, "sha512-wwQAWhWSuHaag8c4q/KN/vCoeOJYshAIvMQwD4GpSb3OiZklFfvAgmj0VCBBImRpuF/aFgIRzllXlVX93Jevww=="],
 
@@ -864,6 +871,10 @@
     "picocolors": ["picocolors@1.1.1", "", {}, "sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA=="],
 
     "picomatch": ["picomatch@4.0.7", "", {}, "sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA=="],
+
+    "playwright": ["playwright@1.66.0", "", { "dependencies": { "playwright-core": "1.66.0" }, "bin": { "playwright": "cli.js" } }, "sha512-GG19jftmeefQi14e+ovv4xQP+ZSZubqV7ZMcszvP27vE9Ke2SX/RlwmToHvq+IWCTZnidHuEWgdG3j8tqgwTfg=="],
+
+    "playwright-core": ["playwright-core@1.66.0", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA=="],
 
     "pngjs": ["pngjs@7.0.0", "", {}, "sha512-LKWqWJRhstyYo9pGvgor/ivk2w94eSjE3RGVuzLGlr3NmD8bf7RcYGze1mNdEHRP6TRP6rMuDHk5t44hnTRyow=="],
 

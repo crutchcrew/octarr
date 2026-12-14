@@ -20,6 +20,9 @@ bun run build   # the app build
 bun run fix     # formats and applies safe lint fixes; review the diff
 ```
 
+`bun run e2e` in `packages/app` builds the app and runs the Playwright suite against it on an empty
+database. Run it after a change to pages, the middleware or anything under `src/server/auth`.
+
 ## Rules
 
 - Follow the oxlint rules. Fix the code rather than silencing a rule. Where an ignore is

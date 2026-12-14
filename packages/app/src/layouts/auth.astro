@@ -1,0 +1,26 @@
+---
+import { Card } from '@octarr/ui/card'
+
+import Base from '#/layouts/base.astro'
+
+interface Props {
+	title: string
+	/* The sentence under the heading. */
+	lead: string
+}
+
+const { title, lead } = Astro.props
+---
+
+<Base title={`${title} · octarr`}>
+	<main class="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center gap-6 p-6">
+		<p class="text-center text-xl font-semibold tracking-tight">octarr</p>
+		<Card class="flex flex-col gap-5">
+			<div class="flex flex-col gap-1">
+				<h1 class="text-lg font-semibold">{title}</h1>
+				<p class="text-sm text-muted-foreground">{lead}</p>
+			</div>
+			<slot />
+		</Card>
+	</main>
+</Base>

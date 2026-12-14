@@ -1,0 +1,51 @@
+---
+import { Avatar } from '@octarr/ui/avatar'
+import { Button } from '@octarr/ui/button'
+
+import Base from '#/layouts/base.astro'
+
+interface Props {
+	title: string
+}
+
+const { title } = Astro.props
+
+const { user } = Astro.locals
+---
+
+<Base title={`${title} · octarr`}>
+	<header class="border-b border-border bg-surface">
+		<div class="mx-auto flex h-14 w-full max-w-5xl items-center gap-4 px-4">
+			<a href="/" class="text-base font-semibold tracking-tight">
+				octarr
+			</a>
+			<nav aria-label="Main" class="flex flex-1 items-center gap-1 text-sm">
+				<a
+					href="/"
+					class="rounded-md px-2.5 py-1.5 text-muted-foreground hover:bg-hover hover:text-foreground"
+				>
+					Home
+				</a>
+			</nav>
+			{user && (
+				<div class="flex items-center gap-2">
+					<a
+						href="/settings/account"
+						class="flex items-center gap-2 rounded-full py-1 ps-1 pe-3 text-sm hover:bg-hover"
+					>
+						<Avatar name={user.username} class="size-7 text-xs" />
+						{user.username}
+					</a>
+					<form method="post" action="/logout">
+						<Button type="submit" variant="ghost" size="sm">
+							Sign out
+						</Button>
+					</form>
+				</div>
+			)}
+		</div>
+	</header>
+	<main class="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-8">
+		<slot />
+	</main>
+</Base>

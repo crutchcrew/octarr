@@ -1,0 +1,66 @@
+---
+import { Alert } from '@octarr/ui/alert'
+import { Button } from '@octarr/ui/button'
+import { Field, FieldLabel } from '@octarr/ui/field'
+import { Input } from '@octarr/ui/input'
+import { PasswordInput } from '@octarr/ui/password-input'
+
+import Auth from '#/layouts/auth.astro'
+import { field } from '#/lib/form'
+import { signIn } from '#/server/auth'
+import { safeNextPath } from '#/server/auth/next-path'
+
+const next = safeNextPath(Astro.url.searchParams.get('next'))
+
+if (Astro.locals.user) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return Astro.redirect(next, 303)
+}
+
+let error: string | null = null
+
+let username = ''
+
+if (Astro.request.method === 'POST') {
+	const form = await Astro.request.formData()
+
+	username = field(form, 'username').trim()
+
+	const outcome = await signIn(
+		{ cookies: Astro.cookies, request: Astro.request, secure: Astro.locals.secure },
+		{ username, password: field(form, 'password'), peer: Astro.clientAddress },
+	)
+
+	if (outcome.ok) {
+		// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+		return Astro.redirect(next, 303)
+	}
+
+	error = outcome.message
+	Astro.response.status = outcome.status
+}
+---
+
+<Auth title="Sign in" lead="Use your octarr account.">
+	<form method="post" class="flex flex-col gap-4">
+		{error && <Alert variant="destructive">{error}</Alert>}
+		<Field>
+			<FieldLabel for="username">Username</FieldLabel>
+			<Input
+				id="username"
+				name="username"
+				value={username}
+				autocomplete="username"
+				autocapitalize="none"
+				spellcheck="false"
+				required
+				autofocus
+			/>
+		</Field>
+		<Field>
+			<FieldLabel for="password">Password</FieldLabel>
+			<PasswordInput id="password" name="password" autocomplete="current-password" required />
+		</Field>
+		<Button type="submit">Sign in</Button>
+	</form>
+</Auth>

@@ -9,17 +9,21 @@
 	},
 	"scripts": {
 		"dev": "bun --bun astro dev",
+		"e2e": "vp run build && bun --bun playwright test",
 		"preview": "bun --bun astro preview",
 		"start": "bun src/start.ts"
 	},
 	"dependencies": {
 		"@astrojs/node": "^11.2.0",
+		"@crutchcrew/invariant": "^1.1.1",
 		"@octarr/ui": "workspace:*",
 		"astro": "^7.5.0",
-		"tailwindcss": "^4.3.5"
+		"tailwindcss": "^4.3.5",
+		"valibot": "^1.6.0"
 	},
 	"devDependencies": {
 		"@astrojs/check": "^0.9.12",
+		"@playwright/test": "^1.66.0",
 		"@tailwindcss/vite": "^4.3.5",
 		"typescript": "^6.0.3"
 	}
