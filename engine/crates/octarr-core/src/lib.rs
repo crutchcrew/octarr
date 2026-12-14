@@ -1,6 +1,8 @@
 //! The head of octarr. Every service and tentacle builds on this crate.
 //!
 //! - [`config`]: the `OCTARR_*` settings, read and checked in one place.
+//! - [`db`]: the SQLite database, its migrator and its backup.
+//! - [`jobs`]: the periodic jobs and the runner that schedules them.
 //! - [`log`]: the engine's log lines.
 //! - [`metrics`]: a Prometheus registry any crate registers its series in.
 //! - [`net`]: the client's address behind trusted proxies.
@@ -10,6 +12,8 @@
 //! - [`supervisor`]: the web process as a supervised child.
 
 pub mod config;
+pub mod db;
+pub mod jobs;
 pub mod log;
 pub mod metrics;
 pub mod net;

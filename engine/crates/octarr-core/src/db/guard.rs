@@ -1,0 +1,184 @@
+//! The writer's authorizer: what the SQL of a write closure or of a migration may not do.
+//!
+//! SQLite asks the authorizer about every statement while it is compiled, so a refusal comes
+//! before the statement changes anything. One authorizer stays on the writer for its whole life;
+//! the [`Gate`] says which rule it applies right now.
+
+use std::sync::{Arc, Mutex};
+
+use rusqlite::Connection;
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+use super::lock;
+
+/// Whose SQL the writer is running.
+#[derive(Debug, Default)]
+pub(crate) enum Scope {
+	/// The database's own code: it begins, commits and rolls back.
+	#[default]
+	Engine,
+	/// A write closure, or a migration of the head: anything but transaction control.
+	Callback,
+	/// A service's migration: no transaction control, and schema changes and data writes only on
+	/// objects of `main` whose names start with this prefix (`<owner>_`).
+	Service(String),
+}
+
+/// Why the authorizer refused a statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Denial {
+	/// A `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or `RELEASE`.
+	TransactionControl,
+	/// A service's migration reached outside its prefix: the object, as `<type> <name>`.
+	Outside(String),
+}
+
+#[derive(Debug, Default)]
+struct State {
+	scope: Scope,
+	/// The first refusal since the scope was entered.
+	denied: Option<Denial>,
+}
+
+/// The rule the writer's authorizer applies. Clones share it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Gate(Arc<Mutex<State>>);
+
+impl Gate {
+	/// Puts the authorizer on `connection` and returns the gate that steers it.
+	pub(crate) fn install(connection: &mut Connection) -> rusqlite::Result<Self> {
+		let gate = Self::default();
+		let state = Arc::clone(&gate.0);
+
+		connection.authorizer(Some(move |context: AuthContext<'_>| {
+			let mut state = lock(&state);
+
+			match denial(&state.scope, &context) {
+				Some(denial) => {
+					state.denied.get_or_insert(denial);
+					Authorization::Deny
+				}
+				None => Authorization::Allow,
+			}
+		}))?;
+		Ok(gate)
+	}
+
+	/// Runs `work` under `scope`, and gives its value with the first statement the authorizer
+	/// refused meanwhile. The scope is the engine's again afterwards, also when `work` panics, so
+	/// the rollback that follows is allowed.
+	pub(crate) fn within<T>(&self, scope: Scope, work: impl FnOnce() -> T) -> (T, Option<Denial>) {
+		struct Leave<'a>(&'a Gate);
+
+		impl Drop for Leave<'_> {
+			fn drop(&mut self) {
+				lock(&self.0.0).scope = Scope::Engine;
+			}
+		}
+
+		*lock(&self.0) = State {
+			scope,
+			denied: None,
+		};
+		let leave = Leave(self);
+		let value = work();
+		drop(leave);
+
+		(value, lock(&self.0).denied.take())
+	}
+}
+
+/// Why `scope` refuses what `context` asks for, if it does.
+fn denial(scope: &Scope, context: &AuthContext<'_>) -> Option<Denial> {
+	let prefix = match scope {
+		Scope::Engine => return None,
+		Scope::Callback => None,
+		Scope::Service(prefix) => Some(prefix.as_str()),
+	};
+
+	if matches!(
+		context.action,
+		AuthAction::Transaction { .. } | AuthAction::Savepoint { .. }
+	) {
+		return Some(Denial::TransactionControl);
+	}
+
+	outside(prefix?, context).map(Denial::Outside)
+}
+
+/// The object a service's migration may not touch, as `<type> <name>`; `None` when the action
+/// stays inside `prefix`.
+fn outside(prefix: &str, context: &AuthContext<'_>) -> Option<String> {
+	let mut database = context.database_name;
+	let (kind, name, table) = match context.action {
+		AuthAction::CreateTable { table_name }
+		| AuthAction::DropTable { table_name }
+		| AuthAction::Insert { table_name }
+		| AuthAction::Delete { table_name }
+		| AuthAction::Update { table_name, .. }
+		| AuthAction::CreateVtable { table_name, .. }
+		| AuthAction::DropVtable { table_name, .. } => ("table", table_name, table_name),
+		AuthAction::AlterTable {
+			database_name,
+			table_name,
+		} => {
+			database = Some(database_name);
+			("table", table_name, table_name)
+		}
+		AuthAction::CreateIndex {
+			index_name,
+			table_name,
+		}
+		| AuthAction::DropIndex {
+			index_name,
+			table_name,
+		} => ("index", index_name, table_name),
+		AuthAction::CreateTrigger {
+			trigger_name,
+			table_name,
+		}
+		| AuthAction::DropTrigger {
+			trigger_name,
+			table_name,
+		} => ("trigger", trigger_name, table_name),
+		AuthAction::CreateView { view_name } | AuthAction::DropView { view_name } => {
+			("view", view_name, view_name)
+		}
+		// Nothing of a migration may stay behind on the connection every write shares
+		AuthAction::CreateTempTable { table_name } | AuthAction::DropTempTable { table_name } => {
+			return Some(format!("temp table {table_name}"));
+		}
+		AuthAction::CreateTempIndex { index_name, .. }
+		| AuthAction::DropTempIndex { index_name, .. } => {
+			return Some(format!("temp index {index_name}"));
+		}
+		AuthAction::CreateTempTrigger { trigger_name, .. }
+		| AuthAction::DropTempTrigger { trigger_name, .. } => {
+			return Some(format!("temp trigger {trigger_name}"));
+		}
+		AuthAction::CreateTempView { view_name } | AuthAction::DropTempView { view_name } => {
+			return Some(format!("temp view {view_name}"));
+		}
+		// `writable_schema` would open the schema table itself, and none of them belongs in a
+		// migration: the migrator sets what it needs
+		AuthAction::Pragma { pragma_name, .. } => return Some(format!("pragma {pragma_name}")),
+		AuthAction::Attach { filename } => return Some(format!("database {filename}")),
+		AuthAction::Detach { database_name } => return Some(format!("database {database_name}")),
+		_ => return None,
+	};
+
+	if table.starts_with("sqlite_") {
+		// SQLite's own bookkeeping, made and written as part of a statement that is checked by its
+		// own action: the schema table, `sqlite_sequence`, the statistics
+		return None;
+	}
+
+	// An automatic index carries SQLite's name and follows its table
+	let named = name.starts_with(prefix) || name.starts_with("sqlite_");
+
+	match database {
+		Some("main") if named && table.starts_with(prefix) => None,
+		Some(other) if other != "main" => Some(format!("{other} {kind} {name}")),
+		_ => Some(format!("{kind} {name}")),
+	}
+}
