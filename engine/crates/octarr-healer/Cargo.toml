@@ -1,0 +1,11 @@
+[package]
+name = "octarr-healer"
+description = "The healer service: finds out why media is missing and repairs it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

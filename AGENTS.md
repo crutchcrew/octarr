@@ -8,6 +8,12 @@ A Bun workspace with one lockfile at the root. `packages/app` is the server-rend
 with Bun. `packages/ui` is the component library and the theme; `bun run stories` serves its story
 site on port 6006.
 
+`engine/` is a Cargo workspace, the Rust side of octarr. `octarr-core` is the head (configuration,
+the front door, the database, jobs, the service registry), `octarr-tentacles` holds the clients for
+the apps octarr reaches into, `octarr-healer` and `octarr-downloads` are services, and
+`octarr-engine` builds the `octarr` binary that wires them together. A service crate depends on
+`octarr-core` and `octarr-tentacles`, never on another service.
+
 ## Checks
 
 Vite+ (`vp`) formats (oxfmt), lints (oxlint, type-aware) and runs cached tasks. Run these from the
@@ -22,6 +28,14 @@ bun run fix     # formats and applies safe lint fixes; review the diff
 
 `bun run e2e` in `packages/app` builds the app and runs the Playwright suite against it on an empty
 database. Run it after a change to pages, the middleware or anything under `src/server/auth`.
+
+After a change under `engine/`, run these there:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
 
 ## Rules
 
@@ -41,3 +55,9 @@ database. Run it after a change to pages, the middleware or anything under `src/
   uses them.
 - Comments explain why, not what, and start with a capital letter.
 - Keep documents about plans and design out of this repository.
+- Rust follows the lint table in `engine/Cargo.toml`: no `unsafe`, no `unwrap` or `expect`, no bare
+  `#[allow]`. Where a lint is wrong for an item, scope `#[expect(<lint>, reason = "<why>")]` to
+  that item. Third-party crates are declared once in `[workspace.dependencies]`, in alphabetical
+  order, and a crate takes them with `<name>.workspace = true`.
+- Rust tests sit in a `tests` module next to the code, or in `tests.rs` beside it when they grow
+  long. A test that needs a clock uses tokio's paused time, never a real sleep.

@@ -1,0 +1,11 @@
+[package]
+name = "octarr-tentacles"
+description = "The tentacles of octarr: typed clients for the apps it reaches into"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

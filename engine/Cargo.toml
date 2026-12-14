@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-only"
+publish = false
+
+# One table for every crate, kept in alphabetical order, so the workspace builds each dependency
+# once and in one version. A crate takes what it needs with `<name>.workspace = true`.
+[workspace.dependencies]
+octarr-core = { path = "crates/octarr-core" }
+octarr-downloads = { path = "crates/octarr-downloads" }
+octarr-healer = { path = "crates/octarr-healer" }
+octarr-tentacles = { path = "crates/octarr-tentacles" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+# The Rust form of AGENTS.md's suppression rule: no bare `#[allow]`. Where a lint is wrong for an
+# item, scope `#[expect(<lint>, reason = "<why>")]` to that item.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+todo = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"

@@ -1,0 +1,11 @@
+[package]
+name = "octarr-core"
+description = "The head of octarr: configuration, the front door, the database, jobs and the service registry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

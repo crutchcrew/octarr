@@ -9,3 +9,6 @@ dist
 data
 test-results
 playwright-report
+
+# Rust
+engine/target
