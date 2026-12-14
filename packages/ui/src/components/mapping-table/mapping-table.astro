@@ -1,0 +1,241 @@
+---
+import TriangleAlert from '@lucide/astro/icons/triangle-exclamation-point'
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+import { Badge, type BadgeVariant } from '../badge'
+import { Button } from '../button'
+import { Select } from '../select'
+import {
+	Table,
+	TableBody,
+	TableCaption,
+	TableCell,
+	TableHead,
+	TableHeader,
+	TableRow,
+} from '../table'
+import {
+	describeSummary,
+	episodesOf,
+	fieldName,
+	review,
+	SKIP,
+	tableId,
+	TIER_NAMES,
+	type MappingFile,
+	type MappingFlag,
+	type MappingTarget,
+} from './mapping-table.client'
+
+interface Props extends HTMLAttributes<'div'> {
+	/* Names the table, like "Files of Northern Lights S01 → episodes". */
+	caption: string
+	files: MappingFile[]
+	/* Every episode, or group of episodes, a file may be mapped to. */
+	targets: MappingTarget[]
+	/* The form fields are `<name>[<file id>]`. */
+	name?: string
+	/* The id of the form the selects belong to, when the table is not inside it. */
+	form?: string
+	/* Ids of the buttons that approve the mapping. Unset, the submit buttons of the selects' form. */
+	approve?: string
+	/* What the choice that leaves a file out reads. */
+	skipLabel?: string
+	resetLabel?: string
+	/* Under a select whose episode another file was given too. */
+	conflictMessage?: string
+}
+
+const {
+	caption,
+	files,
+	targets,
+	name = 'target',
+	form,
+	approve,
+	skipLabel = 'Do not import',
+	resetLabel = 'Reset to proposal',
+	conflictMessage = 'Another file is mapped to this episode.',
+	id: givenId,
+	class: className,
+	...props
+} = Astro.props
+
+// Each table on a page gets its own id unless the page names it, as its rows' ids hang off it
+const id = tableId(givenId ?? undefined)
+
+const flagNames: Record<MappingFlag, { label: string; variant: BadgeVariant }> = {
+	sample: { label: 'Sample', variant: 'warning' },
+	extra: { label: 'Extra', variant: 'info' },
+	truncated: { label: 'Truncated', variant: 'destructive' },
+	'multi-episode': { label: 'Multi-episode', variant: 'accent' },
+}
+
+const byValue = new Map(targets.map((target) => [target.value, target]))
+
+/* A proposal the targets don't offer would show as another option: the file is skipped instead. */
+function proposalOf(file: MappingFile): string {
+	return file.proposed !== undefined && byValue.has(file.proposed) ? file.proposed : SKIP
+}
+
+const groups = Map.groupBy(targets, (target) => target.group ?? '')
+
+const result = review(
+	files.map((file) => {
+		const proposed = proposalOf(file)
+
+		return {
+			id: file.id,
+			value: proposed,
+			proposed,
+			episodes: episodesOf(proposed, byValue.get(proposed)?.episodes?.join(' ')),
+		}
+	}),
+)
+
+/* The file's name stands out; the folders it sits in read quietly before it. */
+function split(path: string) {
+	const cut = path.lastIndexOf('/') + 1
+
+	return { folder: path.slice(0, cut), base: path.slice(cut) }
+}
+
+// The server checks the proposal as the element would, so the page reads the same before it
+// upgrades and with scripts off: conflicts are marked and the summary is written. Each select has
+// its proposal as the `selected` option, so a form's own reset goes back to it without a script.
+// The table's own reset shows only once the element upgrades: without it, a reset button could
+// only reset the whole form, which is the form owner's to offer.
+// Only the element disables the approve buttons: without it the owner could never fix a conflict
+// and send, and the server checks the mapping again in any case
+---
+
+<oc-mapping-table
+	{id}
+	{approve}
+	{form}
+	data-conflict={result.conflicts.size > 0 || result.invalid.size > 0 || undefined}
+	class={cx('flex w-full flex-col gap-3', className)}
+	{...props}
+>
+	<Table label={caption} class="caption-top">
+		<TableCaption class="mt-0 mb-3 font-medium text-foreground">{caption}</TableCaption>
+		<TableHeader>
+			<TableRow>
+				<TableHead>File</TableHead>
+				<TableHead>Found by</TableHead>
+				<TableHead>Episode</TableHead>
+			</TableRow>
+		</TableHeader>
+		<TableBody>
+			{files.map((file) => {
+				const { folder, base } = split(file.path)
+				const proposed = proposalOf(file)
+				const conflict = result.conflicts.has(file.id)
+				const invalid = result.invalid.has(file.id)
+				const selectId = `${id}-${file.id}`
+				const noteId = `${selectId}-note`
+				const conflictId = `${selectId}-conflict`
+				const described = [file.note === undefined ? '' : noteId, conflict ? conflictId : '']
+					.filter((token) => token !== '')
+					.join(' ')
+
+				return (
+					<TableRow
+						data-file={file.id}
+						data-conflict={conflict || invalid || undefined}
+						class="data-conflict:bg-destructive/6 data-dirty:bg-accent/6"
+					>
+						<TableHead scope="row" class="max-w-md min-w-48 py-3 align-top font-normal">
+							<span class="block font-medium break-all">
+								<span class="text-muted-foreground">{folder}</span>
+								{base}
+							</span>
+							{(file.size || file.duration || (file.flags?.length ?? 0) > 0) && (
+								<span class="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+									{file.size && <span class="tabular-nums">{file.size}</span>}
+									{file.duration && <span class="tabular-nums">{file.duration}</span>}
+									{file.flags?.map((flag) => (
+										<Badge variant={flagNames[flag].variant}>{flagNames[flag].label}</Badge>
+									))}
+								</span>
+							)}
+							{file.note && (
+								<span id={noteId} class="mt-1.5 flex items-start gap-1.5 text-xs text-warning">
+									<TriangleAlert class="mt-px size-3.5 shrink-0" aria-hidden="true" />
+									{file.note}
+								</span>
+							)}
+						</TableHead>
+						<TableCell class="min-w-36 py-3 align-top">
+							<span class="block whitespace-nowrap">Tier {file.tier}</span>
+							<span class="block text-xs text-muted-foreground">{TIER_NAMES[file.tier]}</span>
+							<Badge variant={file.confidence === 'high' ? 'success' : 'warning'} class="mt-1.5">
+								{file.confidence === 'high' ? 'High confidence' : 'Needs review'}
+							</Badge>
+						</TableCell>
+						<TableCell class="min-w-56 py-3 align-top">
+							<label for={selectId} class="sr-only">
+								Episode for {base}
+							</label>
+							<Select
+								id={selectId}
+								name={fieldName(name, file.id)}
+								{form}
+								data-slot="mapping-table-select"
+								data-row={file.id}
+								data-proposed={proposed}
+								data-conflict-note={conflictId}
+								data-conflict-message={conflictMessage}
+								aria-invalid={conflict || invalid ? 'true' : undefined}
+								aria-describedby={described === '' ? undefined : described}
+								class="aria-invalid:border-destructive aria-invalid:focus-visible:outline-destructive"
+							>
+								<option value={SKIP} selected={proposed === SKIP}>
+									{skipLabel}
+								</option>
+								{[...groups].map(([group, options]) => {
+									const items = options.map((target) => (
+										<option
+											value={target.value}
+											data-episodes={target.episodes?.join(' ')}
+											selected={target.value === proposed}
+										>
+											{target.label}
+										</option>
+									))
+
+									return group === '' ? items : <optgroup label={group}>{items}</optgroup>
+								})}
+							</Select>
+							<span
+								id={conflictId}
+								hidden={!conflict}
+								class="mt-1.5 block text-xs text-destructive"
+							>
+								{conflictMessage}
+							</span>
+						</TableCell>
+					</TableRow>
+				)
+			})}
+		</TableBody>
+	</Table>
+	<div class="flex flex-wrap items-center justify-between gap-3">
+		<p
+			data-slot="mapping-table-summary"
+			aria-live="polite"
+			aria-atomic="true"
+			class="text-sm text-muted-foreground"
+		>
+			{describeSummary(result.summary)}
+		</p>
+		<Button type="button" variant="ghost" size="sm" hidden data-mapping-reset>
+			{resetLabel}
+		</Button>
+	</div>
+</oc-mapping-table>
+
+<script>
+	import './mapping-table.element'
+</script>
