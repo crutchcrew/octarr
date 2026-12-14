@@ -1,0 +1,15 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+type Props = HTMLAttributes<'div'>
+
+const { props } = Astro
+---
+
+<ui-tooltip {...props}>
+	<slot />
+</ui-tooltip>
+
+<script>
+	import '@ui-sdk/web/tooltip'
+</script>

@@ -1,0 +1,15 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { badgeVariants, type BadgeVariant } from './badge.variants'
+
+interface Props extends HTMLAttributes<'span'> {
+	variant?: BadgeVariant
+}
+
+const { variant, class: className, ...props } = Astro.props
+---
+
+<span data-slot="badge" class={badgeVariants({ variant, class: className })} {...props}>
+	<slot />
+</span>

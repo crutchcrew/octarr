@@ -1,0 +1,13 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+type Props = HTMLAttributes<'span'>
+
+const { class: className, ...props } = Astro.props
+---
+
+<ui-field-description class={cx('text-sm text-muted-foreground', className)} {...props}>
+	<slot />
+</ui-field-description>

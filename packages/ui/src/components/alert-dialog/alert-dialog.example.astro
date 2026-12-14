@@ -1,0 +1,31 @@
+---
+import { Button } from '../button'
+import AlertDialogClose from './alert-dialog-close.astro'
+import AlertDialogContent from './alert-dialog-content.astro'
+import AlertDialogDescription from './alert-dialog-description.astro'
+import AlertDialogTitle from './alert-dialog-title.astro'
+import AlertDialogTrigger from './alert-dialog-trigger.astro'
+import AlertDialog from './alert-dialog.astro'
+---
+
+<AlertDialog>
+	<AlertDialogTrigger>
+		<Button variant="destructive">Remove passkey</Button>
+	</AlertDialogTrigger>
+	<AlertDialogContent>
+		<div class="flex flex-col gap-1.5">
+			<AlertDialogTitle>Remove this passkey?</AlertDialogTitle>
+			<AlertDialogDescription>
+				You won't be able to sign in with it again. Your password keeps working.
+			</AlertDialogDescription>
+		</div>
+		<div class="flex justify-end gap-2">
+			<AlertDialogClose>
+				<Button variant="ghost">Cancel</Button>
+			</AlertDialogClose>
+			<AlertDialogClose value="confirm">
+				<Button variant="destructive">Remove</Button>
+			</AlertDialogClose>
+		</div>
+	</AlertDialogContent>
+</AlertDialog>

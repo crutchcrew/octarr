@@ -1,0 +1,18 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+import { inputClasses } from './input.variants'
+
+type Props = HTMLAttributes<'input'>
+
+const { class: className, ...props } = Astro.props
+---
+
+<ui-input class="block w-full">
+	<input class={cx(inputClasses, className)} {...props} />
+</ui-input>
+
+<script>
+	import '@ui-sdk/web/input'
+</script>

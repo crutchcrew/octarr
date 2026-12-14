@@ -1,0 +1,24 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+interface Props extends HTMLAttributes<'span'> {
+	/*
+	 * The native validity problem this message is for, like `valueMissing`. Without one the message
+	 * is the server's own and shows as soon as the field is invalid.
+	 */
+	match?: string
+}
+
+const { match, class: className, ...props } = Astro.props
+---
+
+<ui-field-error
+	match={match ?? 'true'}
+	hidden={match !== undefined || undefined}
+	class={cx('text-sm font-medium text-destructive', className)}
+	{...props}
+>
+	<slot />
+</ui-field-error>

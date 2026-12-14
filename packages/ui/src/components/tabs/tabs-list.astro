@@ -1,0 +1,20 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+interface Props extends HTMLAttributes<'div'> {
+	/* Names the list for screen readers. */
+	label: string
+}
+
+const { label, class: className, ...props } = Astro.props
+---
+
+<ui-tabs-list
+	aria-label={label}
+	class={cx('flex gap-1 border-b border-border', className)}
+	{...props}
+>
+	<slot />
+</ui-tabs-list>

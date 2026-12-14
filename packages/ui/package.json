@@ -6,13 +6,26 @@
 	"type": "module",
 	"exports": {
 		"./class-names": "./src/lib/class-names.ts",
-		"./theme.css": "./src/theme.css"
+		"./layer.css": "./src/layer.css",
+		"./theme.css": "./src/theme.css",
+		"./*": "./src/components/*/index.ts"
+	},
+	"scripts": {
+		"dev": "bun --bun astro dev",
+		"preview": "bun --bun astro preview"
 	},
 	"dependencies": {
+		"@lucide/astro": "^1.91.0",
+		"@ui-sdk/core": "0.1.0-beta.25",
+		"@ui-sdk/web": "0.1.0-beta.25",
 		"class-variance-authority": "^0.7.1",
 		"tailwind-merge": "^3.6.0"
 	},
 	"devDependencies": {
+		"@astrojs/check": "^0.9.12",
+		"@tailwindcss/vite": "^4.3.5",
+		"astro": "^7.5.0",
+		"astrobook": "https://github.com/crutchcrew/astrobook/releases/download/v0.14.0-crutchcrew.3/astrobook-0.14.0-crutchcrew.3.tgz",
 		"tailwindcss": "^4.3.5",
 		"typescript": "^6.0.3"
 	}

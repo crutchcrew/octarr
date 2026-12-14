@@ -1,0 +1,25 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+interface Props extends HTMLAttributes<'div'> {
+	orientation?: 'horizontal' | 'vertical'
+}
+
+const { orientation = 'horizontal', class: className, ...props } = Astro.props
+---
+
+<ui-separator
+	{orientation}
+	class={cx(
+		'block shrink-0 bg-border',
+		orientation === 'horizontal' ? 'h-px w-full' : 'w-px self-stretch',
+		className,
+	)}
+	{...props}
+></ui-separator>
+
+<script>
+	import '@ui-sdk/web/separator'
+</script>

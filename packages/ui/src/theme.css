@@ -1,7 +1,13 @@
+/* The app's stylesheet imports this after Tailwind, so the classes the components use are in its CSS. */
+@source './components';
+@source not './**/*.example.*';
+@source not './**/*.stories.ts';
+@source not './**/*.spec.ts';
+
 /*
- * Design tokens. Every color role is written once with `light-dark(light, dark)`; the root's
- * `color-scheme` (from `data-scheme` on <html>, or from the OS) resolves it, so the server renders the
- * right scheme with no script.
+ * Every color role is written once with `light-dark(light, dark)`. The root's `color-scheme` (from
+ * `data-scheme` on <html>, or from the OS) resolves it, so the server renders the right scheme with no
+ * script.
  */
 :root {
 	color-scheme: light dark;
@@ -13,12 +19,64 @@
 	color-scheme: dark;
 }
 
+:root {
+	/* Canvas, cards and raised panels (menus, dialogs, tooltips). */
+	--background: light-dark(oklch(0.985 0.003 260), oklch(0.17 0.012 260));
+	--foreground: light-dark(oklch(0.21 0.02 260), oklch(0.95 0.006 260));
+	--surface: light-dark(oklch(1 0 0), oklch(0.21 0.014 260));
+	--surface-raised: light-dark(oklch(1 0 0), oklch(0.25 0.016 260));
+	--muted: light-dark(oklch(0.955 0.006 260), oklch(0.26 0.015 260));
+	--muted-foreground: light-dark(oklch(0.47 0.02 260), oklch(0.73 0.014 260));
+
+	/* The one hue: primary actions, selection and focus. */
+	--accent: light-dark(oklch(0.47 0.2 280), oklch(0.76 0.13 280));
+	--accent-foreground: light-dark(oklch(1 0 0), oklch(0.17 0.012 260));
+	--accent-hover: light-dark(oklch(0.41 0.2 280), oklch(0.82 0.11 280));
+
+	/* The fill a quiet control takes under the pointer, and the darker one while pressed. */
+	--hover: light-dark(oklch(0.93 0.007 260), oklch(0.3 0.016 260));
+	--pressed: light-dark(oklch(0.895 0.008 260), oklch(0.34 0.017 260));
+
+	/* Edges. `border` separates surfaces; `input` outlines a control and keeps 3:1 against the canvas. */
+	--border: light-dark(oklch(0.9 0.007 260), oklch(1 0 0 / 0.1));
+	--input: light-dark(oklch(0.62 0.015 260), oklch(0.56 0.015 260));
+	--ring: light-dark(oklch(0.55 0.2 280), oklch(0.76 0.13 280));
+
+	/* Status intents. */
+	--destructive: light-dark(oklch(0.53 0.21 27), oklch(0.74 0.16 25));
+	--destructive-foreground: light-dark(oklch(1 0 0), oklch(0.17 0.012 260));
+	--success: light-dark(oklch(0.48 0.12 157), oklch(0.78 0.15 157));
+	--warning: light-dark(oklch(0.52 0.12 70), oklch(0.82 0.14 80));
+	--info: light-dark(oklch(0.5 0.16 255), oklch(0.75 0.12 255));
+
+	/* The dimmed page behind a dialog. */
+	--overlay: light-dark(oklch(0 0 0 / 0.4), oklch(0 0 0 / 0.6));
+}
+
+/* Only these roles exist: Tailwind's palette is cleared, so `bg-red-600` compiles to nothing. */
 @theme {
-	--color-background: light-dark(oklch(99% 0.003 260), oklch(17% 0.012 260));
-	--color-foreground: light-dark(oklch(22% 0.02 260), oklch(94% 0.008 260));
-	--color-muted: light-dark(oklch(96% 0.006 260), oklch(23% 0.014 260));
-	--color-muted-foreground: light-dark(oklch(48% 0.02 260), oklch(70% 0.016 260));
-	--color-border: light-dark(oklch(90% 0.008 260), oklch(30% 0.016 260));
-	--color-accent: light-dark(oklch(52% 0.19 285), oklch(72% 0.15 285));
-	--color-accent-foreground: light-dark(oklch(99% 0.003 260), oklch(17% 0.012 260));
+	--color-*: initial;
+}
+
+@theme inline {
+	--color-background: var(--background);
+	--color-foreground: var(--foreground);
+	--color-surface: var(--surface);
+	--color-surface-raised: var(--surface-raised);
+	--color-muted: var(--muted);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-accent: var(--accent);
+	--color-accent-foreground: var(--accent-foreground);
+	--color-accent-hover: var(--accent-hover);
+	--color-hover: var(--hover);
+	--color-pressed: var(--pressed);
+	--color-border: var(--border);
+	--color-input: var(--input);
+	--color-ring: var(--ring);
+	--color-destructive: var(--destructive);
+	--color-destructive-foreground: var(--destructive-foreground);
+	--color-success: var(--success);
+	--color-warning: var(--warning);
+	--color-info: var(--info);
+	--color-overlay: var(--overlay);
 }

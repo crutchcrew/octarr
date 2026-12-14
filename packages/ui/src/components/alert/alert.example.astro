@@ -1,0 +1,14 @@
+---
+import Alert from './alert.astro'
+---
+
+<div class="flex w-full max-w-md flex-col gap-3">
+	<Alert title="Setup is open">Create the first account to close it.</Alert>
+	<Alert variant="success" title="Passkey added">
+		You can sign in with it from now on.
+	</Alert>
+	<Alert variant="warning" title="Sonarr is slow to answer">
+		The last check took 14 seconds.
+	</Alert>
+	<Alert variant="destructive">That username and password don't match.</Alert>
+</div>

@@ -1,0 +1,20 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+interface Props extends HTMLAttributes<'div'> {
+	/* The `value` of the tab that starts selected. */
+	value: string
+}
+
+const { value, class: className, ...props } = Astro.props
+---
+
+<ui-tabs default-value={value} class={cx('flex flex-col gap-4', className)} {...props}>
+	<slot />
+</ui-tabs>
+
+<script>
+	import '@ui-sdk/web/tabs'
+</script>

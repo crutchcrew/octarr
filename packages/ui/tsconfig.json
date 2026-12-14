@@ -1,6 +1,7 @@
 {
-	"extends": "@configg/bases/tsconfig/bun",
-	"include": ["**/*"],
+	"extends": "astro/tsconfigs/strict",
+	"include": [".astro/types.d.ts", "**/*"],
+	"exclude": ["dist"],
 	"compilerOptions": {
 		"erasableSyntaxOnly": true
 	}

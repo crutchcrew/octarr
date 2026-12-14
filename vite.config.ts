@@ -26,7 +26,7 @@ export default defineConfig({
 					astro: true,
 					sortTailwindcss: {
 						functions: ['cx', 'createVariants'],
-						stylesheet: 'packages/ui/src/theme.css',
+						stylesheet: 'packages/ui/src/stories/astrobook.css',
 					},
 				}),
 			},

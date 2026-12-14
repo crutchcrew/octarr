@@ -1,0 +1,16 @@
+@import '../layer.css';
+@import 'tailwindcss';
+@import '../theme.css';
+
+/* The theme leaves examples and stories out of the app's CSS; the story site draws them. */
+@source './';
+@source '../**/*.example.*';
+@source '../**/*.stories.ts';
+
+/* The story frame fills the page and centers the component below its title. */
+body > main {
+	display: flex;
+	flex-direction: column;
+	background-color: var(--background);
+	color: var(--foreground);
+}

@@ -1,0 +1,50 @@
+---
+import { Input } from '../input'
+import { PasswordInput } from '../password-input'
+import FieldDescription from './field-description.astro'
+import FieldError from './field-error.astro'
+import FieldLabel from './field-label.astro'
+import Field from './field.astro'
+
+interface Props {
+	/* Renders the username field with an error the server found. */
+	serverError?: string
+	disabled?: boolean
+}
+
+const { serverError, disabled } = Astro.props
+---
+
+<form class="flex w-full max-w-sm flex-col gap-4" method="post">
+	<Field invalid={serverError !== undefined}>
+		<FieldLabel for="field-username">Username</FieldLabel>
+		<Input
+			id="field-username"
+			name="username"
+			autocomplete="username"
+			required
+			{disabled}
+			value={serverError && 'Alex!'}
+		/>
+		<FieldDescription>Lowercase letters, numbers and dots.</FieldDescription>
+		<FieldError match="valueMissing">Enter a username.</FieldError>
+		{serverError && <FieldError>{serverError}</FieldError>}
+	</Field>
+	<Field>
+		<FieldLabel for="field-password">Password</FieldLabel>
+		<PasswordInput
+			id="field-password"
+			name="password"
+			autocomplete="current-password"
+			required
+			{disabled}
+		/>
+		<FieldError match="valueMissing">Enter your password.</FieldError>
+	</Field>
+	<button
+		type="submit"
+		class="h-10 rounded-lg bg-accent px-4 text-sm font-medium text-accent-foreground"
+	>
+		Sign in
+	</button>
+</form>

@@ -12,6 +12,7 @@
 		"fix": "vp check --fix",
 		"prepare": "vp config --no-agent",
 		"start": "bun run --filter @octarr/app start",
+		"stories": "bun run --filter @octarr/ui dev",
 		"test": "vp run -r test"
 	},
 	"devDependencies": {

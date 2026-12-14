@@ -1,0 +1,20 @@
+---
+import Checkbox from './checkbox.astro'
+
+interface Props {
+	disabled?: boolean
+}
+
+const { disabled } = Astro.props
+---
+
+<div class="flex flex-col gap-3 text-sm">
+	<label class="flex items-center gap-2.5">
+		<Checkbox name="remember" {disabled} />
+		Keep me signed in
+	</label>
+	<label class="flex items-center gap-2.5">
+		<Checkbox name="updates" checked {disabled} />
+		Tell me about failed imports
+	</label>
+</div>

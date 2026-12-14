@@ -1,0 +1,17 @@
+---
+import RefreshCw from '@lucide/astro/icons/refresh-cw'
+
+import { Button } from '../button'
+import TooltipContent from './tooltip-content.astro'
+import TooltipTrigger from './tooltip-trigger.astro'
+import Tooltip from './tooltip.astro'
+---
+
+<Tooltip>
+	<TooltipTrigger>
+		<Button variant="outline" size="icon">
+			<RefreshCw aria-hidden="true" />
+		</Button>
+	</TooltipTrigger>
+	<TooltipContent>Check again</TooltipContent>
+</Tooltip>

@@ -1,0 +1,27 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+interface Props extends HTMLAttributes<'div'> {
+	/* Shows the field as invalid from the first paint, for an error the server found. */
+	invalid?: boolean
+}
+
+const { invalid, class: className, ...props } = Astro.props
+
+// The control inside carries its own `name` and `id`, and the label points at that `id`, so the form
+// submits and the label works before the elements upgrade
+---
+
+<ui-field
+	invalid={invalid || undefined}
+	class={cx('flex w-full flex-col gap-1.5', className)}
+	{...props}
+>
+	<slot />
+</ui-field>
+
+<script>
+	import '@ui-sdk/web/field'
+</script>

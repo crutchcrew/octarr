@@ -1,0 +1,15 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+import { backdropClasses, contentClasses } from './dialog.variants'
+
+type Props = HTMLAttributes<'div'>
+
+const { class: className, ...props } = Astro.props
+---
+
+<ui-dialog-backdrop hidden class={backdropClasses}></ui-dialog-backdrop>
+<ui-dialog-content hidden class={cx(contentClasses, className)} {...props}>
+	<slot />
+</ui-dialog-content>

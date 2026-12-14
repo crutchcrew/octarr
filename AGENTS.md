@@ -5,7 +5,8 @@ Rules for coding agents working in this repository.
 ## Layout
 
 A Bun workspace with one lockfile at the root. `packages/app` is the server-rendered Astro app, run
-with Bun. `packages/ui` is the component library and the theme.
+with Bun. `packages/ui` is the component library and the theme; `bun run stories` serves its story
+site on port 6006.
 
 ## Checks
 
@@ -28,6 +29,10 @@ bun run fix     # formats and applies safe lint fixes; review the diff
   Node's.
 - Astro renders on the server. Interaction comes from custom elements, not from a UI framework.
 - Style with the theme tokens in `packages/ui/src/theme.css`, never raw colors.
+- A component lives in `packages/ui/src/components/<name>/` with an `index.ts` that only re-exports,
+  one `<name>.example.astro` and one `<name>.stories.ts`. Behavior comes from `@ui-sdk/web` elements
+  (`ui-*`), wrapped so pages never use them directly. On those elements pass a boolean as
+  `value || undefined`: Astro writes `false` as the string `"false"`.
 - Tests sit next to the code they test (`*.spec.ts`), on `bun:test`, with one top-level `describe`
   per file. Write the act and assert steps inside each test, and create mocks inside the test that
   uses them.
