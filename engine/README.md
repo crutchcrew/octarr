@@ -1,8 +1,10 @@
 # octarr engine
 
-The Rust side of octarr, and its front door. The `octarr` binary is the only network listener. It
-runs the web process (the Astro app in `packages/app`, on Bun) as a child on a loopback port,
-restarts it when it dies or hangs, and proxies pages and assets to it.
+The Rust side of octarr, and its front door. The `octarr` binary is the only network listener and
+the only part that keeps state: it holds the database, signs people in and decides who may open
+what. It runs the web process (the Astro app in `packages/app`, on Bun) as a child on a loopback
+port, restarts it when it dies or hangs, and proxies pages and assets to it. The app draws the
+pages and decides nothing.
 
 ```
 browser ──▶ octarr (OCTARR_PORT, 7575) ──▶ bun src/start.ts (127.0.0.1:OCTARR_WEB_PORT, 7576)
@@ -11,6 +13,7 @@ browser ──▶ octarr (OCTARR_PORT, 7575) ──▶ bun src/start.ts (127.0.0
 | Crate              | What it holds                                                                       |
 | ------------------ | ----------------------------------------------------------------------------------- |
 | `octarr-core`      | Configuration, logs, metrics, the proxy, the supervisor, routes, the database, jobs |
+|                    | and sign-in (`auth`)                                                                |
 | `octarr-engine`    | The `octarr` binary: the boot and shutdown sequences that wire the rest together    |
 | `octarr-tentacles` | Clients for the apps octarr reaches into                                            |
 | `octarr-healer`    | The healer service                                                                  |
@@ -18,12 +21,25 @@ browser ──▶ octarr (OCTARR_PORT, 7575) ──▶ bun src/start.ts (127.0.0
 
 ## Run it in development
 
-The engine runs the built app, so build that first. From the repository root:
+From the repository root, `bun run dev` starts the engine in front of `astro dev`, so pages reload
+as you edit them and every request still passes the engine:
 
 ```sh
 bun install
-bun run build                                  # packages/app/dist
-cargo run --manifest-path engine/Cargo.toml    # http://127.0.0.1:7575
+bun run dev                                    # http://localhost:7575
+```
+
+That is `OCTARR_WEB_COMMAND='bun --bun astro dev --ignore-lock' OCTARR_WEB_DEV=1 cargo run -p
+octarr-engine`, from the app package. `--ignore-lock` keeps the development server in the foreground, as the engine's
+child, wherever it is started from. The reload socket is the one thing that goes around the
+engine: the browser opens it on the web process's own port. A change under `engine/` takes a
+restart.
+
+To run the built app instead, as a release does:
+
+```sh
+bun run build    # packages/app/dist
+bun run start    # cargo run --release -p octarr-engine: http://localhost:7575
 ```
 
 It looks for the app package in `.`, `packages/app` and `../packages/app`, so it starts from the
@@ -46,9 +62,9 @@ cargo test --locked
 ```
 
 `cargo test` starts the real binary in front of a fake web process
-(`crates/octarr-engine/tests/front_door.rs`). The Playwright suite runs through the engine too: in
-`packages/app`, `E2E_ENGINE=1 bun run e2e` uses `engine/target/debug/octarr`, and
-`E2E_ENGINE=<path>` another binary.
+(`crates/octarr-engine/tests/front_door.rs`). The Playwright suite runs through the engine: in
+`packages/app`, `bun run e2e` builds the app and `engine/target/debug/octarr` and runs the suite
+against them, and `E2E_ENGINE=<path>` names another binary.
 
 ## Settings
 
@@ -65,10 +81,12 @@ does anything else, reports every problem together under `Invalid configuration:
 | `OCTARR_BACKUP_KEEP`              | `7`                      | How many of those backups to keep, 1 at least                              |
 | `OCTARR_PUBLIC_ORIGIN`            | from the request         | URL browsers use, such as `https://octarr.example`. Set it behind a proxy  |
 | `OCTARR_TRUST_PROXY`              | none                     | Addresses or networks of your proxies, comma-separated, such as `10.0.0.2` |
+| `OCTARR_SETUP_TOKEN`              | random, logged           | Setup code for creating the first account. No spaces around it             |
 | `OCTARR_METRICS_TOKEN`            | none                     | Bearer token for `/metrics` and the details of `/readyz`, 32 characters up |
 | `OCTARR_WEB_PORT`                 | `7576`                   | Loopback port of the web process. Must differ from `OCTARR_PORT`           |
 | `OCTARR_WEB_DIR`                  | the app package, if near | Folder the web process runs in                                             |
 | `OCTARR_WEB_COMMAND`              | `bun src/start.ts`       | Command for the web process. One of your own runs through `/bin/sh -c`     |
+| `OCTARR_WEB_DEV`                  | `0`                      | `1` when the command is a development server. See the gate below           |
 | `OCTARR_WEB_STARTUP_TIMEOUT_MS`   | `60000`                  | How long the web process has to answer for the first time after a start    |
 | `OCTARR_WEB_LIVENESS_INTERVAL_MS` | `10000`                  | How often the watchdog checks the web process; `0` turns it off            |
 | `OCTARR_WEB_LIVENESS_TIMEOUT_MS`  | `5000`                   | How long a check waits for an answer, and a hung process for SIGTERM       |
@@ -84,12 +102,13 @@ file lacks, all before it listens and before the web process is started. When it
 one line saying why and exits 1 with nothing running: a folder it can't write to, a file written by
 a newer octarr, a recorded migration that has changed since.
 
-Then the jobs start. The head has two:
+Then the jobs start. The head has three:
 
 | Job                   | Every | What it does                                                              |
 | --------------------- | ----- | ------------------------------------------------------------------------- |
 | `core/db-maintenance` | day   | A verified copy of the database into `OCTARR_BACKUP_DIR`, then its upkeep |
 | `core/job-runs-prune` | 6 h   | Deletes the oldest of the runs on record, which are rows of the same file |
+| `core/sessions-sweep` | hour  | Deletes the sessions and the passkey challenges that have expired         |
 
 A job runs an interval after its last run ended, give or take a tenth, and never in the first 30 s
 after a boot. One that is overdue then, or has never run, runs once those 30 s have passed. Every
@@ -102,8 +121,8 @@ run is one line in the log with how it ended and how long it took, and a row in 
 The engine starts the web process in a process group of its own and signals the whole group. Its
 output passes through to the engine's.
 
-It gets the engine's environment without `OCTARR_METRICS_TOKEN`, `OCTARR_BACKUP_DIR` and
-`OCTARR_BACKUP_KEEP`, and with these set:
+It gets the engine's environment without `OCTARR_METRICS_TOKEN`, `OCTARR_SETUP_TOKEN`,
+`OCTARR_DATABASE_PATH`, `OCTARR_BACKUP_DIR` and `OCTARR_BACKUP_KEEP`, and with these set:
 
 | Variable               | Value                            |
 | ---------------------- | -------------------------------- |
@@ -111,16 +130,10 @@ It gets the engine's environment without `OCTARR_METRICS_TOKEN`, `OCTARR_BACKUP_
 | `OCTARR_ENGINE_URL`    | `http://127.0.0.1:<OCTARR_PORT>` |
 | `OCTARR_HOST`          | `127.0.0.1`                      |
 | `OCTARR_PORT`          | `<OCTARR_WEB_PORT>`              |
-| `OCTARR_TRUST_PROXY`   | `127.0.0.1,::1`                  |
-| `OCTARR_DATA_DIR`      | The path as the engine made it   |
-| `OCTARR_DATABASE_PATH` | `<data dir>/accounts.db`         |
 
-The web process never opens the engine's database. The app still keeps its accounts in a SQLite
-file of its own, so for now the engine points it at `accounts.db` in the data folder. This is
-temporary: the file and the setting go away when the engine takes over login. Until then a data
-folder from running the app without the engine has the app's accounts in `octarr.db`, where the
-engine's database goes: the engine refuses to start on that file and says to move it to
-`accounts.db`.
+The web process opens no database and reads no other setting. The secret and the URL are all it
+needs: with them it knows its requests come from the engine, and where to ask when a form is
+posted. Started without them it says to start the engine instead and exits 1.
 
 - **Boot.** A web process that exits before it first answers `/healthz` is a boot failure: the
   engine exits with its code. So is one that runs but has not answered within the startup timeout:
@@ -134,20 +147,91 @@ engine's database goes: the engine refuses to start on that file and says to mov
   (SIGTERM, then SIGKILL after the timeout) and restarted like one that exited.
 - **Meanwhile** every page gets 503 with `Retry-After: 5` and a small page that reloads itself.
 
+## Accounts and sign-in
+
+Accounts, sessions, passkeys and their challenges are tables of the engine's database
+(`crates/octarr-core/src/auth`, migration `0002`). Passwords are argon2id hashes, checked off the
+async threads. A session is a random token in the `octarr_session` cookie (`HttpOnly`,
+`SameSite=Lax`, `Secure` over https), of which only the SHA-256 is stored. It lasts 30 days from
+its last use, moved forward at most once an hour.
+
+### The gate
+
+Every request but `/healthz`, `/readyz` and `/metrics` passes the gate before it reaches a route
+of the engine or the web process. In this order:
+
+1. A body that declares more than 256 KiB is refused with 413. One that doesn't say is cut off
+   at the limit as it streams (see Requests).
+2. A write (anything but `GET`, `HEAD` and `OPTIONS`) from another site is refused with 403. The
+   site is `OCTARR_PUBLIC_ORIGIN` when that is set, else the `Host` the request was sent to.
+3. The session cookie is looked up.
+4. With no account yet, every page goes to `/setup` (303). With one, `/setup` goes to `/`, or to
+   `/login` for a signed-out visitor.
+5. A signed-out visitor gets `/login`, `/setup` and the two endpoints of the passkey button.
+   Any other page answers 303 to `/login?next=<the page>`, and anything under `/api/` answers 401
+   in JSON, never a redirect.
+6. A signed-in visitor of `/login` goes on to where `next` points, when that is a path of this
+   site.
+
+Built assets (`/_astro/`) pass without a session: the sign-in page needs them, and they hold
+nothing private. With `OCTARR_WEB_DEV=1` the paths a development server serves its modules from
+(`/@vite/`, `/@id/`, `/@fs/`, `/@vite-plugin-`, `/src/`, `/node_modules/`) pass the same way,
+which opens the source tree to anyone who can reach the port: never set it outside development.
+
+Everything else leaves with `Cache-Control: private, no-store`. For a signed-in request the engine
+adds `X-Octarr-User` on the way to the web process: the user's id, username and role as JSON, in
+base64url.
+
+A route of the engine or of a service asks who is there with an extractor:
+`octarr_core::auth::Session` (401 when signed out), `Option<Session>`, `Admin` (403 for anyone
+else) and `Client` (the address, scheme and browser the engine settled on).
+
+### Forms and passkeys
+
+The pages draw the forms and handle their own posts, and ask the engine what to make of them:
+`packages/app/src/server/engine.ts` posts to `/internal/auth/sign-in`, `set-up`,
+`change-password`, `sign-out` and `passkeys` at `OCTARR_ENGINE_URL`. The engine answers with a
+typed result and the `Set-Cookie` lines for the page to relay. `/internal/` exists only for a
+request that carries the secret: any other gets 404, and the path is never proxied. These calls
+skip the gate's origin rule, which is about browsers. With the secret, and only there, the engine believes the visitor's address, scheme and browser as the web
+process passes them back.
+
+- **Sign-in.** Five attempts in 15 minutes for one username from one address, counted in memory
+  before the password is checked. An unknown username costs the same time as a wrong password.
+  The session opens in the same transaction that sees the hash it verified is still the stored
+  one.
+- **Setup.** The first account, behind the setup code: `OCTARR_SETUP_TOKEN`, or a random one that
+  is logged at boot on a line that begins with `[setup] `. One transaction, so of several callers
+  one makes the account.
+- **A password change** replaces the hash only when it is still the one that was checked, and
+  ends the user's other sessions in the same transaction.
+
+The browser's passkey calls come to the engine directly: `POST /api/passkeys/registration/options`
+and `/verify`, `/api/passkeys/authentication/options` and `/verify`, and `/api/passkeys/remove`
+(a form). WebAuthn is [`webauthn-rs`](https://github.com/kanidm/webauthn-rs): pure Rust, so the
+musl image builds it with no OpenSSL. Passkeys are discoverable, user verification is required and
+no attestation is asked for. The relying party is the host of `OCTARR_PUBLIC_ORIGIN`, else of
+`Host`. It has to be a domain: `localhost` works over plain HTTP, an IP address does not.
+
+A challenge is used once, lasts five minutes and is bound to the browser by the
+`octarr_passkey_challenge` cookie. Sign-in challenges are capped in number, and a registration
+challenge is never evicted for one; a session has one pending registration at a time. An account
+holds 20 passkeys. Each use moves the passkey's counter by compare-and-set. Why an answer was
+refused goes to the log, quoted and cut at 200 characters, and never to the browser.
+
 ## Requests
 
-Everything but `/healthz`, `/readyz` and `/metrics` goes to the web process over HTTP/1.1, with
-bodies streamed both ways. Clients may speak HTTP/1.1 or HTTP/2 without TLS; ending TLS is the job
-of a reverse proxy in front.
+What the gate lets through and no route of the engine takes goes to the web process over
+HTTP/1.1, with bodies streamed both ways. Clients may speak HTTP/1.1 or HTTP/2 without TLS; ending
+TLS is the job of a reverse proxy in front.
 
 - Hop-by-hop headers are dropped in both directions, `Upgrade` among them: there are no WebSockets.
-- `Host` passes through unchanged (from `:authority` for an HTTP/2 client). The app builds its
-  origin from it.
+- `Host` passes through unchanged (from `:authority` for an HTTP/2 client).
 - Every `X-Octarr-*`, `X-Forwarded-*` and `Forwarded` header a client sent is removed. The engine
-  then adds `X-Octarr-Engine` (the secret), `X-Forwarded-For` (one address), `X-Forwarded-Proto`
-  and `X-Forwarded-Host`.
-- A request body over 256 KiB gets 413. The app has the same limit in
-  `packages/app/src/server/body-limit.ts`, and a test fails when the two differ. One that
+  then adds `X-Octarr-Engine` (the secret), `X-Octarr-User` (when signed in), `X-Forwarded-For`
+  (one address), `X-Forwarded-Proto` and `X-Forwarded-Host`.
+- A request body over 256 KiB gets 413. The app's adapter has the same limit
+  (`packages/app/src/server/body-limit.ts`), and a test fails when the two differ. One that
   declares its size is refused before the web process hears of it. For one that doesn't (chunked,
   or HTTP/2 without a length) the rule is: a body above the limit is never forwarded; the 413 is
   sent when the app was still reading. The engine doesn't hold a body back to measure it first, so
@@ -202,13 +286,14 @@ time.
 
 - **The engine is the only way in.** The web process listens on loopback and answers nothing
   without the secret in `X-Octarr-Engine`: the app's middleware refuses with 403, `/healthz`
-  included. The secret is made at boot, lives in memory and in the web process's environment, and
+  included. With the secret it takes the engine's word for who is signed in (`X-Octarr-User`),
+  and the engine removes that header from whatever a client sent. The secret is made at boot, lives in memory and in the web process's environment, and
   is never logged. Static files the adapter serves without the middleware are the exception, and
   hold nothing private.
 - **The client's address is settled once.** It is the socket peer, unless the peer is in
   `OCTARR_TRUST_PROXY`: then it is the nearest `X-Forwarded-For` hop from the right that isn't a
   trusted proxy. The web process gets exactly that one address and trusts only the engine for it.
-  The rules are the app's (`packages/app/src/server/client-address.ts`), with the same test cases.
+  Sign-in limits and the log use the same address.
 - **The scheme** in `X-Forwarded-Proto` is `https` when `OCTARR_PUBLIC_ORIGIN` is https or when a
   trusted proxy said so, else `http`. Of a list in that header the engine believes the last
   element, the one the nearest proxy wrote. So a trusted proxy must set `X-Forwarded-Proto` or
@@ -222,5 +307,6 @@ time.
 
 ## Logs
 
-One line per event on stderr, `[engine] ` and a message. The web process's lines follow in the
+One line per event on stderr, `[engine] ` and a message; `[setup] ` for the setup code and
+`[passkeys] ` for a refused passkey answer. The web process's lines follow in the
 same stream, as it wrote them. There is no access log. A job's run is one line when it ends.

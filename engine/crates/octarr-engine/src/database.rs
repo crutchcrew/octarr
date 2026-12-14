@@ -13,7 +13,6 @@ use octarr_core::db::{Database, DbError, DbOptions, MigrationSet};
 use octarr_core::log;
 use octarr_core::metrics::{Gauge, Registry};
 use octarr_core::server::ReadyCheck;
-use octarr_core::supervisor::WEB_DATABASE;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::shutdown::Unclean;
@@ -33,39 +32,13 @@ fn create(dir: &Path, what: &str) -> Result<(), String> {
 		.map_err(|error| format!("cannot create {what} {}: {error}", dir.display()))
 }
 
-/// Whether the file is the app's own database from before the engine: its migrations table has
-/// the same name as the engine's and another shape.
-async fn is_the_apps(db: &Database) -> Result<bool, DbError> {
-	db.read(|connection| {
-		Ok(connection.query_row(
-			"SELECT EXISTS (SELECT 1 FROM pragma_table_info('schema_migrations'))
-				AND NOT EXISTS (
-					SELECT 1 FROM pragma_table_info('schema_migrations') WHERE name = 'owner'
-				)",
-			[],
-			|row| row.get(0),
-		)?)
-	})
-	.await
-}
-
 /// Applies what the database lacks, and says in one line what that was.
-async fn migrate(
-	db: &Database,
-	storage: &Storage,
-	services: &[MigrationSet],
-) -> Result<(), String> {
+async fn migrate(db: &Database, services: &[MigrationSet]) -> Result<(), String> {
 	let path = db.path().display();
-	let failed = |error: DbError| format!("cannot migrate {path}: {error}");
-
-	if is_the_apps(db).await.map_err(failed)? {
-		return Err(format!(
-			"{path} holds the tables of the app from when it ran without the engine, not the engine's: to keep its accounts, move the file to {}, then start octarr again",
-			storage.data_dir.join(WEB_DATABASE).display()
-		));
-	}
-
-	let report = db.migrate(services).await.map_err(failed)?;
+	let report = db
+		.migrate(services)
+		.await
+		.map_err(|error| format!("cannot migrate {path}: {error}"))?;
 	let applied: Vec<String> = report.applied.iter().map(ToString::to_string).collect();
 
 	if applied.is_empty() {
@@ -180,7 +153,7 @@ pub async fn open(
 		.await
 		.map_err(|error| format!("{error}: octarr must be able to write to {}", dir.display()))?;
 
-	let ready = match migrate(&db, storage, services).await {
+	let ready = match migrate(&db, services).await {
 		Ok(()) => match look(&db, &size).await {
 			Look::Answers => Ok(()),
 			Look::Silent(why) => Err(format!("{} does not answer a read: {why}", path.display())),

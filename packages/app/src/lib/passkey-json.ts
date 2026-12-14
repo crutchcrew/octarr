@@ -1,15 +1,16 @@
 import * as v from 'valibot'
 
-// The JSON the passkey endpoints and the pages' scripts send each other. Both ends parse with these,
-// so neither takes the other's word for the shape.
+// The JSON the engine's passkey endpoints answer the pages' scripts with. The scripts parse it with
+// these, so they don't take the shape on trust. What the scripts post, the engine parses in turn
+// (`engine/crates/octarr-core/src/auth/webauthn.rs`).
 
 /** How a browser can reach an authenticator. */
 const Transport = v.picklist(['ble', 'cable', 'hybrid', 'internal', 'nfc', 'smart-card', 'usb'])
 
 const names = v.pipe(v.array(v.string()), v.maxLength(16))
 
-// A browser may name a transport that isn't known yet. It is dropped, not refused: a transport is
-// only a hint for where to look for the authenticator.
+// A transport that isn't known here is dropped, not refused: it is only a hint for where to look
+// for the authenticator.
 const transports = v.pipe(
 	names,
 	v.transform((sent) => sent.filter((name) => v.is(Transport, name))),
@@ -50,49 +51,6 @@ export const RequestOptions = v.object({
 	rpId: v.string(),
 	timeout: v.number(),
 	userVerification: requirement,
-})
-
-// Everything an authenticator sends is base64url. The cap is far above a real answer, and keeps an
-// absurd one away from the decoder.
-const encoded = v.pipe(v.string(), v.maxLength(16_384))
-
-// The extensions asked for change nothing on the server, so what they answered is left behind
-const ignored = v.pipe(
-	v.unknown(),
-	v.transform(() => ({})),
-)
-
-const credential = {
-	id: encoded,
-	rawId: encoded,
-	type: v.literal('public-key'),
-	clientExtensionResults: v.optional(ignored, {}),
-}
-
-const attestation = v.object({
-	clientDataJSON: encoded,
-	attestationObject: encoded,
-	transports: v.optional(transports, []),
-})
-
-const assertion = v.object({
-	clientDataJSON: encoded,
-	authenticatorData: encoded,
-	signature: encoded,
-	userHandle: v.optional(encoded),
-})
-
-/** What the account page posts once the browser has made a passkey. */
-export const RegistrationBody = v.object({
-	name: v.optional(v.string(), ''),
-	response: v.object({ ...credential, response: attestation }),
-})
-
-/** What the sign-in page posts once a passkey has answered. */
-export const AuthenticationBody = v.object({
-	/** Where the visitor was headed, as the sign-in page's `next` parameter has it. */
-	next: v.nullish(v.string(), null),
-	response: v.object({ ...credential, response: assertion }),
 })
 
 /** Where the sign-in page goes after a passkey signed the visitor in. */

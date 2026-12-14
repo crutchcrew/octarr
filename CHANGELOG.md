@@ -20,6 +20,6 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     `compose.yaml` sets `stop_grace_period: 30s`; with `docker run`, pass `--stop-timeout 30`.
   - `/metrics` serves Prometheus metrics to a scraper that sends `OCTARR_METRICS_TOKEN` as a
     bearer token, and answers 404 while the token is unset.
-  - The volume holds the engine's database `octarr.db`, its daily backups in `backups/` and, for
-    now, the accounts in `accounts.db`.
+  - The volume holds one database, `octarr.db`, with the accounts in it, and its daily backups
+    in `backups/`.
   - The port inside the container is 7575, or `OCTARR_PORT`. A `PORT` variable is not read.

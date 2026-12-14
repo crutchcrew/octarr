@@ -2,82 +2,66 @@ import { describe, expect, it } from 'bun:test'
 
 import * as v from 'valibot'
 
-import { AuthenticationBody, RegistrationBody } from './passkey-json'
+import { CreationOptions, Refused, RequestOptions, SignedIn } from './passkey-json'
 
-const CREDENTIAL = { id: 'abc', rawId: 'abc', type: 'public-key' } as const
-
-/** A registration as a browser posts it, with `changes` to what the authenticator answered. */
-function registration(changes: { transports?: string[]; attestationObject?: string } = {}) {
+/** The options for making a passkey, as the engine answers them. */
+function creation(excludeCredentials: unknown[] = []) {
 	return {
-		response: {
-			...CREDENTIAL,
-			response: { clientDataJSON: 'e30', attestationObject: 'oA', ...changes },
+		rp: { id: 'octarr.example', name: 'octarr' },
+		user: { id: 'AAECAwQFBgcICQoLDA0ODw', name: 'alex', displayName: 'alex' },
+		challenge: 'Y2hhbGxlbmdl',
+		pubKeyCredParams: [
+			{ alg: -7, type: 'public-key' },
+			{ alg: -257, type: 'public-key' },
+		],
+		timeout: 60_000,
+		attestation: 'none',
+		excludeCredentials,
+		authenticatorSelection: {
+			residentKey: 'required',
+			requireResidentKey: true,
+			userVerification: 'required',
 		},
+		extensions: { credProps: true },
 	}
 }
 
 describe('passkey JSON', () => {
-	it('reads what a browser posts after making a passkey, and leaves the rest behind', () => {
-		const posted = {
-			name: 'MacBook',
-			response: {
-				...CREDENTIAL,
-				authenticatorAttachment: 'platform',
-				clientExtensionResults: { credProps: { rk: true } },
-				response: {
-					clientDataJSON: 'e30',
-					attestationObject: 'oA',
-					transports: ['internal', 'hybrid'],
-					publicKeyAlgorithm: -7,
-				},
-			},
-		}
+	it('reads the options for making a passkey without losing what the browser acts on', () => {
+		const sent = creation([{ id: 'abc', type: 'public-key', transports: ['internal', 'hybrid'] }])
 
-		expect(v.parse(RegistrationBody, posted)).toEqual({
-			name: 'MacBook',
-			response: {
-				...CREDENTIAL,
-				clientExtensionResults: {},
-				response: {
-					clientDataJSON: 'e30',
-					attestationObject: 'oA',
-					transports: ['internal', 'hybrid'],
-				},
-			},
-		})
-	})
-
-	it('goes without a name and without transports', () => {
-		expect(v.parse(RegistrationBody, registration())).toMatchObject({
-			name: '',
-			response: { clientExtensionResults: {}, response: { transports: [] } },
-		})
+		expect(sent).toEqual(v.parse(CreationOptions, sent))
 	})
 
 	it('drops a transport it does not know and keeps the rest', () => {
-		const parsed = v.parse(RegistrationBody, registration({ transports: ['usb', 'a,b', 'new'] }))
+		const sent = creation([{ id: 'abc', type: 'public-key', transports: ['usb', 'a,b', 'new'] }])
 
-		expect(parsed.response.response.transports).toEqual(['usb'])
+		expect(v.parse(CreationOptions, sent).excludeCredentials).toEqual([
+			{ id: 'abc', type: 'public-key', transports: ['usb'] },
+		])
 	})
 
-	it('refuses an answer that is no passkey, or far too large to be one', () => {
-		const wrongType = { response: { ...registration().response, type: 'password' } }
-		const huge = registration({ attestationObject: 'a'.repeat(20_000) })
-
-		expect(v.safeParse(RegistrationBody, wrongType).success).toBe(false)
-		expect(v.safeParse(RegistrationBody, huge).success).toBe(false)
-		expect(v.safeParse(RegistrationBody, { name: 'MacBook' }).success).toBe(false)
-	})
-
-	it('reads what a browser posts after a passkey answered, with or without a way back', () => {
-		const response = {
-			...CREDENTIAL,
-			clientExtensionResults: {},
-			response: { clientDataJSON: 'e30', authenticatorData: 'AA', signature: 'AA' },
+	it('reads the options for asking for a passkey, which name none', () => {
+		const sent = {
+			challenge: 'Y2hhbGxlbmdl',
+			rpId: 'octarr.example',
+			timeout: 60_000,
+			userVerification: 'required',
 		}
 
-		expect(v.parse(AuthenticationBody, { response, next: null })).toEqual({ next: null, response })
-		expect(v.parse(AuthenticationBody, { response })).toEqual({ next: null, response })
-		expect(v.parse(AuthenticationBody, { response, next: '/settings' }).next).toBe('/settings')
+		expect(sent).toEqual(v.parse(RequestOptions, sent))
+		expect(v.safeParse(RequestOptions, { ...sent, userVerification: 'sometimes' }).success).toBe(
+			false,
+		)
+	})
+
+	it('reads where a sign-in leads, and the words of a refusal', () => {
+		expect(v.parse(SignedIn, { location: '/settings/account' })).toEqual({
+			location: '/settings/account',
+		})
+		expect(v.parse(Refused, { message: "That passkey can't sign you in." })).toEqual({
+			message: "That passkey can't sign you in.",
+		})
+		expect(v.safeParse(SignedIn, { message: 'no' }).success).toBe(false)
 	})
 })

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{CORE_OWNER, Job, JobContext, JobError, millis, prune_runs};
+use crate::auth::Auth;
 use crate::db::{BackupError, Database, backup};
 
 /// The name of the head's [`db_maintenance`] job.
@@ -11,6 +12,9 @@ pub const DB_MAINTENANCE: &str = "db-maintenance";
 
 /// The name of the head's [`job_runs_prune`] job.
 pub const JOB_RUNS_PRUNE: &str = "job-runs-prune";
+
+/// The name of the head's [`sessions_sweep`] job.
+pub const SESSIONS_SWEEP: &str = "sessions-sweep";
 
 /// How much of `job_runs` the [`job_runs_prune`] job keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +104,29 @@ pub fn job_runs_prune(db: Database, retention: RunRetention) -> Job {
 				let older_than = context.now_ms().saturating_sub(millis(retention.max_age));
 				prune_runs(&db, older_than, retention.per_job).await?;
 				Ok(())
+			}
+		},
+	)
+	.timeout(Duration::from_mins(1))
+}
+
+/// The head's `sessions-sweep` job: every hour, deletes the sessions and the passkey challenges
+/// that have expired ([`Auth::sweep_at`]). Neither opens anything once it has expired; the sweep
+/// only keeps the tables from growing with them.
+#[must_use]
+pub fn sessions_sweep(auth: Auth) -> Job {
+	Job::new(
+		CORE_OWNER,
+		SESSIONS_SWEEP,
+		Duration::from_hours(1),
+		move |context: JobContext| {
+			let auth = auth.clone();
+
+			async move {
+				auth.sweep_at(context.now_ms())
+					.await
+					.map(|_| ())
+					.map_err(|error| JobError::Failed(error.to_string()))
 			}
 		},
 	)

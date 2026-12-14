@@ -30,10 +30,10 @@ use crate::net::Peer;
 pub use routes::{FrontDoor, ReadyCheck, router};
 
 /// What the engine puts on every response, replacing the same header from the web process. The
-/// values are the ones `packages/app/src/middleware.ts` sets when the app runs on its own.
+/// web process sets none of them itself.
 ///
-/// The Content-Security-Policy joins this list when the engine takes over sign-in; until then the
-/// app's own policy passes through untouched.
+/// The Content-Security-Policy is not among them: the web process writes its own, with the hashes
+/// of the page it rendered.
 pub const SECURITY_HEADERS: [(&str, &str); 3] = [
 	// Same-origin referrers keep paths from leaking to sites octarr links to
 	("referrer-policy", "same-origin"),
@@ -63,6 +63,8 @@ impl RouteClass {
 	pub const HEALTH: Self = Self("health");
 	/// `/metrics`.
 	pub const METRICS: Self = Self("metrics");
+	/// The sign-in routes the engine answers itself: the passkey endpoints and `/internal/auth/…`.
+	pub const AUTH: Self = Self("auth");
 	/// Everything that goes to the web process, and the engine's answers in its place.
 	pub const WEB: Self = Self("web");
 	const OTHER: Self = Self("other");

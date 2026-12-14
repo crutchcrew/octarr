@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -19,11 +20,15 @@ use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use octarr_core::db::{Database, DbOptions, rusqlite};
+use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 
 const FAKE_CHILD: &str = "OCTARR_FAKE_CHILD";
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+const SETUP_CODE: &str = "the-setup-code";
+const USERNAME: &str = "alex";
+const PASSWORD: &str = "correct horse battery";
 /// The app's limit on a request body, which the engine enforces too.
 const MAX_BODY: usize = 256 * 1024;
 
@@ -105,6 +110,20 @@ async fn child_routes(request: Request<Incoming>) -> Result<Response<TestBody>, 
 		std::future::pending::<()>().await;
 	}
 
+	// The pages with a form hand what was typed to the engine, as the real ones do
+	let relayed: Option<(&str, &[&str])> = match (request.method().as_str(), path.as_str()) {
+		("POST", "/setup") => Some(("set-up", &["code", "username", "password"])),
+		("POST", "/login") => Some(("sign-in", &["username", "password"])),
+		("POST", "/settings/password") => Some(("change-password", &["current", "next"])),
+		("POST", "/logout") => Some(("sign-out", &[])),
+		("GET", "/settings/passkeys") => Some(("passkeys", &[])),
+		_ => None,
+	};
+
+	if let Some((route, fields)) = relayed {
+		return Ok(relay(request, route, fields).await);
+	}
+
 	match path.as_str() {
 		"/healthz" => *response.body_mut() = TestBody::whole("ok\n"),
 		"/pid" => *response.body_mut() = TestBody::whole(std::process::id().to_string()),
@@ -114,7 +133,8 @@ async fn child_routes(request: Request<Incoming>) -> Result<Response<TestBody>, 
 			FROZEN.store(true, Ordering::SeqCst);
 			*response.body_mut() = TestBody::whole("frozen");
 		}
-		"/echo" => {
+		// The two pages a signed-out visitor gets say what reached them too
+		"/echo" | "/login" | "/setup" => {
 			let mut text = format!("{} {}\n", request.method(), request.uri());
 
 			for (name, value) in request.headers() {
@@ -178,6 +198,82 @@ async fn child_routes(request: Request<Incoming>) -> Result<Response<TestBody>, 
 	}
 
 	Ok(response)
+}
+
+/// What a page of the app does with a form: asks the engine at `/internal/auth/<route>`, with the
+/// secret and what the engine said about the visitor, and relays the answer: the cookies, then
+/// the way on, or the status and the words of a refusal.
+async fn relay(request: Request<Incoming>, route: &str, fields: &[&str]) -> Response<TestBody> {
+	let (parts, body) = request.into_parts();
+	let typed = body
+		.collect()
+		.await
+		.map_or_else(|_| Bytes::new(), http_body_util::Collected::to_bytes);
+	let next = url::form_urlencoded::parse(parts.uri.query().unwrap_or_default().as_bytes())
+		.find(|(name, _)| name == "next");
+	let sent: serde_json::Map<String, Value> = url::form_urlencoded::parse(&typed)
+		.filter(|(name, _)| fields.contains(&name.as_ref()))
+		.chain(next)
+		.map(|(name, value)| (name.into_owned(), Value::String(value.into_owned())))
+		.collect();
+
+	let engine = std::env::var("OCTARR_ENGINE_URL").unwrap_or_else(|e| panic!("{e}"));
+	let secret = std::env::var("OCTARR_ENGINE_SECRET").unwrap_or_else(|e| panic!("{e}"));
+	let mut ask = Request::post(format!("{engine}/internal/auth/{route}"))
+		.header("x-octarr-engine", secret)
+		.header("content-type", "application/json");
+
+	for name in [
+		"cookie",
+		"user-agent",
+		"x-forwarded-for",
+		"x-forwarded-proto",
+	] {
+		if let Some(value) = parts.headers.get(name) {
+			ask = ask.header(name, value);
+		}
+	}
+
+	let (_, _, answered) = send(
+		&client(),
+		ask,
+		TestBody::whole(Value::Object(sent).to_string()),
+	)
+	.await;
+	let answer: Value =
+		serde_json::from_str(&answered).unwrap_or_else(|e| panic!("{e}: {answered}"));
+	let mut response = Response::new(TestBody::empty());
+
+	for cookie in answer["setCookie"].as_array().into_iter().flatten() {
+		if let Some(Ok(cookie)) = cookie.as_str().map(http::HeaderValue::from_str) {
+			response
+				.headers_mut()
+				.append(http::header::SET_COOKIE, cookie);
+		}
+	}
+
+	if answer["ok"] == true {
+		match answer["location"].as_str().map(http::HeaderValue::from_str) {
+			Some(Ok(location)) => {
+				*response.status_mut() = StatusCode::SEE_OTHER;
+				response
+					.headers_mut()
+					.insert(http::header::LOCATION, location);
+			}
+			_ => *response.body_mut() = TestBody::whole(answered),
+		}
+	} else {
+		let status = answer["status"]
+			.as_u64()
+			.and_then(|status| u16::try_from(status).ok())
+			.and_then(|status| StatusCode::from_u16(status).ok());
+
+		*response.status_mut() = status.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+		*response.body_mut() =
+			TestBody::whole(answer["message"].as_str().unwrap_or_default().to_owned());
+	}
+
+	response
 }
 
 /// The fake web process. It does nothing unless the engine started it (`OCTARR_FAKE_CHILD`).
@@ -301,6 +397,7 @@ struct Engine {
 	settings: Vec<(&'static str, String)>,
 	/// Whether its directory outlives it, for a test that looks at what the engine left.
 	kept: bool,
+	session: OnceLock<String>,
 }
 
 impl Engine {
@@ -326,6 +423,7 @@ impl Engine {
 			("OCTARR_DATA_DIR", dir.join("data").display().to_string()),
 			// The tests read the metrics, which are there only with a token
 			("OCTARR_METRICS_TOKEN", TOKEN.to_owned()),
+			("OCTARR_SETUP_TOKEN", SETUP_CODE.to_owned()),
 		];
 
 		for (name, value) in extra {
@@ -353,6 +451,7 @@ impl Engine {
 			dir,
 			settings,
 			kept: false,
+			session: OnceLock::new(),
 		}
 	}
 
@@ -364,6 +463,44 @@ impl Engine {
 
 	fn url(&self, path: &str) -> String {
 		format!("http://127.0.0.1:{}{path}", self.port)
+	}
+
+	/// What a page of this engine names as its origin.
+	fn origin(&self) -> String {
+		self.settings
+			.iter()
+			.find(|(name, _)| *name == "OCTARR_PUBLIC_ORIGIN")
+			.map_or_else(
+				|| format!("http://127.0.0.1:{}", self.port),
+				|(_, origin)| origin.clone(),
+			)
+	}
+
+	/// The `Cookie` line of the account `until_ready` set up, once it has.
+	fn session(&self) -> Option<&str> {
+		self.session.get().map(String::as_str)
+	}
+
+	fn signed_in(&self, request: http::request::Builder) -> http::request::Builder {
+		match self.session() {
+			Some(session) => request.header("cookie", session),
+			None => request,
+		}
+	}
+
+	/// A `GET` from the browser `until_ready` signed in.
+	fn get(&self, path: &str) -> http::request::Builder {
+		self.signed_in(Request::get(self.url(path)))
+	}
+
+	/// A `POST` from a page of the engine, in the browser `until_ready` signed in.
+	fn post(&self, path: &str) -> http::request::Builder {
+		self.signed_in(self.anonymous_post(path))
+	}
+
+	/// A `POST` from a page of the engine, in a browser with no cookies.
+	fn anonymous_post(&self, path: &str) -> http::request::Builder {
+		Request::post(self.url(path)).header("origin", self.origin())
 	}
 
 	fn signal(&self, signal: &str) {
@@ -472,19 +609,86 @@ async fn send(client: &Client, request: http::request::Builder, body: TestBody) 
 	)
 }
 
-async fn get(client: &Client, url: &str) -> Answer {
-	send(client, Request::get(url), TestBody::empty()).await
+/// A `GET` of the engine as [`Engine::get`] sends it.
+async fn get(client: &Client, engine: &Engine, path: &str) -> Answer {
+	send(client, engine.get(path), TestBody::empty()).await
+}
+
+/// A form's fields as a browser posts them.
+fn form(fields: &[(&str, &str)]) -> TestBody {
+	let mut encoded = url::form_urlencoded::Serializer::new(String::new());
+
+	for (name, value) in fields {
+		encoded.append_pair(name, value);
+	}
+
+	TestBody::whole(encoded.finish())
+}
+
+/// The `Cookie` line for the session an answer opened.
+fn session_of(headers: &HeaderMap) -> Option<String> {
+	headers
+		.get_all("set-cookie")
+		.iter()
+		.filter_map(|value| value.to_str().ok())
+		.filter_map(|line| line.split(';').next())
+		.find(|pair| pair.starts_with("octarr_session=") && pair.len() > "octarr_session=".len())
+		.map(str::to_owned)
+}
+
+/// Signs in through the sign-in page, as `username` from this machine. The answer as it came.
+async fn sign_in(client: &Client, engine: &Engine, username: &str, password: &str) -> Answer {
+	send(
+		client,
+		engine.anonymous_post("/login"),
+		form(&[("username", username), ("password", password)]),
+	)
+	.await
+}
+
+/// Waits until the web process answers, then makes sure the browser of [`Engine::get`] is signed
+/// in: sets up the first account, or signs in to the one an earlier engine left in the directory.
+async fn until_ready(client: &Client, engine: &Engine) {
+	until_up(client, engine).await;
+
+	if engine.session().is_some() {
+		return;
+	}
+
+	let (status, headers, body) = send(
+		client,
+		engine.anonymous_post("/setup"),
+		form(&[
+			("code", SETUP_CODE),
+			("username", USERNAME),
+			("password", PASSWORD),
+		]),
+	)
+	.await;
+	let session = match session_of(&headers) {
+		Some(session) => session,
+		// Sent away from `/setup`: the account is there already
+		None if header(&headers, "location") == Some("/login") => {
+			let (_, headers, body) = sign_in(client, engine, USERNAME, PASSWORD).await;
+
+			session_of(&headers).unwrap_or_else(|| panic!("not signed in: {body}"))
+		}
+		None => panic!("no account: {status} {body}\n{}", engine.output()),
+	};
+
+	let _ = engine.session.set(session);
 }
 
 /// Asks for `/readyz` until the engine says the web process answers.
-async fn until_ready(client: &Client, engine: &Engine) {
+async fn until_up(client: &Client, engine: &Engine) {
 	let started = Instant::now();
 
 	loop {
 		let asked = tokio::time::timeout(
 			Duration::from_secs(2),
 			client.request(
-				Request::get(engine.url("/readyz"))
+				engine
+					.get("/readyz")
 					.body(TestBody::empty())
 					.unwrap_or_else(|e| panic!("{e}")),
 			),
@@ -514,7 +718,8 @@ async fn until_listening(client: &Client, engine: &Engine) -> StatusCode {
 		let asked = tokio::time::timeout(
 			Duration::from_secs(1),
 			client.request(
-				Request::get(engine.url("/healthz"))
+				engine
+					.get("/healthz")
 					.body(TestBody::empty())
 					.unwrap_or_else(|e| panic!("{e}")),
 			),
@@ -538,7 +743,9 @@ async fn until_listening(client: &Client, engine: &Engine) -> StatusCode {
 async fn scrape(client: &Client, engine: &Engine) -> String {
 	let (status, _, body) = send(
 		client,
-		Request::get(engine.url("/metrics")).header("authorization", format!("Bearer {TOKEN}")),
+		engine
+			.get("/metrics")
+			.header("authorization", format!("Bearer {TOKEN}")),
 		TestBody::empty(),
 	)
 	.await;
@@ -590,6 +797,25 @@ async fn until_metric(client: &Client, engine: &Engine, line: &str) -> String {
 	}
 }
 
+/// Who the engine told the fake child is signed in, from what `/echo` printed: the user name and
+/// the role in `X-Octarr-User`.
+fn said_user(echoed: &str) -> Option<(String, String)> {
+	use base64::Engine as _;
+
+	let value = echoed
+		.lines()
+		.find_map(|line| line.strip_prefix("x-octarr-user: "))?;
+	let json = base64::engine::general_purpose::URL_SAFE_NO_PAD
+		.decode(value)
+		.ok()?;
+	let user: Value = serde_json::from_slice(&json).ok()?;
+
+	Some((
+		user["username"].as_str()?.to_owned(),
+		user["role"].as_str()?.to_owned(),
+	))
+}
+
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 	headers.get(name).and_then(|value| value.to_str().ok())
 }
@@ -630,7 +856,8 @@ async fn proxies_a_page_and_says_who_asked() {
 	// from the trusted proxy's X-Forwarded-For, read from the right
 	let (status, headers, body) = send(
 		&client,
-		Request::get(engine.url("/echo?page=1"))
+		engine
+			.get("/echo?page=1")
 			.header("host", "octarr.example")
 			.header("cookie", "session=abc")
 			.header("x-forwarded-for", "6.6.6.6, 9.9.9.9")
@@ -652,9 +879,14 @@ async fn proxies_a_page_and_says_who_asked() {
 	assert_security_headers(&headers);
 	assert!(body.starts_with("GET /echo?page=1\n"), "{body}");
 
+	let cookies = format!(
+		"cookie: {}; session=abc\n",
+		engine.session().unwrap_or_default()
+	);
+
 	for line in [
 		"host: octarr.example\n",
-		"cookie: session=abc\n",
+		cookies.as_str(),
 		"x-forwarded-for: 9.9.9.9\n",
 		"x-forwarded-proto: http\n",
 		"x-forwarded-host: octarr.example\n",
@@ -662,9 +894,16 @@ async fn proxies_a_page_and_says_who_asked() {
 		assert!(body.contains(line), "no {line:?} in:\n{body}");
 	}
 
+	// Who is signed in is the engine's word alone: what the client sent under that name is gone
+	assert_eq!(
+		said_user(&body),
+		Some((USERNAME.to_owned(), "admin".to_owned()))
+	);
+	assert_eq!(body.matches("x-octarr-user: ").count(), 1, "{body}");
+
 	for gone in [
 		"forged",
-		"x-octarr-user",
+		"x-octarr-user: admin",
 		"x-forwarded-port",
 		"evil.example",
 		"6.6.6.6",
@@ -683,37 +922,16 @@ async fn proxies_a_page_and_says_who_asked() {
 	assert_eq!(secret.len(), 64);
 	assert!(secret.bytes().all(|byte| byte.is_ascii_hexdigit()));
 
-	let (_, _, env) = get(&client, &engine.url("/env")).await;
-	let data = engine.dir.join("data");
-
-	for line in [
-		format!("OCTARR_ENGINE_SECRET={secret}\n"),
-		format!("OCTARR_ENGINE_URL=http://127.0.0.1:{}\n", engine.port),
-		"OCTARR_HOST=127.0.0.1\n".to_owned(),
-		format!("OCTARR_PORT={}\n", engine.web_port),
-		"OCTARR_TRUST_PROXY=127.0.0.1,::1\n".to_owned(),
-		format!("OCTARR_DATA_DIR={}\n", data.display()),
-		// Its own file, not the engine's
-		format!(
-			"OCTARR_DATABASE_PATH={}\n",
-			data.join("accounts.db").display()
-		),
-		// The rest of the engine's environment is the child's too
-		format!("OCTARR_WEB_PORT={}\n", engine.web_port),
-	] {
-		assert!(env.contains(&line), "no {line:?} in:\n{env}");
-	}
-
 	// The child's own answers pass through: status, every Set-Cookie line, and the engine's
 	// security headers in place of the child's
-	let (status, headers, body) = get(&client, &engine.url("/missing")).await;
+	let (status, headers, body) = get(&client, &engine, "/missing").await;
 	assert_eq!(
 		(status, body.as_str()),
 		(StatusCode::NOT_FOUND, "no such page\n")
 	);
 	assert_security_headers(&headers);
 
-	let (_, headers, _) = get(&client, &engine.url("/cookies")).await;
+	let (_, headers, _) = get(&client, &engine, "/cookies").await;
 	let cookies: Vec<&str> = headers
 		.get_all("set-cookie")
 		.iter()
@@ -727,7 +945,8 @@ async fn proxies_a_page_and_says_who_asked() {
 	until_ready(&client, &direct).await;
 	let (_, _, body) = send(
 		&client,
-		Request::get(direct.url("/echo"))
+		direct
+			.get("/echo")
 			.header("x-forwarded-for", "9.9.9.9")
 			.header("x-forwarded-proto", "https"),
 		TestBody::empty(),
@@ -744,6 +963,39 @@ async fn proxies_a_page_and_says_who_asked() {
 }
 
 #[tokio::test]
+async fn the_web_process_is_told_how_to_reach_the_engine_and_not_what_only_the_engine_needs() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let secret = secret_of(&client, &engine).await;
+
+	let (_, _, env) = get(&client, &engine, "/env").await;
+	let data = engine.dir.join("data");
+
+	for line in [
+		format!("OCTARR_ENGINE_SECRET={secret}\n"),
+		format!("OCTARR_ENGINE_URL=http://127.0.0.1:{}\n", engine.port),
+		"OCTARR_HOST=127.0.0.1\n".to_owned(),
+		format!("OCTARR_PORT={}\n", engine.web_port),
+		// The rest of the engine's environment is the child's too
+		format!("OCTARR_DATA_DIR={}\n", data.display()),
+		format!("OCTARR_WEB_PORT={}\n", engine.web_port),
+	] {
+		assert!(env.contains(&line), "no {line:?} in:\n{env}");
+	}
+
+	// But for what only the engine has a use for
+	for withheld in [
+		"OCTARR_SETUP_TOKEN",
+		SETUP_CODE,
+		"OCTARR_METRICS_TOKEN",
+		TOKEN,
+	] {
+		assert!(!env.contains(withheld), "{withheld:?} in:\n{env}");
+	}
+}
+
+#[tokio::test]
 async fn streams_bodies_in_both_directions() {
 	let engine = Engine::start(&[], None);
 	let client = client();
@@ -753,7 +1005,8 @@ async fn streams_bodies_in_both_directions() {
 	let started = Instant::now();
 	let response = client
 		.request(
-			Request::get(engine.url("/stream"))
+			engine
+				.get("/stream")
 				.body(TestBody::empty())
 				.unwrap_or_else(|e| panic!("{e}")),
 		)
@@ -788,7 +1041,8 @@ async fn streams_bodies_in_both_directions() {
 		.unwrap_or_else(|e| panic!("{e}"));
 	let response = client
 		.request(
-			Request::post(engine.url("/mirror"))
+			engine
+				.post("/mirror")
 				.body(body)
 				.unwrap_or_else(|e| panic!("{e}")),
 		)
@@ -828,7 +1082,7 @@ async fn refuses_a_body_over_the_apps_limit() {
 	// At the limit: through
 	let (status, _, body) = send(
 		&client,
-		Request::post(engine.url("/upload")),
+		engine.post("/upload"),
 		TestBody::whole(vec![b'x'; MAX_BODY]),
 	)
 	.await;
@@ -837,7 +1091,7 @@ async fn refuses_a_body_over_the_apps_limit() {
 	// One byte over, with the size declared: refused before the child hears of it
 	let (status, headers, body) = send(
 		&client,
-		Request::post(engine.url("/upload")),
+		engine.post("/upload"),
 		TestBody::whole(vec![b'x'; MAX_BODY + 1]),
 	)
 	.await;
@@ -857,7 +1111,7 @@ async fn refuses_a_body_over_the_apps_limit() {
 	}
 
 	drop(chunks);
-	let (status, _, body) = send(&client, Request::post(engine.url("/upload")), streamed).await;
+	let (status, _, body) = send(&client, engine.post("/upload"), streamed).await;
 	assert_eq!(
 		(status, body.as_str()),
 		(StatusCode::PAYLOAD_TOO_LARGE, "Request too large\n")
@@ -873,7 +1127,7 @@ async fn refuses_a_body_over_the_apps_limit() {
 	}
 
 	drop(chunks);
-	let (status, _, body) = send(&client, Request::post(engine.url("/upload")), streamed).await;
+	let (status, _, body) = send(&client, engine.post("/upload"), streamed).await;
 	assert_eq!((status, body), (StatusCode::OK, MAX_BODY.to_string()));
 }
 
@@ -899,7 +1153,7 @@ async fn no_more_than_the_limit_of_a_body_reaches_the_web_process() {
 		}
 
 		drop(chunks);
-		let (status, _, body) = send(client, Request::post(engine.url("/upload")), streamed).await;
+		let (status, _, body) = send(client, engine.post("/upload"), streamed).await;
 		assert_eq!(
 			(status, body.as_str()),
 			(StatusCode::PAYLOAD_TOO_LARGE, "Request too large\n"),
@@ -908,7 +1162,7 @@ async fn no_more_than_the_limit_of_a_body_reaches_the_web_process() {
 
 		// What the web process was handed of it, once nothing more is on its way
 		tokio::time::sleep(Duration::from_millis(200)).await;
-		let (_, _, received) = get(&http1, &engine.url("/received")).await;
+		let (_, _, received) = get(&http1, &engine, "/received").await;
 		let received: usize = received
 			.parse()
 			.unwrap_or_else(|e| panic!("{received}: {e}"));
@@ -934,7 +1188,8 @@ async fn takes_host_from_the_authority_of_an_http2_request() {
 		.build_http();
 	let (status, headers, body) = send(
 		&http2,
-		Request::get(engine.url("/echo"))
+		engine
+			.get("/echo")
 			.header("cookie", "a=1")
 			.header("cookie", "b=2"),
 		TestBody::empty(),
@@ -951,7 +1206,9 @@ async fn takes_host_from_the_authority_of_an_http2_request() {
 		body.contains(&format!("x-forwarded-host: 127.0.0.1:{}\n", engine.port)),
 		"{body}"
 	);
-	assert!(body.contains("cookie: a=1; b=2\n"), "{body}");
+	// One line of them, the session's first
+	assert!(body.contains("; a=1; b=2\n"), "{body}");
+	assert_eq!(body.matches("cookie: ").count(), 1, "{body}");
 }
 
 #[test]
@@ -1071,7 +1328,7 @@ async fn brings_a_killed_web_process_back_without_restarting() {
 	let client = client();
 	until_ready(&client, &engine).await;
 
-	let (_, _, first) = get(&client, &engine.url("/pid")).await;
+	let (_, _, first) = get(&client, &engine, "/pid").await;
 	let pid: u32 = first.parse().unwrap_or_else(|e| panic!("{first}: {e}"));
 	kill("KILL", pid);
 
@@ -1080,7 +1337,7 @@ async fn brings_a_killed_web_process_back_without_restarting() {
 	let started = Instant::now();
 
 	let second = loop {
-		let (status, headers, body) = get(&client, &engine.url("/pid")).await;
+		let (status, headers, body) = get(&client, &engine, "/pid").await;
 
 		match status {
 			StatusCode::OK if body != first => break body,
@@ -1091,7 +1348,7 @@ async fn brings_a_killed_web_process_back_without_restarting() {
 					header(&headers, "content-type"),
 					Some("text/html; charset=utf-8")
 				);
-				assert_eq!(header(&headers, "cache-control"), Some("no-store"));
+				assert_eq!(header(&headers, "cache-control"), Some("private, no-store"));
 				assert_security_headers(&headers);
 				assert!(body.starts_with("<!doctype html>"), "{body}");
 				assert!(body.contains("octarr is starting"), "{body}");
@@ -1113,7 +1370,7 @@ async fn brings_a_killed_web_process_back_without_restarting() {
 	assert!(engine.is_running());
 
 	// The health of the engine itself never wavered, and it counted the restart
-	let (status, _, _) = get(&client, &engine.url("/healthz")).await;
+	let (status, _, _) = get(&client, &engine, "/healthz").await;
 	assert_eq!(status, StatusCode::OK);
 	let metrics = until_metric(&client, &engine, "octarr_web_up 1\n").await;
 	assert!(
@@ -1144,13 +1401,13 @@ async fn restarts_a_web_process_that_stops_answering() {
 	until_ready(&client, &engine).await;
 
 	// The child keeps running but stops answering, and ignores SIGTERM
-	let (status, _, body) = get(&client, &engine.url("/freeze")).await;
+	let (status, _, body) = get(&client, &engine, "/freeze").await;
 	assert_eq!((status, body.as_str()), (StatusCode::OK, "frozen"));
 
 	// A new child takes over
 	until_metric(&client, &engine, "octarr_web_restarts_total 1\n").await;
 	until_ready(&client, &engine).await;
-	let (status, _, _) = get(&client, &engine.url("/echo")).await;
+	let (status, _, _) = get(&client, &engine, "/echo").await;
 	assert_eq!(status, StatusCode::OK);
 
 	engine.signal("TERM");
@@ -1192,19 +1449,20 @@ async fn leaves_a_slow_but_answering_web_process_alone() {
 	let status = until_listening(&client, &engine).await;
 	assert_eq!(status, StatusCode::OK);
 
-	let (status, _, body) = get(&client, &engine.url("/readyz")).await;
+	let (status, _, body) = get(&client, &engine, "/readyz").await;
 	assert_eq!(
 		(status, body.as_str()),
 		(StatusCode::SERVICE_UNAVAILABLE, "unavailable\n")
 	);
-	let (status, headers, _) = get(&client, &engine.url("/")).await;
+	// The page a fresh install leads every visitor to
+	let (status, headers, _) = get(&client, &engine, "/setup").await;
 	assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 	assert_eq!(header(&headers, "retry-after"), Some("5"));
 
 	until_ready(&client, &engine).await;
 	tokio::time::sleep(Duration::from_millis(500)).await;
 
-	let (status, _, _) = get(&client, &engine.url("/echo")).await;
+	let (status, _, _) = get(&client, &engine, "/echo").await;
 	assert_eq!(status, StatusCode::OK);
 	let metrics = scrape(&client, &engine).await;
 	assert!(
@@ -1226,8 +1484,10 @@ async fn metrics_are_not_there_when_no_token_is_set() {
 
 	// Not even for this machine, which is where a proxy beside the engine connects from too
 	for request in [
-		Request::get(engine.url("/metrics")),
-		Request::get(engine.url("/metrics")).header("authorization", format!("Bearer {TOKEN}")),
+		engine.get("/metrics"),
+		engine
+			.get("/metrics")
+			.header("authorization", format!("Bearer {TOKEN}")),
 	] {
 		let (status, headers, body) = send(&client, request, TestBody::empty()).await;
 
@@ -1240,7 +1500,9 @@ async fn metrics_are_not_there_when_no_token_is_set() {
 	// A token nobody configured opens nothing
 	let (status, _, body) = send(
 		&client,
-		Request::get(engine.url("/readyz")).header("authorization", format!("Bearer {TOKEN}")),
+		engine
+			.get("/readyz")
+			.header("authorization", format!("Bearer {TOKEN}")),
 		TestBody::empty(),
 	)
 	.await;
@@ -1259,10 +1521,12 @@ async fn metrics_need_the_token_when_one_is_set() {
 	let client = client();
 	until_ready(&client, &engine).await;
 	let bearer = |path: &str, token: &str| {
-		Request::get(engine.url(path)).header("authorization", format!("Bearer {token}"))
+		engine
+			.get(path)
+			.header("authorization", format!("Bearer {token}"))
 	};
 
-	let (status, headers, body) = get(&client, &engine.url("/metrics")).await;
+	let (status, headers, body) = get(&client, &engine, "/metrics").await;
 	assert_eq!(status, StatusCode::UNAUTHORIZED);
 	assert_eq!(header(&headers, "www-authenticate"), Some("Bearer"));
 	assert!(!body.contains("octarr_"), "{body}");
@@ -1275,7 +1539,7 @@ async fn metrics_need_the_token_when_one_is_set() {
 	.await;
 	assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-	get(&client, &engine.url("/some/page?with=query")).await;
+	get(&client, &engine, "/some/page?with=query").await;
 	let (status, headers, body) = send(&client, bearer("/metrics", TOKEN), TestBody::empty()).await;
 	assert_eq!(status, StatusCode::OK);
 	assert_eq!(
@@ -1316,18 +1580,18 @@ async fn metrics_need_the_token_when_one_is_set() {
 		body,
 		"{\"status\":\"ready\",\"checks\":{\"web\":true,\"database\":true}}\n"
 	);
-	let (_, _, body) = get(&client, &engine.url("/readyz")).await;
+	let (_, _, body) = get(&client, &engine, "/readyz").await;
 	assert_eq!(body, "ready\n");
 
 	// The child never sees the token, and hears that browsers use https
-	let (_, _, env) = get(&client, &engine.url("/env")).await;
+	let (_, _, env) = get(&client, &engine, "/env").await;
 	assert!(!env.contains("OCTARR_METRICS_TOKEN"), "{env}");
 	assert!(!env.contains(TOKEN), "{env}");
 	assert!(
 		env.contains("OCTARR_PUBLIC_ORIGIN=https://octarr.example\n"),
 		"{env}"
 	);
-	let (_, _, body) = get(&client, &engine.url("/echo")).await;
+	let (_, _, body) = get(&client, &engine, "/echo").await;
 	assert!(body.contains("x-forwarded-proto: https\n"), "{body}");
 
 	engine.signal("TERM");
@@ -1345,8 +1609,8 @@ async fn drains_requests_then_stops_the_web_process_then_exits() {
 	// A response that is half sent when the signal comes
 	let streaming = {
 		let client = client.clone();
-		let url = engine.url("/stream");
-		tokio::spawn(async move { get(&client, &url).await })
+		let request = engine.get("/stream");
+		tokio::spawn(async move { send(&client, request, TestBody::empty()).await })
 	};
 	tokio::time::sleep(Duration::from_millis(300)).await;
 
@@ -1429,7 +1693,7 @@ async fn a_web_process_that_ends_during_the_drain_is_not_started_again() {
 	let engine = Engine::start(&[], None);
 	let client = client();
 	until_ready(&client, &engine).await;
-	let (_, _, pid) = get(&client, &engine.url("/pid")).await;
+	let (_, _, pid) = get(&client, &engine, "/pid").await;
 	let pid: u32 = pid.parse().unwrap_or_else(|e| panic!("{pid}: {e}"));
 
 	// A request the engine itself keeps open for two seconds, whatever becomes of the web process:
@@ -1492,7 +1756,7 @@ async fn a_shutdown_does_not_wait_for_the_watchdog_to_lose_patience() {
 	);
 	let client = client();
 	until_ready(&client, &engine).await;
-	let (status, _, _) = get(&client, &engine.url("/freeze")).await;
+	let (status, _, _) = get(&client, &engine, "/freeze").await;
 	assert_eq!(status, StatusCode::OK);
 
 	// The watchdog has sent its SIGTERM and now gives the web process three seconds
@@ -1528,11 +1792,11 @@ async fn a_shutdown_with_everything_stuck_still_ends_within_its_budget() {
 
 	let hanging = {
 		let client = client.clone();
-		let url = engine.url("/hang");
+		let request = engine.get("/hang");
 		tokio::spawn(async move {
 			client
 				.request(
-					Request::get(url)
+					request
 						.body(TestBody::empty())
 						.unwrap_or_else(|e| panic!("{e}")),
 				)
@@ -1541,7 +1805,7 @@ async fn a_shutdown_with_everything_stuck_still_ends_within_its_budget() {
 		})
 	};
 	tokio::time::sleep(Duration::from_millis(300)).await;
-	let (status, _, _) = get(&client, &engine.url("/freeze")).await;
+	let (status, _, _) = get(&client, &engine, "/freeze").await;
 	assert_eq!(status, StatusCode::OK);
 
 	let signalled = Instant::now();
@@ -1575,11 +1839,11 @@ async fn a_second_signal_hurries_the_shutdown() {
 
 	let hanging = {
 		let client = client.clone();
-		let url = engine.url("/hang");
-		tokio::spawn(async move { get(&client, &url).await })
+		let request = engine.get("/hang");
+		tokio::spawn(async move { send(&client, request, TestBody::empty()).await })
 	};
 	tokio::time::sleep(Duration::from_millis(300)).await;
-	let (status, _, _) = get(&client, &engine.url("/freeze")).await;
+	let (status, _, _) = get(&client, &engine, "/freeze").await;
 	assert_eq!(status, StatusCode::OK);
 
 	let signalled = Instant::now();
@@ -1602,6 +1866,858 @@ async fn a_second_signal_hurries_the_shutdown() {
 		],
 	);
 	hanging.abort();
+}
+
+// ---------- accounts, sessions and the gate ----------
+
+/// What a signed-out answer of the gate looks like to a script.
+const SIGNED_OUT: &str = r#"{"message":"You are signed out. Sign in and try again."}"#;
+
+/// The engine's own count of something in its database, read beside it.
+fn count(engine: &Engine, sql: &str) -> i64 {
+	sqlite(&database_in(&engine.dir))
+		.query_row(sql, [], |row| row.get(0))
+		.unwrap_or_else(|e| panic!("{sql}: {e}"))
+}
+
+/// The secret of an engine's boot, as its web process is handed it with every request.
+async fn secret_of(client: &Client, engine: &Engine) -> String {
+	let (_, _, echoed) = get(client, engine, "/echo").await;
+
+	echoed
+		.lines()
+		.find_map(|line| line.strip_prefix("x-octarr-engine: "))
+		.unwrap_or_else(|| panic!("no secret in:\n{echoed}"))
+		.to_owned()
+}
+
+/// A `POST` to `/internal/auth/…` as the web process sends it, with `secret`.
+fn internal(engine: &Engine, route: &str, secret: &str) -> http::request::Builder {
+	Request::post(engine.url(&format!("/internal/auth/{route}")))
+		.header("x-octarr-engine", secret)
+		.header("content-type", "application/json")
+}
+
+#[tokio::test]
+async fn a_fresh_install_leads_to_setup_and_logs_the_code_once() {
+	// Unset: the engine makes a code up and says it in its log
+	let engine = Engine::start(&[("OCTARR_SETUP_TOKEN", "")], None).keep();
+	let dir = engine.dir.clone();
+	let client = client();
+	until_up(&client, &engine).await;
+
+	let (status, headers, body) = get(&client, &engine, "/").await;
+	assert_eq!(
+		(status, header(&headers, "location"), body.as_str()),
+		(StatusCode::SEE_OTHER, Some("/setup"), "")
+	);
+	assert_eq!(header(&headers, "cache-control"), Some("private, no-store"));
+	assert_security_headers(&headers);
+
+	let (status, headers, _) = get(&client, &engine, "/settings/account?tab=1").await;
+	assert_eq!(
+		(status, header(&headers, "location")),
+		(StatusCode::SEE_OTHER, Some("/setup"))
+	);
+	let (status, headers, body) = get(&client, &engine, "/api/anything").await;
+	assert_eq!(
+		(status, header(&headers, "location"), body.as_str()),
+		(StatusCode::UNAUTHORIZED, None, SIGNED_OUT)
+	);
+
+	// The one line a container's log is searched for
+	let output = engine.output();
+	let lines: Vec<&str> = output
+		.lines()
+		.filter(|line| line.starts_with("[setup] "))
+		.collect();
+	assert_eq!(lines.len(), 1, "{output}");
+	let code = lines[0]
+		.strip_prefix("[setup] No account yet. Open /setup and enter this code: ")
+		.unwrap_or_else(|| panic!("{output}"))
+		.to_owned();
+	assert_eq!(code.len(), 12, "{code}");
+
+	// The page is open and shows nothing of the code; a wrong one is refused in words that don't
+	// either
+	let (status, _, page) = get(&client, &engine, "/setup").await;
+	assert_eq!(status, StatusCode::OK);
+	assert!(!page.contains(&code), "{page}");
+
+	let set_up = |code: &str| {
+		let typed = form(&[
+			("code", code),
+			("username", USERNAME),
+			("password", PASSWORD),
+		]);
+
+		send(&client, engine.anonymous_post("/setup"), typed)
+	};
+	let (status, headers, body) = set_up("not-the-code").await;
+	assert_eq!(
+		(status, body.as_str()),
+		(StatusCode::FORBIDDEN, "That setup code isn't right.")
+	);
+	assert_eq!(session_of(&headers), None);
+	assert_eq!(count(&engine, "SELECT count(*) FROM users"), 0);
+
+	let (status, headers, body) = set_up(&code).await;
+	assert_eq!(
+		(status, header(&headers, "location")),
+		(StatusCode::SEE_OTHER, Some("/")),
+		"{body}"
+	);
+	let line = header(&headers, "set-cookie").unwrap_or_default();
+	assert!(
+		line.starts_with("octarr_session=")
+			&& line.ends_with("; Max-Age=2592000; Path=/; HttpOnly; SameSite=Lax"),
+		"{line}"
+	);
+	assert_eq!(header(&headers, "cache-control"), Some("private, no-store"));
+	let session = session_of(&headers).unwrap_or_else(|| panic!("{line}"));
+
+	// Signed in, and setup is over for everyone
+	let (status, _, echoed) = send(
+		&client,
+		engine.get("/echo").header("cookie", &session),
+		TestBody::empty(),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK);
+	assert_eq!(
+		said_user(&echoed),
+		Some((USERNAME.to_owned(), "admin".to_owned()))
+	);
+
+	let (status, headers, _) = get(&client, &engine, "/setup").await;
+	assert_eq!(
+		(status, header(&headers, "location")),
+		(StatusCode::SEE_OTHER, Some("/login"))
+	);
+	let (status, _, body) = set_up(&code).await;
+	assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+	assert_eq!(count(&engine, "SELECT count(*) FROM users"), 1);
+
+	engine.signal("TERM");
+	let (exit, output) = engine.wait(Duration::from_secs(10));
+	assert_eq!(exit, Some(0), "{output}");
+
+	// With an account there is no code to say: the next boot says none
+	let again = Engine::start_in(dir, &[("OCTARR_SETUP_TOKEN", "")], None);
+	until_up(&client, &again).await;
+	let output = again.output();
+	assert_eq!(output.matches("[setup] ").count(), 1, "{output}");
+}
+
+#[tokio::test]
+async fn only_the_hash_of_a_session_token_is_kept() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let token = engine
+		.session()
+		.unwrap_or_default()
+		.trim_start_matches("octarr_session=")
+		.to_owned();
+
+	assert_eq!(token.len(), 43);
+	assert_eq!(
+		count(
+			&engine,
+			"SELECT count(*) FROM sessions WHERE length(token_hash) = 64"
+		),
+		1
+	);
+
+	engine.signal("TERM");
+	let dir = engine.dir.clone();
+	let (exit, output) = engine.keep().wait(Duration::from_secs(10));
+	assert_eq!(exit, Some(0), "{output}");
+	assert!(!output.contains(&token), "{output}");
+
+	// Closed, the one file is the whole database
+	let stored = std::fs::read(database_in(&dir)).unwrap_or_else(|e| panic!("{e}"));
+	assert!(
+		!stored
+			.windows(token.len())
+			.any(|window| window == token.as_bytes())
+	);
+
+	let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_configured_setup_code_is_never_logged() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+
+	let output = engine.output();
+
+	assert!(!output.contains("[setup] "), "{output}");
+	assert!(!output.contains(SETUP_CODE), "{output}");
+}
+
+#[tokio::test]
+async fn the_gate_sends_a_signed_out_visitor_to_sign_in_and_a_script_away() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let anonymous = |path: &str| send(&client, Request::get(engine.url(path)), TestBody::empty());
+
+	// A page: to the sign-in page, which leads back
+	for (path, to) in [
+		("/", "/login"),
+		("/echo", "/login?next=%2Fecho"),
+		(
+			"/settings/account?tab=security",
+			"/login?next=%2Fsettings%2Faccount%3Ftab%3Dsecurity",
+		),
+		("/setup", "/login"),
+	] {
+		let (status, headers, body) = anonymous(path).await;
+
+		assert_eq!(
+			(status, header(&headers, "location"), body.as_str()),
+			(StatusCode::SEE_OTHER, Some(to), ""),
+			"{path}"
+		);
+		assert_eq!(header(&headers, "cache-control"), Some("private, no-store"));
+		assert_security_headers(&headers);
+	}
+
+	// An endpoint: 401 as JSON, never a redirect
+	for path in [
+		"/api/anything",
+		"/api/passkeys/remove",
+		"/api/passkeys/registration/options",
+	] {
+		let (status, headers, body) = anonymous(path).await;
+
+		assert_eq!(
+			(status, header(&headers, "location"), body.as_str()),
+			(StatusCode::UNAUTHORIZED, None, SIGNED_OUT),
+			"{path}"
+		);
+		assert_eq!(
+			header(&headers, "content-type"),
+			Some("application/json; charset=utf-8")
+		);
+	}
+
+	// The public set: the sign-in page, and the two endpoints of its passkey button
+	let (status, headers, page) = anonymous("/login?next=%2Fecho").await;
+	assert_eq!(status, StatusCode::OK);
+	assert!(page.starts_with("GET /login?next=%2Fecho\n"), "{page}");
+	assert_eq!(header(&headers, "cache-control"), Some("private, no-store"));
+	let (status, headers, options) = send(
+		&client,
+		Request::post(engine.url("/api/passkeys/authentication/options"))
+			.header("host", "localhost")
+			.header("origin", "http://localhost"),
+		TestBody::empty(),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK, "{options}");
+	assert!(options.contains(r#""rpId":"localhost""#), "{options}");
+	assert!(
+		header(&headers, "set-cookie")
+			.is_some_and(|line| line.starts_with("octarr_passkey_challenge=")
+				&& line.ends_with("; Max-Age=300; Path=/api/passkeys; HttpOnly; SameSite=Strict")),
+		"{headers:?}"
+	);
+
+	// The built assets, which the sign-in page needs before anyone is signed in
+	let (status, _, body) = anonymous("/_astro/page.abc.js").await;
+	assert_eq!(
+		(status, body.as_str()),
+		(StatusCode::NOT_FOUND, "no such page\n")
+	);
+
+	// Signed in: through, and away from the two pages that are for the signed out
+	let (status, _, echoed) = get(&client, &engine, "/echo").await;
+	assert_eq!(status, StatusCode::OK);
+	assert_eq!(
+		said_user(&echoed),
+		Some((USERNAME.to_owned(), "admin".to_owned()))
+	);
+
+	for (path, to) in [
+		("/login", "/"),
+		("/login?next=%2Fecho%3Fpage%3D2", "/echo?page=2"),
+		("/login?next=%2F%2Fevil.example", "/"),
+		("/setup", "/"),
+	] {
+		let (status, headers, _) = get(&client, &engine, path).await;
+
+		assert_eq!(
+			(status, header(&headers, "location")),
+			(StatusCode::SEE_OTHER, Some(to)),
+			"{path}"
+		);
+	}
+}
+
+#[tokio::test]
+async fn a_write_from_another_site_is_refused_before_it_reaches_anything() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let session = engine.session().unwrap_or_default().to_owned();
+
+	for (path, origin) in [
+		("/logout", Some("https://evil.example")),
+		("/upload", Some("https://evil.example")),
+		("/api/passkeys/remove", Some("https://evil.example")),
+		("/login", Some("https://evil.example")),
+		// Another port of this machine is another site
+		("/logout", Some("http://127.0.0.1:1")),
+		// And a write that doesn't say where it came from is no page's
+		("/logout", None),
+	] {
+		let mut request = Request::post(engine.url(path)).header("cookie", &session);
+
+		if let Some(origin) = origin {
+			request = request.header("origin", origin);
+		}
+
+		let (status, headers, body) = send(&client, request, TestBody::whole("id=x")).await;
+
+		assert_eq!(
+			(status, body.as_str()),
+			(StatusCode::FORBIDDEN, "Cross-site request refused\n"),
+			"{path} {origin:?}"
+		);
+		assert_eq!(header(&headers, "cache-control"), Some("private, no-store"));
+	}
+
+	// Nothing got as far as the web process, and the session is as it was
+	let (_, _, received) = get(&client, &engine, "/received").await;
+	assert_eq!(received, "0");
+	assert_eq!(count(&engine, "SELECT count(*) FROM sessions"), 1);
+
+	// The site's own page may
+	let (status, _, body) = send(&client, engine.post("/upload"), TestBody::whole("abc")).await;
+	assert_eq!((status, body.as_str()), (StatusCode::OK, "3"));
+}
+
+#[tokio::test]
+async fn internal_routes_exist_only_for_the_web_process() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let secret = secret_of(&client, &engine).await;
+	let credentials = serde_json::json!({ "username": USERNAME, "password": PASSWORD }).to_string();
+	let wrong = format!("{}0", &secret[..secret.len() - 1]);
+
+	for request in [
+		// A browser, signed in, on the site's own origin
+		engine.post("/internal/auth/sign-in"),
+		engine.post("/internal/auth/sign-out"),
+		engine.get("/internal/auth/passkeys"),
+		engine.get("/internal"),
+		engine.get("/internal/anything"),
+		// A guess at the secret, of the right length
+		internal(
+			&engine,
+			"sign-in",
+			if wrong == secret { "0" } else { &wrong },
+		),
+		internal(&engine, "sign-in", ""),
+		// The right one, twice
+		internal(&engine, "sign-in", &secret).header("x-octarr-engine", &secret),
+	] {
+		let (status, headers, body) =
+			send(&client, request, TestBody::whole(credentials.clone())).await;
+
+		assert_eq!(
+			(status, body.as_str()),
+			(StatusCode::NOT_FOUND, "Not found\n")
+		);
+		assert_security_headers(&headers);
+	}
+
+	// None of them signed anyone in or out
+	assert_eq!(count(&engine, "SELECT count(*) FROM sessions"), 1);
+
+	// With the secret it answers, with the typed result and the cookie to relay
+	let (status, _, body) = send(
+		&client,
+		internal(&engine, "sign-in", &secret).header("x-forwarded-proto", "https"),
+		TestBody::whole(credentials),
+	)
+	.await;
+	let answer: Value = serde_json::from_str(&body).unwrap_or_else(|e| panic!("{e}: {body}"));
+	assert_eq!(status, StatusCode::OK);
+	assert_eq!(
+		(&answer["ok"], &answer["location"]),
+		(&Value::Bool(true), &Value::from("/"))
+	);
+	assert!(
+		answer["setCookie"][0]
+			.as_str()
+			.is_some_and(|line| line.starts_with("octarr_session=") && line.contains("; Secure")),
+		"{body}"
+	);
+
+	// A path of that prefix the engine has no route for is not the web process's either
+	let (status, _, body) = send(
+		&client,
+		Request::get(engine.url("/internal/echo")).header("x-octarr-engine", &secret),
+		TestBody::empty(),
+	)
+	.await;
+	assert_eq!(
+		(status, body.as_str()),
+		(StatusCode::NOT_FOUND, "Not found\n")
+	);
+
+	// And the secret is in no log
+	assert!(!engine.output().contains(&secret));
+}
+
+#[tokio::test]
+async fn who_is_signed_in_is_never_the_clients_word() {
+	use base64::Engine as _;
+
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let forged = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+		r#"{"id":"00000000-0000-0000-0000-000000000000","username":"mallory","role":"admin"}"#,
+	);
+
+	// Signed out, on a page that is open to anyone: the child is told of nobody
+	for request in [
+		Request::get(engine.url("/login")).header("x-octarr-user", &forged),
+		Request::get(engine.url("/login"))
+			.header("x-octarr-user", &forged)
+			.header("X-Octarr-User", &forged),
+		Request::get(engine.url("/login"))
+			.header("x-octarr-user", &forged)
+			.header("x-octarr-engine", "guess"),
+		// Named in `Connection`, so a proxy would drop it: the engine's own must not go with it
+		Request::get(engine.url("/login"))
+			.header("x-octarr-user", &forged)
+			.header("connection", "x-octarr-user"),
+	] {
+		let (status, _, echoed) = send(&client, request, TestBody::empty()).await;
+
+		assert_eq!(status, StatusCode::OK);
+		assert!(!echoed.contains("x-octarr-user"), "{echoed}");
+		assert!(!echoed.contains(&forged), "{echoed}");
+	}
+
+	// Signed in: told of the session's user, once, whatever was sent
+	for request in [
+		engine.get("/echo").header("x-octarr-user", &forged),
+		engine
+			.get("/echo")
+			.header("x-octarr-user", &forged)
+			.header("connection", "x-octarr-user"),
+	] {
+		let (_, _, echoed) = send(&client, request, TestBody::empty()).await;
+
+		assert_eq!(
+			said_user(&echoed),
+			Some((USERNAME.to_owned(), "admin".to_owned()))
+		);
+		assert_eq!(echoed.matches("x-octarr-user: ").count(), 1, "{echoed}");
+		assert!(!echoed.contains(&forged), "{echoed}");
+	}
+
+	// A session that ended tells the child of nobody either
+	let (status, _, _) = send(&client, engine.post("/logout"), TestBody::empty()).await;
+	assert_eq!(status, StatusCode::SEE_OTHER);
+	let (status, headers, _) = send(
+		&client,
+		engine.get("/echo").header("x-octarr-user", &forged),
+		TestBody::empty(),
+	)
+	.await;
+	assert_eq!(
+		(status, header(&headers, "location")),
+		(StatusCode::SEE_OTHER, Some("/login?next=%2Fecho"))
+	);
+}
+
+#[tokio::test]
+async fn signing_in_out_and_changing_the_password_through_the_pages() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let new_password = "a much better password";
+
+	// Wrong, then right: the same words for a wrong password and an unknown user
+	let (status, headers, body) = sign_in(&client, &engine, USERNAME, "not the password").await;
+	assert_eq!(
+		(status, body.as_str()),
+		(
+			StatusCode::UNAUTHORIZED,
+			"That username and password don't match."
+		)
+	);
+	assert_eq!(session_of(&headers), None);
+	let (status, _, body) = sign_in(&client, &engine, "nobody", PASSWORD).await;
+	assert_eq!(
+		(status, body.as_str()),
+		(
+			StatusCode::UNAUTHORIZED,
+			"That username and password don't match."
+		)
+	);
+
+	let (status, headers, _) = send(
+		&client,
+		engine.anonymous_post("/login?next=%2Fecho%3Fpage%3D2"),
+		form(&[("username", "ALEX"), ("password", PASSWORD)]),
+	)
+	.await;
+	assert_eq!(
+		(status, header(&headers, "location")),
+		(StatusCode::SEE_OTHER, Some("/echo?page=2"))
+	);
+	let other = session_of(&headers).unwrap_or_else(|| panic!("{headers:?}"));
+	assert_eq!(count(&engine, "SELECT count(*) FROM sessions"), 2);
+
+	// The password: the current one is asked for, and the other device is signed out with the change
+	let change = |current: &str, next: &str| {
+		let typed = form(&[("current", current), ("next", next)]);
+
+		send(&client, engine.post("/settings/password"), typed)
+	};
+	let (status, _, body) = change("not the password", new_password).await;
+	assert_eq!(
+		(status, body.as_str()),
+		(StatusCode::FORBIDDEN, "That isn't your current password.")
+	);
+	let (status, _, body) = change(PASSWORD, "short").await;
+	assert_eq!(
+		(status, body.as_str()),
+		(
+			StatusCode::UNPROCESSABLE_ENTITY,
+			"Use at least 10 characters."
+		)
+	);
+	let (status, _, body) = change(PASSWORD, new_password).await;
+	assert_eq!(status, StatusCode::OK, "{body}");
+
+	let (status, _, _) = get(&client, &engine, "/echo").await;
+	assert_eq!(status, StatusCode::OK);
+	let (status, _, _) = send(
+		&client,
+		Request::get(engine.url("/echo")).header("cookie", &other),
+		TestBody::empty(),
+	)
+	.await;
+	assert_eq!(status, StatusCode::SEE_OTHER);
+	assert_eq!(count(&engine, "SELECT count(*) FROM sessions"), 1);
+
+	let (status, _, _) = sign_in(&client, &engine, USERNAME, PASSWORD).await;
+	assert_eq!(status, StatusCode::UNAUTHORIZED);
+	let (status, _, _) = sign_in(&client, &engine, USERNAME, new_password).await;
+	assert_eq!(status, StatusCode::SEE_OTHER);
+
+	// Signing out ends this session and its cookie; the other one stays
+	let (status, headers, _) = send(&client, engine.post("/logout"), TestBody::empty()).await;
+	assert_eq!(
+		(
+			status,
+			header(&headers, "location"),
+			header(&headers, "set-cookie")
+		),
+		(
+			StatusCode::SEE_OTHER,
+			Some("/login"),
+			Some("octarr_session=; Max-Age=0; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
+		)
+	);
+	let (status, _, _) = get(&client, &engine, "/echo").await;
+	assert_eq!(status, StatusCode::SEE_OTHER);
+	assert_eq!(count(&engine, "SELECT count(*) FROM sessions"), 1);
+
+	// The hash is argon2id, and no password is in the database or the log
+	let hash: String = sqlite(&database_in(&engine.dir))
+		.query_row("SELECT password_hash FROM users", [], |row| row.get(0))
+		.unwrap_or_else(|e| panic!("{e}"));
+	assert!(
+		hash.starts_with("$argon2id$v=19$m=65536,t=2,p=1$"),
+		"{hash}"
+	);
+	let output = engine.output();
+	assert!(
+		!output.contains(PASSWORD) && !output.contains(new_password),
+		"{output}"
+	);
+}
+
+#[tokio::test]
+async fn a_burst_of_wrong_passwords_sent_together_is_stopped_at_five() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let mut burst = tokio::task::JoinSet::new();
+
+	for _ in 0..40 {
+		let client = client.clone();
+		let request = engine.anonymous_post("/login");
+
+		burst.spawn(async move {
+			let typed = form(&[("username", USERNAME), ("password", "not the password")]);
+
+			send(&client, request, typed).await
+		});
+	}
+
+	let answers = burst.join_all().await;
+	let with = |status: StatusCode| answers.iter().filter(|answer| answer.0 == status).count();
+
+	assert_eq!(
+		(
+			with(StatusCode::UNAUTHORIZED),
+			with(StatusCode::TOO_MANY_REQUESTS)
+		),
+		(5, 35),
+		"{:?}",
+		answers.iter().map(|answer| answer.0).collect::<Vec<_>>()
+	);
+	assert!(answers.iter().all(|answer| session_of(&answer.1).is_none()));
+
+	// The right password waits too, in words that say how long
+	let (status, headers, body) = sign_in(&client, &engine, USERNAME, PASSWORD).await;
+	assert_eq!(
+		(status, body.as_str()),
+		(
+			StatusCode::TOO_MANY_REQUESTS,
+			"Too many attempts. Try again in 15 min."
+		)
+	);
+	assert_eq!(session_of(&headers), None);
+	assert_eq!(count(&engine, "SELECT count(*) FROM sessions"), 1);
+
+	// Counted per user name: another name from the same address is not locked out with it
+	let (status, _, _) = sign_in(&client, &engine, "sam", "not the password").await;
+	assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn of_setups_sent_together_one_makes_the_account() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_up(&client, &engine).await;
+	let mut setups = tokio::task::JoinSet::new();
+
+	for number in 0..12 {
+		let client = client.clone();
+		let request = engine.anonymous_post("/setup");
+
+		setups.spawn(async move {
+			let username = format!("user-{number}");
+			let typed = form(&[
+				("code", SETUP_CODE),
+				("username", &username),
+				("password", PASSWORD),
+			]);
+
+			send(&client, request, typed).await
+		});
+	}
+
+	let answers = setups.join_all().await;
+	let won: Vec<&Answer> = answers
+		.iter()
+		.filter(|answer| session_of(&answer.1).is_some())
+		.collect();
+
+	assert_eq!(
+		won.len(),
+		1,
+		"{:?}",
+		answers.iter().map(|answer| answer.0).collect::<Vec<_>>()
+	);
+	assert_eq!(won[0].0, StatusCode::SEE_OTHER);
+
+	for (status, headers, body) in &answers {
+		if session_of(headers).is_none() {
+			// Told that setup is done, or, once the gate knew of the account, sent to sign in
+			assert!(
+				(*status == StatusCode::CONFLICT
+					&& body == "Setup is already done. Sign in instead.")
+					|| (*status == StatusCode::SEE_OTHER
+						&& header(headers, "location") == Some("/login")),
+				"{status} {body}"
+			);
+		}
+	}
+
+	assert_eq!(count(&engine, "SELECT count(*) FROM users"), 1);
+	assert_eq!(count(&engine, "SELECT count(*) FROM sessions"), 1);
+}
+
+#[tokio::test]
+async fn of_two_password_changes_sent_together_one_wins() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let here = engine.session().unwrap_or_default().to_owned();
+	let (_, headers, _) = sign_in(&client, &engine, USERNAME, PASSWORD).await;
+	let there = session_of(&headers).unwrap_or_else(|| panic!("{headers:?}"));
+	let mut changes = tokio::task::JoinSet::new();
+
+	for (session, next) in [
+		(here.clone(), "the first new password"),
+		(there.clone(), "the second new password"),
+	] {
+		let client = client.clone();
+		let request = engine
+			.anonymous_post("/settings/password")
+			.header("cookie", session.clone());
+
+		changes.spawn(async move {
+			let typed = form(&[("current", PASSWORD), ("next", next)]);
+
+			(send(&client, request, typed).await.0, session, next)
+		});
+	}
+
+	let outcomes = changes.join_all().await;
+	let won: Vec<&(StatusCode, String, &str)> = outcomes
+		.iter()
+		.filter(|outcome| outcome.0 == StatusCode::OK)
+		.collect();
+
+	assert_eq!(won.len(), 1, "{outcomes:?}");
+
+	for (status, _, _) in &outcomes {
+		// Beaten to the write (409), checked after it (403), or signed out by it before it got
+		// to ask (401)
+		assert!(
+			matches!(status.as_u16(), 200 | 401 | 403 | 409),
+			"{outcomes:?}"
+		);
+	}
+
+	// The winner's password is the password, and the winner's session the one left
+	let (_, winner, password) = won[0];
+	assert_eq!(count(&engine, "SELECT count(*) FROM sessions"), 1);
+
+	for session in [&here, &there] {
+		let (status, _, _) = send(
+			&client,
+			Request::get(engine.url("/echo")).header("cookie", session),
+			TestBody::empty(),
+		)
+		.await;
+		let expected = if session == winner {
+			StatusCode::OK
+		} else {
+			StatusCode::SEE_OTHER
+		};
+
+		assert_eq!(status, expected);
+	}
+
+	let (status, _, _) = sign_in(&client, &engine, USERNAME, PASSWORD).await;
+	assert_eq!(status, StatusCode::UNAUTHORIZED);
+	let (status, _, _) = sign_in(&client, &engine, USERNAME, password).await;
+	assert_eq!(status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn no_session_opened_with_the_old_password_outlives_a_change() {
+	// Each sign-in from an address of its own, as a proxy reports them, so the limiter stays out
+	let engine = Engine::start(&[("OCTARR_TRUST_PROXY", "127.0.0.1")], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let mut racing = tokio::task::JoinSet::new();
+
+	for number in 0..16 {
+		let signing_in = client.clone();
+		let request = engine
+			.anonymous_post("/login")
+			.header("x-forwarded-for", format!("10.0.1.{number}"));
+
+		racing.spawn(async move {
+			let typed = form(&[("username", USERNAME), ("password", PASSWORD)]);
+
+			session_of(&send(&signing_in, request, typed).await.1)
+		});
+
+		if number == 6 {
+			let client = client.clone();
+			let request = engine.post("/settings/password");
+
+			racing.spawn(async move {
+				let typed = form(&[("current", PASSWORD), ("next", "a much better password")]);
+				let (status, _, body) = send(&client, request, typed).await;
+
+				assert_eq!(status, StatusCode::OK, "{body}");
+				None
+			});
+		}
+	}
+
+	let opened: Vec<String> = racing.join_all().await.into_iter().flatten().collect();
+
+	// Whatever the old password opened before the change, the change ended; whatever was being
+	// checked when it landed never opened
+	assert_eq!(count(&engine, "SELECT count(*) FROM sessions"), 1);
+
+	for session in &opened {
+		let (status, _, _) = send(
+			&client,
+			Request::get(engine.url("/echo")).header("cookie", session),
+			TestBody::empty(),
+		)
+		.await;
+
+		assert_eq!(status, StatusCode::SEE_OTHER, "{session}");
+	}
+
+	let (status, _, _) = get(&client, &engine, "/echo").await;
+	assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_session_that_was_signed_out_opens_nothing_however_the_requests_race() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let mut racing = tokio::task::JoinSet::new();
+
+	for number in 0..24 {
+		let client = client.clone();
+		let request = if number == 8 {
+			engine.post("/logout")
+		} else {
+			engine.get("/echo")
+		};
+
+		racing.spawn(async move { send(&client, request, TestBody::empty()).await });
+	}
+
+	for (status, _, echoed) in racing.join_all().await {
+		// Before the sign-out a page for the user, after it the way to sign in, never an error
+		// and never a page for nobody
+		match status {
+			StatusCode::OK => assert_eq!(
+				said_user(&echoed),
+				Some((USERNAME.to_owned(), "admin".to_owned())),
+				"{echoed}"
+			),
+			status => assert_eq!(status, StatusCode::SEE_OTHER, "{echoed}"),
+		}
+	}
+
+	assert_eq!(count(&engine, "SELECT count(*) FROM sessions"), 0);
+	let (status, headers, _) = get(&client, &engine, "/echo").await;
+	assert_eq!(
+		(status, header(&headers, "location")),
+		(StatusCode::SEE_OTHER, Some("/login?next=%2Fecho"))
+	);
+	let (status, _, body) =
+		send(&client, engine.get("/settings/passkeys"), TestBody::empty()).await;
+	assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
 }
 
 // ---------- the database and the jobs ----------
@@ -1675,16 +2791,25 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 	let database = database_in(&engine.dir);
 	assert_eq!(
 		tables(&database),
-		["job_leases", "job_runs", "schema_migrations", "settings"]
+		[
+			"job_leases",
+			"job_runs",
+			"passkey_challenges",
+			"passkeys",
+			"schema_migrations",
+			"sessions",
+			"settings",
+			"users"
+		]
 	);
 	assert_in_order(
 		&engine.output(),
 		&[
 			&format!(
-				"[engine] database {} open, migrations applied: core 0001_init\n",
+				"[engine] database {} open, migrations applied: core 0001_init, core 0002_auth\n",
 				database.display()
 			),
-			"[engine] jobs scheduled: core/db-maintenance, core/job-runs-prune\n",
+			"[engine] jobs scheduled: core/db-maintenance, core/job-runs-prune, core/sessions-sweep\n",
 			"fake-child: listening on ",
 		],
 	);
@@ -1692,7 +2817,9 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 	// Ready means the database answers too, and the details say so
 	let (status, _, body) = send(
 		&client,
-		Request::get(engine.url("/readyz")).header("authorization", format!("Bearer {TOKEN}")),
+		engine
+			.get("/readyz")
+			.header("authorization", format!("Bearer {TOKEN}")),
 		TestBody::empty(),
 	)
 	.await;
@@ -1749,7 +2876,7 @@ async fn a_database_ahead_of_the_binary_stops_the_boot_before_the_web_process() 
 	sqlite(&database)
 		.execute(
 			"INSERT INTO schema_migrations (owner, version, name, checksum, applied_at)
-				VALUES ('core', 2, 'later', 'unknown', 0)",
+				VALUES ('core', 3, 'later', 'unknown', 0)",
 			[],
 		)
 		.unwrap_or_else(|e| panic!("{e}"));
@@ -1763,7 +2890,7 @@ async fn a_database_ahead_of_the_binary_stops_the_boot_before_the_web_process() 
 		&output,
 		&[
 			&format!("[engine] cannot migrate {}: ", database.display()),
-			"the database has migration 2 of core, but this binary only knows up to 1",
+			"the database has migration 3 of core, but this binary only knows up to 2",
 		],
 	);
 	// Nothing was left listening where the web process would be
@@ -1774,11 +2901,11 @@ async fn a_database_ahead_of_the_binary_stops_the_boot_before_the_web_process() 
 }
 
 #[tokio::test]
-async fn the_apps_own_database_at_the_engines_path_stops_the_boot() {
+async fn a_database_that_is_not_the_engines_stops_the_boot_and_is_left_as_it_was() {
 	let dir = scratch();
 	let database = database_in(&dir);
 	std::fs::create_dir_all(dir.join("data")).unwrap_or_else(|e| panic!("{e}"));
-	// The app's file from before the engine: the same table name, another shape
+	// Some other program's file: a table of the same name, in another shape
 	sqlite(&database)
 		.execute_batch(
 			"CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);
@@ -1793,18 +2920,8 @@ async fn the_apps_own_database_at_the_engines_path_stops_the_boot() {
 	assert_refused_to_boot(
 		code,
 		&output,
-		&[
-			&format!(
-				"{} holds the tables of the app from when it ran without the engine",
-				database.display()
-			),
-			&format!(
-				"move the file to {}",
-				dir.join("data").join("accounts.db").display()
-			),
-		],
+		&[&format!("cannot migrate {}", database.display())],
 	);
-	// The file is as it was
 	assert_eq!(tables(&database), ["schema_migrations", "users"]);
 
 	let _ = std::fs::remove_dir_all(dir);
@@ -1855,7 +2972,7 @@ async fn a_shutdown_stops_the_jobs_then_closes_the_database_after_the_web_proces
 			|row| row.get(0),
 		)
 		.unwrap_or_else(|e| panic!("{e}"));
-	assert_eq!((sound.as_str(), migrations), ("ok", 1));
+	assert_eq!((sound.as_str(), migrations), ("ok", 2));
 	// No job was running, so none left its lease behind
 	let leases: i64 = connection
 		.query_row("SELECT count(*) FROM job_leases", [], |row| row.get(0))
@@ -1902,7 +3019,7 @@ async fn a_database_that_cannot_be_closed_cleanly_is_not_a_clean_exit() {
 }
 
 #[tokio::test]
-async fn the_web_process_gets_a_database_of_its_own_and_nothing_of_the_engines() {
+async fn the_web_process_is_told_nothing_of_the_database_and_opens_no_file_of_it() {
 	let dir = scratch();
 	let database = dir.join("elsewhere").join("engine.db");
 	let backups = dir.join("copies");
@@ -1918,25 +3035,34 @@ async fn the_web_process_gets_a_database_of_its_own_and_nothing_of_the_engines()
 	let client = client();
 	until_ready(&client, &engine).await;
 
-	// The engine's file is where it was told to be, in a directory it made
+	// The engine's file is where it was told to be, in a directory it made, with the account in it
 	assert!(database.is_file(), "{}", engine.output());
+	let users: i64 = sqlite(&database)
+		.query_row("SELECT count(*) FROM users", [], |row| row.get(0))
+		.unwrap_or_else(|e| panic!("{e}"));
+	assert_eq!(users, 1);
 
-	let (_, _, env) = get(&client, &engine.url("/env")).await;
-	let line = format!(
-		"OCTARR_DATABASE_PATH={}\n",
-		dir.join("data").join("accounts.db").display()
-	);
-	assert!(env.contains(&line), "no {line:?} in:\n{env}");
-	assert_eq!(env.matches("OCTARR_DATABASE_PATH=").count(), 1, "{env}");
+	let (_, _, env) = get(&client, &engine, "/env").await;
 
 	for engines in [
+		"OCTARR_DATABASE_PATH",
 		"engine.db",
 		"OCTARR_BACKUP_DIR",
 		"OCTARR_BACKUP_KEEP",
 		"copies",
+		"accounts.db",
 	] {
 		assert!(!env.contains(engines), "{engines:?} in:\n{env}");
 	}
+
+	// And the data directory, which nothing was told to use, holds no database of anyone's
+	let left: Vec<String> = std::fs::read_dir(dir.join("data"))
+		.into_iter()
+		.flatten()
+		.filter_map(Result::ok)
+		.map(|entry| entry.file_name().to_string_lossy().into_owned())
+		.collect();
+	assert_eq!(left, Vec::<String>::new());
 }
 
 #[test]
@@ -2000,14 +3126,17 @@ async fn an_overdue_job_runs_and_shows_in_the_log_and_the_metrics() {
 	let dir = scratch();
 	let database = database_in(&dir);
 	engines_database(&database).await;
-	// Both jobs last ran two days ago, for a second and a half
+	// The three jobs last ran two days ago, for a second and a half, and a sign-in challenge of
+	// back then was never answered
 	sqlite(&database)
-		.execute(
+		.execute_batch(
 			"INSERT INTO job_runs (owner, job, started_at, ended_at, duration_ms, outcome)
 				SELECT 'core', job, ended - 1500, ended, 1500, 'succeeded'
 				FROM (SELECT (unixepoch() - 2 * 86400) * 1000 AS ended),
-					(SELECT 'db-maintenance' AS job UNION ALL SELECT 'job-runs-prune')",
-			[],
+					(SELECT 'db-maintenance' AS job UNION ALL SELECT 'job-runs-prune'
+						UNION ALL SELECT 'sessions-sweep');
+			INSERT INTO passkey_challenges (id, purpose, state, session_id, expires_at)
+				VALUES ('stale', 'authentication', '{}', NULL, 1);",
 		)
 		.unwrap_or_else(|e| panic!("{e}"));
 
@@ -2030,6 +3159,7 @@ async fn an_overdue_job_runs_and_shows_in_the_log_and_the_metrics() {
 	let finished = |output: &str| {
 		output.contains("[engine] job core/db-maintenance succeeded in ")
 			&& output.contains("[engine] job core/job-runs-prune succeeded in ")
+			&& output.contains("[engine] job core/sessions-sweep succeeded in ")
 	};
 
 	while !finished(&engine.output()) {
@@ -2046,10 +3176,15 @@ async fn an_overdue_job_runs_and_shows_in_the_log_and_the_metrics() {
 	for line in [
 		"octarr_job_runs_total{owner=\"core\",job=\"db-maintenance\",outcome=\"succeeded\"} 1\n",
 		"octarr_job_runs_total{owner=\"core\",job=\"job-runs-prune\",outcome=\"succeeded\"} 1\n",
+		"octarr_job_runs_total{owner=\"core\",job=\"sessions-sweep\",outcome=\"succeeded\"} 1\n",
 		"octarr_job_running{owner=\"core\",job=\"db-maintenance\"} 0\n",
 	] {
 		assert!(metrics.contains(line), "no {line:?} in:\n{metrics}");
 	}
+
+	// The sweep took what had expired, and left the session of the browser that is signed in
+	assert_eq!(count(&engine, "SELECT count(*) FROM passkey_challenges"), 0);
+	assert_eq!(count(&engine, "SELECT count(*) FROM sessions"), 1);
 	assert!(
 		!metrics.contains(
 			"octarr_job_last_duration_seconds{owner=\"core\",job=\"db-maintenance\"} 1.5\n"

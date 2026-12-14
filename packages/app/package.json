@@ -8,14 +8,11 @@
 		"#/*": "./src/*"
 	},
 	"scripts": {
-		"dev": "bun --bun astro dev",
-		"e2e": "vp run build && bun --bun playwright test",
-		"preview": "bun --bun astro preview",
-		"start": "bun src/start.ts"
+		"dev": "OCTARR_WEB_COMMAND='bun --bun astro dev --ignore-lock' OCTARR_WEB_DEV=1 cargo run --manifest-path ../../engine/Cargo.toml -p octarr-engine",
+		"e2e": "vp run build && cargo build --locked --manifest-path ../../engine/Cargo.toml -p octarr-engine --bin octarr && bun --bun playwright test"
 	},
 	"dependencies": {
 		"@crutchcrew/invariant": "^1.1.1",
-		"@simplewebauthn/server": "^14.2.0",
 		"valibot": "^1.6.0"
 	},
 	"devDependencies": {

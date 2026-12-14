@@ -7,8 +7,14 @@ bun install
 bun run dev      # http://localhost:7575
 ```
 
-The first visit opens `/setup`, which creates the admin account. It asks for a setup code: the
-server prints one when it starts with no account, or set your own with `OCTARR_SETUP_TOKEN`.
+`bun run dev` builds and starts the Rust engine in [`engine/`](engine/README.md), which runs
+`astro dev` behind it: pages reload as you edit them, and every request passes the engine as it
+does in a release. It needs a Rust toolchain; rustup installs the one `engine/rust-toolchain.toml`
+pins. A change to the engine takes a restart.
+
+The first visit opens `/setup`, which creates the admin account. It asks for a setup code: octarr
+prints one when it starts with no account, on the line that begins with `[setup]`, or set your own
+with `OCTARR_SETUP_TOKEN`.
 
 ## Run with Docker
 
@@ -23,13 +29,13 @@ docker compose up -d
 docker compose logs octarr   # the line that begins with [setup] has the setup code
 ```
 
-octarr is then at http://localhost:7575, and its databases and their daily backups are in the
+octarr is then at http://localhost:7575, and its database and the daily backups of it are in the
 `octarr` volume, mounted at `/data`. The container runs as a non-root user on a read-only
 filesystem, with no capabilities. The port is open to this machine only: set
 `OCTARR_BIND_IP=0.0.0.0` in `.env` to open it to your network, and `OCTARR_PUBLIC_ORIGIN` when a
 reverse proxy is in front.
 
-The container runs the [engine](#the-engine), which runs the app, restarts it when it dies or
+The container runs the [engine](engine/README.md), which runs the app, restarts it when it dies or
 hangs, and answers with a page that reloads itself in the meantime.
 
 - **Health.** The container's health check is `octarr healthcheck`. From outside, `/healthz`
@@ -44,38 +50,33 @@ hangs, and answers with a page that reloads itself in the meantime.
 
 ## Configuration
 
-| Variable               | Default          | What it does                                                               |
-| ---------------------- | ---------------- | -------------------------------------------------------------------------- |
-| `OCTARR_HOST`          | `127.0.0.1`      | Address the server listens on                                              |
-| `OCTARR_PORT`          | `7575`           | Port the server listens on                                                 |
-| `OCTARR_DATA_DIR`      | `data`           | Folder for the database                                                    |
-| `OCTARR_DATABASE_PATH` | `data/octarr.db` | Database file, when it should live outside the data folder                 |
-| `OCTARR_PUBLIC_ORIGIN` | from the request | URL browsers use, such as `https://octarr.example`. Set it behind a proxy  |
-| `OCTARR_TRUST_PROXY`   | none             | Addresses or networks of your proxies, comma-separated, such as `10.0.0.2` |
-| `OCTARR_SETUP_TOKEN`   | random, logged   | Setup code for creating the first account                                  |
+The engine is octarr's front door and the only part that keeps anything: it listens, holds the
+database, signs people in and decides who may open what. The Astro app in `packages/app` draws the
+pages as the engine's web process, on a loopback port. It doesn't run on its own: started without
+the engine it says so and exits.
 
-### The engine
-
-The Rust engine in [`engine/`](engine/README.md) is octarr's front door: it listens, runs the app
-above as its web process on a loopback port, restarts it when it dies or hangs, and proxies to it.
-The image runs it. It reads the settings above, checks them all at start, and has these of its
-own:
+The engine reads every setting, checks them all at start and reports every problem together
+(`octarr config check` does only that):
 
 | Variable                          | Default            | What it does                                                               |
 | --------------------------------- | ------------------ | -------------------------------------------------------------------------- |
-| `OCTARR_BACKUP_DIR`               | `data/backups`     | Folder for the daily backups of the engine's database                      |
+| `OCTARR_HOST`                     | `127.0.0.1`        | Address the server listens on                                              |
+| `OCTARR_PORT`                     | `7575`             | Port the server listens on                                                 |
+| `OCTARR_DATA_DIR`                 | `data`             | Folder for the database                                                    |
+| `OCTARR_DATABASE_PATH`            | `data/octarr.db`   | Database file, when it should live outside the data folder                 |
+| `OCTARR_PUBLIC_ORIGIN`            | from the request   | URL browsers use, such as `https://octarr.example`. Set it behind a proxy  |
+| `OCTARR_TRUST_PROXY`              | none               | Addresses or networks of your proxies, comma-separated, such as `10.0.0.2` |
+| `OCTARR_SETUP_TOKEN`              | random, logged     | Setup code for creating the first account                                  |
+| `OCTARR_BACKUP_DIR`               | `data/backups`     | Folder for the daily backups of the database                               |
 | `OCTARR_BACKUP_KEEP`              | `7`                | How many of those backups to keep                                          |
 | `OCTARR_METRICS_TOKEN`            | none               | Bearer token for `/metrics` and the details of `/readyz`, 32 characters up |
 | `OCTARR_WEB_PORT`                 | `7576`             | Loopback port of the web process. Must differ from `OCTARR_PORT`           |
 | `OCTARR_WEB_DIR`                  | the app package    | Folder the web process runs in                                             |
 | `OCTARR_WEB_COMMAND`              | `bun src/start.ts` | Command that starts the web process                                        |
+| `OCTARR_WEB_DEV`                  | `0`                | `1` when the web process is a development server. Never in a release       |
 | `OCTARR_WEB_STARTUP_TIMEOUT_MS`   | `60000`            | How long the web process has to answer for the first time after a start    |
 | `OCTARR_WEB_LIVENESS_INTERVAL_MS` | `10000`            | How often the engine checks that the web process answers; `0` turns it off |
 | `OCTARR_WEB_LIVENESS_TIMEOUT_MS`  | `5000`             | How long a check waits for an answer                                       |
 | `OCTARR_WEB_LIVENESS_FAILURES`    | `3`                | Checks in a row without an answer before the web process is restarted      |
 
-`OCTARR_SETUP_TOKEN` belongs to the app; the engine passes it on. Without a metrics token there
-are no metrics to read: `/metrics` answers 404.
-
-Behind the engine, `OCTARR_DATABASE_PATH` is the engine's own database. The app keeps its accounts
-in `accounts.db` in the data folder until login moves into the engine.
+Without a metrics token there are no metrics to read: `/metrics` answers 404.

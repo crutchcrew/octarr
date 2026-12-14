@@ -79,9 +79,9 @@ async fn a_fresh_database_gets_the_heads_tables() {
 
 	let report = ok(db.migrate(&[]).await);
 
-	assert_eq!(applied(&report), ["core 0001_init"]);
+	assert_eq!(applied(&report), ["core 0001_init", "core 0002_auth"]);
 	assert_eq!(report.already, 0);
-	assert_eq!(recorded(&db).await, ["core 1 init"]);
+	assert_eq!(recorded(&db).await, ["core 1 init", "core 2 auth"]);
 	let (checksum, applied_at): (String, i64) = ok(db
 		.read(|connection| {
 			Ok::<_, DbError>(connection.query_row(
@@ -95,7 +95,7 @@ async fn a_fresh_database_gets_the_heads_tables() {
 	assert!(checksum.bytes().all(|byte| byte.is_ascii_hexdigit()));
 	assert!((before..=crate::db::unix_ms()).contains(&applied_at));
 
-	// The three tables, with the columns the rest of the engine reads and writes
+	// The first three tables, with the columns the rest of the engine reads and writes
 	execute(
 		&db,
 		"INSERT INTO settings (key, value, updated_at) VALUES ('k', 'v', 1);
@@ -106,15 +106,19 @@ async fn a_fresh_database_gets_the_heads_tables() {
 	)
 	.await;
 	let tables = objects(&db, "").await;
-	for table in ["job_leases", "job_runs", "settings", "schema_migrations"] {
+	// And the four of accounts and sign-in, which `auth` tests column by column
+	for table in [
+		"job_leases",
+		"job_runs",
+		"settings",
+		"schema_migrations",
+		"users",
+		"sessions",
+		"passkeys",
+		"passkey_challenges",
+	] {
 		assert!(tables.iter().any(|name| name == table), "{tables:?}");
 	}
-	// And nothing of accounts or sessions: that is a later part
-	assert!(
-		!tables
-			.iter()
-			.any(|name| name.contains("user") || name.contains("session"))
-	);
 }
 
 #[tokio::test]
@@ -130,20 +134,21 @@ async fn a_second_run_applies_only_what_is_new() {
 		applied(&first),
 		["notes 0001_init", "notes 0002_views_and_triggers"]
 	);
-	assert_eq!(first.already, 1);
+	assert_eq!(first.already, 2);
 	assert_eq!(
 		again,
 		MigrationReport {
 			applied: vec![],
-			already: 3
+			already: 4
 		}
 	);
 	assert_eq!(applied(&next), ["notes 0003_pinned"]);
-	assert_eq!(next.already, 3);
+	assert_eq!(next.already, 4);
 	assert_eq!(
 		recorded(&db).await,
 		[
 			"core 1 init",
+			"core 2 auth",
 			"notes 1 init",
 			"notes 2 views_and_triggers",
 			"notes 3 pinned"
@@ -211,7 +216,10 @@ async fn a_migration_that_fails_leaves_no_trace_and_stops_the_sequence() {
 	);
 	assert!(error.to_string().contains("notes_missing"), "{error}");
 	// The one before it stays; the broken one left neither its table nor its row; none after ran
-	assert_eq!(recorded(&db).await, ["core 1 init", "notes 1 init"]);
+	assert_eq!(
+		recorded(&db).await,
+		["core 1 init", "core 2 auth", "notes 1 init"]
+	);
 	assert_eq!(
 		objects(&db, "notes_").await,
 		["notes_folders", "notes_notes", "notes_notes_by_folder"]
@@ -258,7 +266,7 @@ async fn a_database_ahead_of_the_binary_is_refused() {
 	);
 	// Refused before anything was applied
 	assert_eq!(objects(&db, "fresh_").await, Vec::<String>::new());
-	assert_eq!(recorded(&db).await.len(), 4);
+	assert_eq!(recorded(&db).await.len(), 5);
 }
 
 #[tokio::test]
@@ -287,7 +295,7 @@ async fn a_recorded_migration_that_changed_is_refused() {
 	);
 	assert!(error.to_string().contains("never edited"), "{error}");
 	// The third migration was new and fine, but nothing runs on a database that fails the check
-	assert_eq!(recorded(&db).await.len(), 3);
+	assert_eq!(recorded(&db).await.len(), 4);
 }
 
 #[tokio::test]
@@ -312,7 +320,7 @@ async fn line_endings_do_not_change_a_checksum() {
 
 	let report = ok(db.migrate(&[WINDOWS]).await);
 
-	assert_eq!(report.already, 2);
+	assert_eq!(report.already, 3);
 }
 
 #[tokio::test]
@@ -404,7 +412,7 @@ async fn a_service_migration_outside_its_prefix_is_rolled_back() {
 			"{sql}: {error}"
 		);
 		assert_eq!(objects(&db, "").await, schema_before, "{sql}");
-		assert_eq!(recorded(&db).await.len(), 3, "{sql}");
+		assert_eq!(recorded(&db).await.len(), 4, "{sql}");
 		assert_eq!(
 			number(&db, "SELECT count(*) FROM settings WHERE value = 'v'").await,
 			1,
@@ -523,7 +531,7 @@ async fn a_migration_that_breaks_a_foreign_key_is_rolled_back() {
 		"migration notes 0003_orphans left foreign key violations: notes_notes row 1 references a missing notes_folders"
 	);
 	assert_eq!(number(&db, "SELECT count(*) FROM notes_notes").await, 0);
-	assert_eq!(recorded(&db).await.len(), 3);
+	assert_eq!(recorded(&db).await.len(), 4);
 }
 
 #[tokio::test]
@@ -563,7 +571,7 @@ async fn a_migration_that_ends_its_transaction_is_refused() {
 		);
 		// Refused before it ran: what the file did until then went with the rollback
 		assert_eq!(objects(&db, "").await, schema_before);
-		assert_eq!(recorded(&db).await, ["core 1 init"]);
+		assert_eq!(recorded(&db).await, ["core 1 init", "core 2 auth"]);
 	}
 
 	// The writer is not left in a state the next write trips over
@@ -634,7 +642,7 @@ async fn malformed_sets_are_refused_before_the_database_is_touched() {
 	}
 
 	// Not even the good set that came before the bad one ran
-	assert_eq!(recorded(&db).await, ["core 1 init"]);
+	assert_eq!(recorded(&db).await, ["core 1 init", "core 2 auth"]);
 }
 
 #[test]

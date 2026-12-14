@@ -92,7 +92,8 @@ use tokio::sync::watch;
 use crate::db::{BackupError, DbError};
 
 pub use self::builtin::{
-	DB_MAINTENANCE, JOB_RUNS_PRUNE, RunRetention, db_maintenance, job_runs_prune,
+	DB_MAINTENANCE, JOB_RUNS_PRUNE, RunRetention, SESSIONS_SWEEP, db_maintenance, job_runs_prune,
+	sessions_sweep,
 };
 pub use self::runner::{
 	JobEvent, JobEventKind, JobSnapshot, JobsHandle, LEASE_TTL, RegisterError, Runner,

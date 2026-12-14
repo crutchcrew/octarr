@@ -220,6 +220,15 @@ impl Default for Liveness {
 	}
 }
 
+/// How accounts come to be.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct Accounts {
+	/// `OCTARR_SETUP_TOKEN`: the code `/setup` asks for before it creates the first account. Unset,
+	/// the engine makes one up at boot and prints it to its log.
+	pub setup_token: Option<Secret>,
+}
+
 /// The web process the engine runs and proxies to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -235,6 +244,11 @@ pub struct Web {
 	pub startup_timeout: Duration,
 	/// `OCTARR_WEB_LIVENESS_*`.
 	pub liveness: Liveness,
+	/// `OCTARR_WEB_DEV`: the command is a development server (`astro dev`), which serves its
+	/// modules straight from the source tree. Their paths are then open to a signed-out visitor
+	/// the way the built assets are, so the sign-in page can load. Never set it where strangers
+	/// can reach octarr.
+	pub dev: bool,
 }
 
 /// The whole configuration.
@@ -244,6 +258,7 @@ pub struct Config {
 	pub http: Http,
 	pub storage: Storage,
 	pub metrics: Metrics,
+	pub accounts: Accounts,
 	pub web: Web,
 }
 
@@ -270,6 +285,7 @@ impl Config {
 		let http = http(env, &mut issues);
 		let storage = storage(env, base, &mut issues);
 		let metrics = metrics(env, &mut issues);
+		let accounts = accounts(env, &mut issues);
 		let web = web(env, base, http.port, &mut issues);
 
 		if issues.is_empty() {
@@ -277,6 +293,7 @@ impl Config {
 				http,
 				storage,
 				metrics,
+				accounts,
 				web,
 			})
 		} else {
@@ -395,6 +412,39 @@ fn metrics(env: &Env, issues: &mut Vec<Issue>) -> Metrics {
 	Metrics { token }
 }
 
+fn accounts(env: &Env, issues: &mut Vec<Issue>) -> Accounts {
+	const TOKEN: &str = "OCTARR_SETUP_TOKEN";
+
+	// The problem names the rule, never the value. What is typed into the form is compared
+	// without the spaces around it, so a code that has some could never be typed.
+	let setup_token = env.get(TOKEN).and_then(|token| {
+		if token.trim() != token || token.chars().any(char::is_control) {
+			issue(
+				issues,
+				TOKEN,
+				"must not start or end with a space, or hold a control character: it has to be typed into a form",
+			);
+			None
+		} else {
+			Some(Secret::new(token.to_owned()))
+		}
+	});
+
+	Accounts { setup_token }
+}
+
+/// `1` or `0`, nothing else.
+fn switch(env: &Env, name: &'static str, issues: &mut Vec<Issue>) -> bool {
+	match env.get(name) {
+		None | Some("0") => false,
+		Some("1") => true,
+		Some(value) => {
+			issue(issues, name, format!("\"{value}\" is not 1 or 0"));
+			false
+		}
+	}
+}
+
 fn web(env: &Env, base: &Path, public_port: u16, issues: &mut Vec<Issue>) -> Web {
 	const PORT: &str = "OCTARR_WEB_PORT";
 	const DIR: &str = "OCTARR_WEB_DIR";
@@ -468,6 +518,7 @@ fn web(env: &Env, base: &Path, public_port: u16, issues: &mut Vec<Issue>) -> Web
 				u32::try_from(count).unwrap_or(u32::MAX)
 			}),
 		},
+		dev: switch(env, "OCTARR_WEB_DEV", issues),
 	}
 }
 

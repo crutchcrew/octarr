@@ -3,7 +3,10 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use octarr_core::auth::{self, Auth, Cost, SetupCode};
 use octarr_core::config::{Config, Http, Secret};
+use octarr_core::db::Database;
+use octarr_core::log;
 use octarr_core::metrics::{RegisterError, Registry};
 use octarr_core::proxy::Upstream;
 use octarr_core::server::{self, FrontDoor, HttpMetrics, Listening, ReadyCheck};
@@ -99,6 +102,44 @@ pub fn secret() -> Result<Secret, String> {
 	)))
 }
 
+/// Accounts, sessions and passkeys over the database, and the gate that asks them who a request
+/// is from. While no account exists, the setup code goes to the log, on a line that starts with
+/// `[setup] `, unless whoever set `OCTARR_SETUP_TOKEN` already knows it.
+pub async fn auth(config: &Config, db: &Database, secret: &Secret) -> Result<Auth, String> {
+	let setup_code = SetupCode::new(config.accounts.setup_token.as_ref())
+		.map_err(|error| format!("no randomness for the setup code: {error}"))?;
+	let auth = Auth::new(
+		db.clone(),
+		auth::Options {
+			public_origin: config.http.public_origin.clone(),
+			trust_proxy: config.http.trust_proxy.clone(),
+			secret: secret.clone(),
+			setup_code,
+			cost: Cost::default(),
+			web_dev: config.web.dev,
+		},
+	)
+	.await
+	.map_err(|error| format!("cannot start sign-in: {error}"))?;
+
+	let has_account = auth
+		.has_account()
+		.await
+		.map_err(|error| format!("cannot read the accounts: {error}"))?;
+
+	if !has_account && !auth.setup_code().is_configured() {
+		log::tagged(
+			"setup",
+			format_args!(
+				"No account yet. Open /setup and enter this code: {}",
+				auth.setup_code().expose()
+			),
+		);
+	}
+
+	Ok(auth)
+}
+
 /// The web process under its supervisor.
 pub struct Web {
 	pub upstream: Upstream,
@@ -129,18 +170,20 @@ pub struct Serving {
 }
 
 /// Starts answering. `services` are the routes of everything the engine answers itself beside
-/// its own three, empty until the first service arrives, and `checks` what `/readyz` waits for
+/// its own and those of sign-in, empty until the first service arrives, and `checks` what `/readyz` waits for
 /// beside the web process.
 pub fn serve(
 	listener: TcpListener,
 	config: Arc<Config>,
 	metrics: Metrics,
+	auth: Auth,
 	web: &Web,
 	services: axum::Router,
 	checks: Vec<ReadyCheck>,
 ) -> Serving {
 	let door = Arc::new(FrontDoor {
 		config,
+		auth,
 		upstream: web.upstream.clone(),
 		registry: metrics.registry,
 		web: web.status.clone(),

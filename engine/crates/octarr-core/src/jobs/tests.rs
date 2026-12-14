@@ -1405,3 +1405,56 @@ async fn a_jobs_function_runs_outside_a_runner_too() {
 	// The older run is far past thirty days; the newest stays
 	assert_eq!(number(&db, "SELECT min(ended_at) FROM job_runs").await, 2);
 }
+
+#[tokio::test(start_paused = true)]
+async fn sessions_sweep_deletes_what_expired_on_the_runners_clock() {
+	use crate::auth::testing::{options, paused_clock};
+
+	let bench = Bench::new().await;
+	let auth = ok(crate::auth::Auth::with_clock(bench.db.clone(), options(), paused_clock()).await);
+	let hour = 60 * 60 * 1000;
+	let rows = format!(
+		"INSERT INTO users (id, username, role, created_at) VALUES ('u', 'alex', 'admin', 1);
+		INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at) VALUES
+		('ended', 'u', 1, 1, {BASE}), ('ending', 'u', 1, 1, {later}), ('open', 'u', 1, 1, {far});
+		INSERT INTO passkey_challenges (id, purpose, state, session_id, expires_at) VALUES
+		('spent', 'authentication', '{{}}', NULL, {BASE}),
+		('pending', 'registration', '{{}}', 'open', {later}),
+		('fresh', 'authentication', '{{}}', NULL, {far});",
+		later = BASE + hour,
+		far = BASE + 30 * 24 * hour,
+	);
+	ok(bench
+		.db
+		.write(move |tx| Ok::<_, DbError>(tx.execute_batch(&rows)?))
+		.await);
+	let left = async || {
+		(
+			number(&bench.db, "SELECT count(*) FROM sessions").await,
+			number(&bench.db, "SELECT count(*) FROM passkey_challenges").await,
+		)
+	};
+	let mut runner = bench.runner();
+	ok(runner.register(sessions_sweep(auth)));
+	let handle = ok(runner.start().await);
+	let scheduled = handle.job(CORE_OWNER, SESSIONS_SWEEP);
+
+	let first = ok(ok(handle.trigger(CORE_OWNER, SESSIONS_SWEEP))
+		.finished()
+		.await);
+	let after_first = left().await;
+	sleep(Duration::from_hours(1)).await;
+	ok(ok(handle.trigger(CORE_OWNER, SESSIONS_SWEEP))
+		.finished()
+		.await);
+
+	assert_eq!(
+		scheduled.map(|job| job.interval),
+		Some(Duration::from_hours(1))
+	);
+	assert_eq!((first.outcome, first.error), (Outcome::Succeeded, None));
+	// What had expired by then, and no more
+	assert_eq!(after_first, (2, 2));
+	assert_eq!(left().await, (1, 1));
+	assert!(handle.stop(Duration::ZERO).await.is_clean());
+}

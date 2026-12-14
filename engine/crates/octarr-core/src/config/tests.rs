@@ -384,3 +384,66 @@ fn a_local_process_reaches_the_listener_over_loopback_or_its_one_address() {
 	assert_eq!(authority("192.0.2.7"), "192.0.2.7:8080");
 	assert_eq!(authority("localhost"), "localhost:8080");
 }
+
+#[test]
+fn the_setup_code_is_kept_as_a_secret_and_must_be_one_that_can_be_typed() {
+	let read = |token: &str| {
+		Config::from_env(
+			&env(&[
+				("OCTARR_SETUP_TOKEN", token),
+				("OCTARR_WEB_COMMAND", "true"),
+			]),
+			Path::new("/srv/octarr"),
+		)
+	};
+	let unset = Config::from_env(
+		&env(&[("OCTARR_WEB_COMMAND", "true")]),
+		Path::new("/srv/octarr"),
+	)
+	.unwrap_or_else(|e| panic!("{e}"));
+
+	let config = read("a code with spaces inside").unwrap_or_else(|e| panic!("{e}"));
+
+	assert_eq!(unset.accounts.setup_token, None);
+	assert_eq!(
+		config.accounts.setup_token.as_ref().map(Secret::expose),
+		Some("a code with spaces inside")
+	);
+	assert!(!format!("{config:?}").contains("spaces inside"));
+
+	for token in [" padded", "padded ", "two\nlines", "tab\tbed"] {
+		let problems = problems(read(token));
+
+		assert_eq!(
+			problems,
+			[
+				"OCTARR_SETUP_TOKEN: must not start or end with a space, or hold a control character: it has to be typed into a form"
+			]
+		);
+		// The problem names the rule and never says the value back
+		assert!(!problems[0].contains(token.trim()), "{problems:?}");
+	}
+}
+
+#[test]
+fn the_development_switch_is_one_or_zero() {
+	let read = |value: &str| {
+		Config::from_env(
+			&env(&[("OCTARR_WEB_DEV", value), ("OCTARR_WEB_COMMAND", "true")]),
+			Path::new("/srv/octarr"),
+		)
+	};
+	let unset = Config::from_env(
+		&env(&[("OCTARR_WEB_COMMAND", "true")]),
+		Path::new("/srv/octarr"),
+	)
+	.unwrap_or_else(|e| panic!("{e}"));
+
+	assert!(!unset.web.dev);
+	assert!(read("1").unwrap_or_else(|e| panic!("{e}")).web.dev);
+	assert!(!read("0").unwrap_or_else(|e| panic!("{e}")).web.dev);
+	assert_eq!(
+		problems(read("true")),
+		["OCTARR_WEB_DEV: \"true\" is not 1 or 0"]
+	);
+}

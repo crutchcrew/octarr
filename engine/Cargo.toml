@@ -12,8 +12,10 @@ publish = false
 # One table for every crate, kept in alphabetical order, so the workspace builds each dependency
 # once and in one version. A crate takes what it needs with `<name>.workspace = true`.
 [workspace.dependencies]
+argon2 = "0.6"
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio"] }
-# Basic credentials and the torrent files Transmission takes inside JSON
+# Basic credentials, the torrent files Transmission takes inside JSON, and what sign-in puts in
+# headers and cookies
 base64 = "0.23"
 bytes = "1"
 getrandom = "0.3"
@@ -39,6 +41,7 @@ octarr-downloads = { path = "crates/octarr-downloads" }
 octarr-healer = { path = "crates/octarr-healer" }
 octarr-mocks = { path = "crates/octarr-mocks" }
 octarr-tentacles = { path = "crates/octarr-tentacles" }
+p256 = "0.14"
 # The tentacles' HTTP client: rustls, no client-wide timeout, no proxy from the environment
 reqwest = { version = "0.13", default-features = false, features = ["form", "multipart", "rustls"] }
 rusqlite = { version = "0.44", features = ["bundled", "backup", "hooks"] }
@@ -58,6 +61,20 @@ tokio = { version = "1", features = [
 ] }
 tower = { version = "0.5", features = ["util"] }
 url = "2"
+uuid = { version = "1", features = ["v4"] }
+webauthn-rs = { version = "0.6.3", features = [
+	"conditional-ui",
+	"danger-allow-state-serialisation",
+	"danger-credential-internals",
+] }
+
+# Password hashing is deliberately slow, and far slower unoptimized: these two are built for speed
+# in development too, so a test that signs in doesn't wait seconds for each hash.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

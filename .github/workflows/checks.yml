@@ -125,20 +125,10 @@ jobs:
         with:
           workspaces: engine
 
-      - name: Build the engine
-        working-directory: engine
-        run: cargo build --locked --bin octarr
-
-      # The app still runs on its own, so the suite covers it both ways
-      - name: Build and run the suite against the app alone
+      # Builds the app and the engine, then runs the suite through the engine
+      - name: Build and run the suite
         working-directory: packages/app
         run: bun run e2e
-
-      - name: Run the suite through the engine
-        working-directory: packages/app
-        run: bun run e2e
-        env:
-          E2E_ENGINE: 1
 
       - name: Upload the Playwright report
         if: always()
@@ -249,7 +239,7 @@ jobs:
           # A fresh install sends every page to the first-run setup
           home=$(curl --silent --output /dev/null --write-out '%{http_code} %{redirect_url}' "$origin/")
           [ "$home" = "303 $origin/setup" ] || fail "/ answered $home, not 303 to /setup"
-          # The web process's first request to itself at boot logged the setup code
+          # With no account yet, the engine logged the setup code at boot
           docker logs octarr 2>&1 | grep -q '^\[setup\] ' || fail 'The log has no [setup] line'
           docker exec octarr test -s /data/octarr.db || fail 'No database in /data'
           user=$(docker exec octarr id -u)

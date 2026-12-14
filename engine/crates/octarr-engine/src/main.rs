@@ -154,9 +154,20 @@ async fn run(config: Config) -> ExitCode {
 	};
 	last.add("close the database", database::close(db.clone()));
 
-	// 4. The jobs: the head's own, then each service's, in the list. They stop before the
+	// 4. The secret of this boot, which the web process proves itself with, and sign-in over the
+	//    database: who may ask for what. The setup code is printed here while no account exists.
+	let secret = match boot::secret() {
+		Ok(secret) => secret,
+		Err(problem) => return failed_after(last, problem).await,
+	};
+	let auth = match boot::auth(&config, &db, &secret).await {
+		Ok(auth) => auth,
+		Err(problem) => return failed_after(last, problem).await,
+	};
+
+	// 5. The jobs: the head's own, then each service's, in the list. They stop before the
 	//    database closes.
-	let jobs = match jobs::start(&db, &config.storage, &metrics.registry, Vec::new()).await {
+	let jobs = match jobs::start(&db, &auth, &config.storage, &metrics.registry, Vec::new()).await {
 		Ok(jobs) => jobs,
 		Err(problem) => return failed_after(last, problem).await,
 	};
@@ -165,21 +176,17 @@ async fn run(config: Config) -> ExitCode {
 		Ok(())
 	});
 
-	// 5. The public listener. Bound before the web process starts, so a taken port stops the boot
+	// 6. The public listener. Bound before the web process starts, so a taken port stops the boot
 	//    before anything else runs.
 	let listener = match boot::listen(&config.http).await {
 		Ok(listener) => listener,
 		Err(problem) => return failed_after(last, problem).await,
 	};
 
-	// 6. The web process, with the secret of this boot
-	let secret = match boot::secret() {
-		Ok(secret) => secret,
-		Err(problem) => return failed_after(last, problem).await,
-	};
+	// 7. The web process, with the secret
 	let mut web = boot::start_web(&config, &secret, metrics.web.clone());
 
-	// 7. Serve. Until the web process answers, pages get the engine's own 503.
+	// 8. Serve. Until the web process answers, pages get the engine's own 503.
 	log::info(format_args!(
 		"listening on http://{} (web process on 127.0.0.1:{})",
 		listener.local_addr().map_or_else(
@@ -192,6 +199,7 @@ async fn run(config: Config) -> ExitCode {
 		listener,
 		Arc::clone(&config),
 		metrics,
+		auth,
 		&web,
 		axum::Router::new(),
 		vec![database_ready],

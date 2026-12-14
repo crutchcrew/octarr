@@ -8,6 +8,10 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::Notify;
 
 use super::*;
+use crate::auth::Auth;
+use crate::auth::testing::{
+	ENGINE_SECRET, PASSWORD, SETUP_CODE, TempDir, client, ok, options_with,
+};
 use crate::config::{Config, Env, Secret};
 use crate::proxy::Upstream;
 use crate::supervisor::WebStatus;
@@ -22,9 +26,20 @@ struct Door {
 	metrics: HttpMetrics,
 	registry: Registry,
 	web: watch::Sender<WebStatus>,
+	auth: Auth,
+	_dir: TempDir,
 }
 
-fn door(settings: &[(&str, &str)], status: WebStatus, checks: Vec<ReadyCheck>) -> Door {
+async fn door(settings: &[(&str, &str)], status: WebStatus, checks: Vec<ReadyCheck>) -> Door {
+	door_with(settings, status, checks, Router::new()).await
+}
+
+async fn door_with(
+	settings: &[(&str, &str)],
+	status: WebStatus,
+	checks: Vec<ReadyCheck>,
+	services: Router,
+) -> Door {
 	let env: Env = settings
 		.iter()
 		.copied()
@@ -34,9 +49,12 @@ fn door(settings: &[(&str, &str)], status: WebStatus, checks: Vec<ReadyCheck>) -
 	let registry = Registry::new();
 	let metrics = HttpMetrics::register(&registry).unwrap_or_else(|e| panic!("{e}"));
 	let (web, receiver) = watch::channel(status);
-	let upstream = Upstream::new(config.web.port, Secret::new("secret".to_owned()));
+	let upstream = Upstream::new(config.web.port, Secret::new(ENGINE_SECRET.to_owned()));
+	let dir = TempDir::new();
+	let auth = ok(Auth::new(dir.db().await, options_with(settings)).await);
 	let front = Arc::new(FrontDoor {
 		config: Arc::new(config),
+		auth: auth.clone(),
 		upstream,
 		registry: registry.clone(),
 		web: receiver,
@@ -44,10 +62,12 @@ fn door(settings: &[(&str, &str)], status: WebStatus, checks: Vec<ReadyCheck>) -
 	});
 
 	Door {
-		router: router(front, Router::new()),
+		router: router(front, services),
 		metrics,
 		registry,
 		web,
+		auth,
+		_dir: dir,
 	}
 }
 
@@ -86,7 +106,7 @@ fn bearer(path: &str, token: &str) -> http::request::Builder {
 
 #[tokio::test]
 async fn healthz_says_the_engine_is_up_whatever_the_web_process_does() {
-	let door = door(&[], WebStatus::Down, Vec::new());
+	let door = door(&[], WebStatus::Down, Vec::new()).await;
 
 	let (response, body) = door.get("/healthz", STRANGER).await;
 
@@ -96,7 +116,7 @@ async fn healthz_says_the_engine_is_up_whatever_the_web_process_does() {
 
 #[tokio::test]
 async fn every_response_carries_the_security_headers() {
-	let door = door(&[], WebStatus::Starting, Vec::new());
+	let door = door(&[], WebStatus::Starting, Vec::new()).await;
 
 	for request in [
 		Request::get("/healthz"),
@@ -149,7 +169,7 @@ async fn the_engines_headers_replace_the_same_ones_from_a_service() {
 
 #[tokio::test]
 async fn readyz_follows_the_web_process() {
-	let door = door(&[], WebStatus::Starting, Vec::new());
+	let door = door(&[], WebStatus::Starting, Vec::new()).await;
 
 	let (response, body) = door.get("/readyz", LOOPBACK).await;
 	assert_eq!(
@@ -177,7 +197,8 @@ async fn readyz_gives_details_only_for_the_metrics_token() {
 		&[("OCTARR_METRICS_TOKEN", TOKEN)],
 		WebStatus::Ready,
 		Vec::new(),
-	);
+	)
+	.await;
 
 	let (response, body) = door.ask(bearer("/readyz", TOKEN), STRANGER).await;
 	assert_eq!(response.status(), StatusCode::OK);
@@ -203,7 +224,7 @@ async fn readyz_gives_details_only_for_the_metrics_token() {
 
 #[tokio::test]
 async fn readyz_without_a_configured_token_never_gives_details() {
-	let door = door(&[], WebStatus::Ready, Vec::new());
+	let door = door(&[], WebStatus::Ready, Vec::new()).await;
 
 	let (_, body) = door.ask(bearer("/readyz", ""), LOOPBACK).await;
 
@@ -224,7 +245,8 @@ async fn readyz_waits_for_every_other_check_too() {
 		&[("OCTARR_METRICS_TOKEN", TOKEN)],
 		WebStatus::Ready,
 		vec![check],
-	);
+	)
+	.await;
 
 	let (response, body) = door.ask(bearer("/readyz", TOKEN), STRANGER).await;
 	assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -244,7 +266,7 @@ async fn readyz_waits_for_every_other_check_too() {
 
 #[tokio::test]
 async fn metrics_without_a_token_are_there_for_nobody() {
-	let door = door(&[], WebStatus::Ready, Vec::new());
+	let door = door(&[], WebStatus::Ready, Vec::new()).await;
 
 	// This machine included: a proxy beside the engine connects from loopback too
 	for from in [LOOPBACK, "::1", "::ffff:127.0.0.1", STRANGER, "10.0.0.2"] {
@@ -264,7 +286,8 @@ async fn metrics_with_a_token_need_it_from_everyone() {
 		&[("OCTARR_METRICS_TOKEN", TOKEN)],
 		WebStatus::Ready,
 		Vec::new(),
-	);
+	)
+	.await;
 
 	for from in [LOOPBACK, STRANGER] {
 		let (response, body) = door.get("/metrics", from).await;
@@ -307,9 +330,15 @@ async fn metrics_with_a_token_need_it_from_everyone() {
 
 #[tokio::test]
 async fn a_request_for_the_web_process_gets_the_engines_page_while_it_is_down() {
-	let door = door(&[], WebStatus::Starting, Vec::new());
+	let door = door(&[], WebStatus::Starting, Vec::new()).await;
 
-	for request in [Request::get("/"), Request::post("/login?next=/settings")] {
+	// The one page the gate lets a visitor of a fresh install through to
+	for request in [
+		Request::get("/setup"),
+		Request::post("/setup?from=/settings")
+			.header("host", "octarr.example")
+			.header("origin", "http://octarr.example"),
+	] {
 		let (response, body) = door.ask(request, STRANGER).await;
 
 		assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -324,13 +353,15 @@ async fn a_request_for_the_web_process_gets_the_engines_page_while_it_is_down() 
 
 #[tokio::test]
 async fn requests_are_counted_by_route_class_and_status_class_never_by_path() {
-	let door = door(&[], WebStatus::Starting, Vec::new());
+	let door = door(&[], WebStatus::Starting, Vec::new()).await;
 
 	door.get("/healthz", STRANGER).await;
 	door.get("/readyz", STRANGER).await;
 	door.get("/metrics", STRANGER).await;
+	door.get("/setup?token=abc", STRANGER).await;
+	door.get("/setup", STRANGER).await;
 	door.get("/secret/path?token=abc", STRANGER).await;
-	door.get("/another/path", STRANGER).await;
+	door.get("/api/secret/path?token=abc", STRANGER).await;
 	door.ask(Request::post("/healthz"), STRANGER).await;
 
 	let rendered = door.registry.render();
@@ -340,6 +371,9 @@ async fn requests_are_counted_by_route_class_and_status_class_never_by_path() {
 		"octarr_http_requests_total{route=\"health\",status=\"5xx\"} 1\n",
 		"octarr_http_requests_total{route=\"metrics\",status=\"4xx\"} 1\n",
 		"octarr_http_requests_total{route=\"web\",status=\"5xx\"} 2\n",
+		// The gate's own answers count as the web process's, which they stand in front of
+		"octarr_http_requests_total{route=\"web\",status=\"3xx\"} 1\n",
+		"octarr_http_requests_total{route=\"web\",status=\"4xx\"} 1\n",
 		"octarr_http_requests_total{route=\"other\",status=\"4xx\"} 1\n",
 		"octarr_http_request_duration_seconds_count{route=\"web\",status=\"5xx\"} 2\n",
 		"octarr_http_request_duration_seconds_bucket{route=\"web\",status=\"5xx\",le=\"+Inf\"} 2\n",
@@ -349,6 +383,110 @@ async fn requests_are_counted_by_route_class_and_status_class_never_by_path() {
 
 	assert!(!rendered.contains("path"), "{rendered}");
 	assert!(!rendered.contains("abc"), "{rendered}");
+}
+
+#[tokio::test]
+async fn the_engines_three_routes_are_in_front_of_the_gate() {
+	let door = door(&[], WebStatus::Ready, Vec::new()).await;
+
+	// No account yet: behind the gate each of these would lead to `/setup`
+	for (path, status) in [
+		("/healthz", StatusCode::OK),
+		("/readyz", StatusCode::OK),
+		("/metrics", StatusCode::NOT_FOUND),
+	] {
+		let (response, _) = door.get(path, STRANGER).await;
+
+		assert_eq!(response.status(), status, "{path}");
+		assert_eq!(
+			header(&response, "cache-control"),
+			Some("no-store"),
+			"{path}"
+		);
+	}
+
+	let (response, _) = door.get("/healthz/more", STRANGER).await;
+	assert_eq!(
+		(response.status(), header(&response, "location")),
+		(StatusCode::SEE_OTHER, Some("/setup"))
+	);
+}
+
+#[tokio::test]
+async fn a_fresh_install_answers_its_front_page_with_the_way_to_setup() {
+	let door = door(&[], WebStatus::Starting, Vec::new()).await;
+
+	let (response, body) = door.get("/", STRANGER).await;
+
+	// Whatever the web process is doing: the engine knows there is no account
+	assert_eq!(
+		(
+			response.status(),
+			header(&response, "location"),
+			body.as_str()
+		),
+		(StatusCode::SEE_OTHER, Some("/setup"), "")
+	);
+	assert_eq!(
+		header(&response, "cache-control"),
+		Some("private, no-store")
+	);
+}
+
+#[tokio::test]
+async fn a_services_routes_are_behind_the_gate() {
+	let services = Router::new().route(
+		"/api/service",
+		get(|session: crate::auth::Session| async move { session.user.username }),
+	);
+	let door = door_with(&[], WebStatus::Ready, Vec::new(), services).await;
+	let opened = match ok(door
+		.auth
+		.set_up(&client(STRANGER), SETUP_CODE, "alex", PASSWORD)
+		.await)
+	{
+		Ok(opened) => opened,
+		Err(failure) => panic!("{failure:?}"),
+	};
+
+	let (signed_out, body) = door.get("/api/service", STRANGER).await;
+	let (signed_in, name) = door
+		.ask(
+			Request::get("/api/service")
+				.header("cookie", format!("octarr_session={}", opened.token)),
+			STRANGER,
+		)
+		.await;
+
+	assert_eq!(signed_out.status(), StatusCode::UNAUTHORIZED);
+	assert_eq!(
+		body,
+		r#"{"message":"You are signed out. Sign in and try again."}"#
+	);
+	assert_eq!(
+		(signed_in.status(), name.as_str()),
+		(StatusCode::OK, "alex")
+	);
+}
+
+#[tokio::test]
+async fn an_internal_path_never_goes_to_the_web_process() {
+	// Ready, with nothing listening: a request that was forwarded would come back as 502
+	let door = door(&[], WebStatus::Ready, Vec::new()).await;
+
+	for request in [
+		Request::get("/internal/anything").header("x-octarr-engine", ENGINE_SECRET),
+		Request::post("/internal/auth/nothing").header("x-octarr-engine", ENGINE_SECRET),
+		Request::get("/internal").header("x-octarr-engine", ENGINE_SECRET),
+		Request::get("/internal/anything"),
+	] {
+		let (response, body) = door.ask(request, LOOPBACK).await;
+
+		assert_eq!(
+			(response.status(), body.as_str()),
+			(StatusCode::NOT_FOUND, "Not found\n")
+		);
+	}
 }
 
 #[test]

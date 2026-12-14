@@ -25,6 +25,16 @@ fn value<'a>(map: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 fn forwarded(map: &mut HeaderMap, uri: &str, client: &str, proto: &'static str) {
+	forwarded_for(map, uri, client, proto, None);
+}
+
+fn forwarded_for(
+	map: &mut HeaderMap,
+	uri: &str,
+	client: &str,
+	proto: &'static str,
+	user: Option<&str>,
+) {
 	let secret = Secret::new("s3cret".to_owned());
 	let uri: Uri = uri.parse().unwrap_or_else(|e| panic!("{e}"));
 
@@ -35,6 +45,7 @@ fn forwarded(map: &mut HeaderMap, uri: &str, client: &str, proto: &'static str) 
 			secret: &secret,
 			client,
 			proto,
+			user,
 		},
 	)
 	.unwrap_or_else(|e| panic!("{e}"));
@@ -98,7 +109,7 @@ async fn a_connection_field_that_is_not_a_list_of_names_is_refused() {
 
 		async {
 			upstream
-				.forward(request, "203.0.113.9", "http")
+				.forward(request, "203.0.113.9", "http", None)
 				.await
 				.status()
 		}

@@ -4,8 +4,9 @@
 //! spoke. Hop-by-hop headers are dropped in both directions, `Upgrade` among them: there are no
 //! web sockets. Whatever a client sent as `X-Octarr-*` or `X-Forwarded-*` is removed; the engine
 //! then says who the client is (`X-Forwarded-For`, one address), how the browser reached octarr
-//! (`X-Forwarded-Proto`, `X-Forwarded-Host`) and proves the request came through it
-//! (`X-Octarr-Engine`, the per-boot secret). `Host` passes through as the client sent it, because
+//! (`X-Forwarded-Proto`, `X-Forwarded-Host`), who is signed in (`X-Octarr-User`, absent for a
+//! signed-out request) and proves the request came through it (`X-Octarr-Engine`, the per-boot
+//! secret). `Host` passes through as the client sent it, because
 //! the app builds its origin from it.
 
 use std::pin::Pin;
@@ -26,6 +27,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use tokio::net::TcpStream;
 
+use crate::auth::USER_HEADER;
 use crate::config::Secret;
 use crate::log;
 
@@ -137,6 +139,9 @@ pub struct Forwarding<'a> {
 	pub client: &'a str,
 	/// `https` or `http` ([`forwarded_proto`](crate::net::forwarded_proto)).
 	pub proto: &'static str,
+	/// Who is signed in, as [`user_header`](crate::auth::user_header) writes it. `None` for a
+	/// signed-out request.
+	pub user: Option<&'a str>,
 }
 
 /// Rewrites a client's request headers for the web process: hop-by-hop headers and everything
@@ -180,6 +185,11 @@ pub fn forward_headers(
 
 	if let Some(host) = headers.get(header::HOST).cloned() {
 		headers.insert("x-forwarded-host", host);
+	}
+
+	// Whatever the client sent under this name went out with the rest of `X-Octarr-*` above
+	if let Some(user) = forwarding.user {
+		headers.insert(USER_HEADER, HeaderValue::from_str(user)?);
 	}
 
 	Ok(())
@@ -409,24 +419,20 @@ impl Upstream {
 			.map_err(|_| format!("no answer in {} ms", deadline.as_millis()))?
 	}
 
-	/// Forwards a client's request and streams the web process's answer back. `client` and `proto`
-	/// are what the engine settled on for this request. Answers itself when the body is too large
+	/// Forwards a client's request and streams the web process's answer back. `client`, `proto` and
+	/// `user` are what the engine settled on for this request. Answers itself when the body is too large
 	/// (413), the `Connection` field is not valid (400) or the web process can't be reached (502).
 	pub async fn forward(
 		&self,
 		request: Request<Body>,
 		client: &str,
 		proto: &'static str,
+		user: Option<&str>,
 	) -> Response<Body> {
 		let (mut parts, body) = request.into_parts();
 
 		if declared_length(&parts.headers).is_some_and(|length| length > MAX_BODY_BYTES) {
-			// A client that waits for `100 Continue` has sent nothing there is to read
-			if !parts.headers.contains_key(header::EXPECT) {
-				discard(body).await;
-			}
-
-			return too_large();
+			return refuse_too_large(Request::from_parts(parts, body)).await;
 		}
 
 		if !connection_is_valid(&parts.headers) {
@@ -445,6 +451,7 @@ impl Upstream {
 				secret: &self.secret,
 				client,
 				proto,
+				user,
 			},
 		)
 		.and_then(|()| self.uri(&path));
@@ -506,6 +513,17 @@ fn answer(status: StatusCode, content_type: &'static str, body: &'static str) ->
 #[must_use]
 pub fn too_large() -> Response<Body> {
 	text(StatusCode::PAYLOAD_TOO_LARGE, "Request too large\n")
+}
+
+/// Refuses a request whose body is too large: reads on for a while, so the client gets to finish
+/// sending and read the 413 instead of a reset connection, then answers.
+pub async fn refuse_too_large(request: Request<Body>) -> Response<Body> {
+	// A client that waits for `100 Continue` has sent nothing there is to read
+	if !request.headers().contains_key(header::EXPECT) {
+		discard(request.into_body()).await;
+	}
+
+	too_large()
 }
 
 /// The page for a request the web process can't take: 503 with `Retry-After` while it is starting

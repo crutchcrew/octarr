@@ -8,19 +8,10 @@ import { PasswordInput } from '@octarr/ui/password-input'
 
 import App from '#/layouts/app.astro'
 import { field } from '#/lib/form'
-import { changePassword } from '#/server/auth'
-import { passkeysOf } from '#/server/auth/passkey-requests'
-import { PASSWORD_MIN_LENGTH } from '#/server/auth/password'
+import { PASSWORD_MIN_LENGTH } from '#/lib/limits'
+import { engine } from '#/server/engine'
 
 import PasskeyAdd from '#/components/passkey-add.astro'
-
-const { session } = Astro.locals
-
-// The middleware only lets signed-in people this far; this narrows the type for the code below
-if (!session) {
-	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
-	return Astro.redirect('/login', 303)
-}
 
 let error: string | null = null
 
@@ -29,7 +20,7 @@ let changed = false
 if (Astro.request.method === 'POST') {
 	const form = await Astro.request.formData()
 
-	const outcome = await changePassword(session, {
+	const outcome = await engine().changePassword(Astro.request, {
 		current: field(form, 'current'),
 		next: field(form, 'next'),
 	})
@@ -42,13 +33,24 @@ if (Astro.request.method === 'POST') {
 	}
 }
 
-const passkeys = passkeysOf(session)
+const listed = await engine().passkeys(Astro.request)
+
+// The engine only lets signed-in people this far. A session that ended since goes back to sign in;
+// anything else is the engine not answering.
+if (!listed.ok) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return listed.status === 401
+		? Astro.redirect('/login', 303)
+		: new Response(`${listed.message}\n`, { status: listed.status })
+}
+
+const { passkeys } = listed
 
 // The server doesn't know the reader's time zone, so a day is all it says, and in UTC
 const dates = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' })
 
-function day(seconds: number): string {
-	return dates.format(seconds * 1000)
+function day(milliseconds: number): string {
+	return dates.format(milliseconds)
 }
 ---
 

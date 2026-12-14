@@ -48,9 +48,12 @@ pub const KILL_RESERVE: Duration = Duration::from_secs(2);
 const UNREAPED: &str = "the killed web process has not ended; leaving it behind";
 
 /// What the child never gets from the engine's environment: the metrics token guards routes only
-/// the engine answers, and the backups are of the engine's database, by the engine.
-pub const WITHHELD: [&str; 3] = [
+/// the engine answers, the setup code is checked by the engine alone, and the database and its
+/// backups are the engine's: the web process keeps no state and opens no file of them.
+pub const WITHHELD: [&str; 5] = [
 	"OCTARR_METRICS_TOKEN",
+	"OCTARR_SETUP_TOKEN",
+	"OCTARR_DATABASE_PATH",
 	"OCTARR_BACKUP_DIR",
 	"OCTARR_BACKUP_KEEP",
 ];
@@ -116,17 +119,9 @@ impl WebMetrics {
 	}
 }
 
-/// The file the web process keeps its accounts in, in the data directory.
-///
-/// Temporary. The app still keeps its accounts in SQLite, and the engine's own database
-/// (`OCTARR_DATABASE_PATH`) is one only the engine opens and migrates, so until the engine takes
-/// over sign-in the app gets a file of its own. This goes away with the app's database.
-pub const WEB_DATABASE: &str = "accounts.db";
-
 /// What the engine sets in the child's environment, on top of its own minus [`WITHHELD`]: the
-/// secret, a plain-HTTP listener on loopback behind the engine, the way back to the engine, the
-/// data directory as the engine resolved it, so both processes mean the same place wherever each
-/// one runs, and the app's own database file in it ([`WEB_DATABASE`]), never the engine's.
+/// secret, a plain-HTTP listener on loopback behind the engine, and the way back to the engine,
+/// where the pages ask what to make of a form (`/internal/auth/…`).
 #[must_use]
 pub fn web_environment(config: &Config, secret: &Secret) -> Vec<(&'static str, OsString)> {
 	vec![
@@ -137,13 +132,6 @@ pub fn web_environment(config: &Config, secret: &Secret) -> Vec<(&'static str, O
 		),
 		("OCTARR_HOST", LOOPBACK.into()),
 		("OCTARR_PORT", config.web.port.to_string().into()),
-		// Only the engine connects, and it has already resolved the client with the real list
-		("OCTARR_TRUST_PROXY", "127.0.0.1,::1".into()),
-		("OCTARR_DATA_DIR", config.storage.data_dir.clone().into()),
-		(
-			"OCTARR_DATABASE_PATH",
-			config.storage.data_dir.join(WEB_DATABASE).into(),
-		),
 	]
 }
 

@@ -1,11 +1,9 @@
-//! The address a request is counted under, ported from `packages/app/src/server/client-address.ts`
-//! with its test cases: one spelling per address, the `OCTARR_TRUST_PROXY` list with networks, the
-//! socket peer unless it is a trusted proxy, then the nearest `X-Forwarded-For` hop from the right
-//! that isn't one.
+//! The address a request is counted under: one spelling per address, the `OCTARR_TRUST_PROXY` list
+//! with networks, the socket peer unless it is a trusted proxy, then the nearest `X-Forwarded-For`
+//! hop from the right that isn't one.
 //!
-//! The engine settles the address once and hands the web process exactly that one in
-//! `X-Forwarded-For`, so both must decide alike while the app can still run without the engine.
-//! Keep the two in step: a rule changed here changes there too.
+//! The engine settles the address once. Sign-in limits count under it, and the web process gets
+//! exactly that one in `X-Forwarded-For`.
 //!
 //! Trust matching puts every address and rule in IPv6 space (IPv4 as `::ffff:a.b.c.d`), the way
 //! `node:net`'s `BlockList` compares them, and masks off the host bits of a rule's network.

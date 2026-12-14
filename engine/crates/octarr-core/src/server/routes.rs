@@ -15,9 +15,10 @@ use subtle::ConstantTimeEq as _;
 use tokio::sync::watch;
 
 use super::RouteClass;
+use crate::auth::{self, Auth, Client, Session};
 use crate::config::{Config, Secret};
 use crate::metrics::{self, Registry};
-use crate::net::{Peer, forwarded_proto};
+use crate::net::Peer;
 use crate::proxy::{self, Upstream};
 use crate::supervisor::WebStatus;
 
@@ -32,6 +33,8 @@ pub struct ReadyCheck {
 /// What the engine's own routes and the proxy share.
 pub struct FrontDoor {
 	pub config: Arc<Config>,
+	/// Who may ask for what: the gate in front of everything but the health and metrics routes.
+	pub auth: Auth,
 	pub upstream: Upstream,
 	pub registry: Registry,
 	/// The web process's status, as its supervisor reports it.
@@ -49,14 +52,27 @@ impl FrontDoor {
 /// The engine's routes around `services`, the routes of everything else the engine answers
 /// itself; what none of them takes goes to the web process. `services` must not set a fallback of
 /// its own: there is one catch-all, and it is the proxy.
+///
+/// Everything but `/healthz`, `/readyz` and `/metrics` is behind the gate ([`auth::gate`]): a
+/// service's route is only reached by a request the gate let through, and asks who that is with
+/// the extractors of [`auth`].
 pub fn router(door: Arc<FrontDoor>, services: Router) -> Router {
+	let gated = Router::new()
+		.fallback(proxy)
+		.with_state(Arc::clone(&door))
+		.merge(auth::routes::routes(door.auth.clone()))
+		.merge(services)
+		.layer(axum::middleware::from_fn_with_state(
+			door.auth.clone(),
+			auth::gate,
+		));
+
 	Router::new()
 		.route("/healthz", get(healthz))
 		.route("/readyz", get(readyz))
 		.route("/metrics", get(metrics))
-		.fallback(proxy)
 		.with_state(door)
-		.merge(services)
+		.merge(gated)
 }
 
 /// The other end of the connection. A request that reached a handler without one (only a test
@@ -191,24 +207,32 @@ async fn metrics(State(door): State<Arc<FrontDoor>>, request: Request) -> Respon
 	RouteClass::METRICS.on(response)
 }
 
-/// Everything else: to the web process, with the client and the scheme the engine settled on, or
-/// the engine's own page while the web process is starting or restarting.
+/// Everything else: to the web process, with the client, the scheme and the user the gate settled
+/// on, or the engine's own page while the web process is starting or restarting.
 async fn proxy(State(door): State<Arc<FrontDoor>>, request: Request) -> Response<Body> {
+	// The web process has no such routes, and must never be asked for one on a visitor's behalf
+	if request.uri().path() == "/internal" || request.uri().path().starts_with("/internal/") {
+		return RouteClass::WEB.on(proxy::text(StatusCode::NOT_FOUND, "Not found\n"));
+	}
+
 	if !door.web_ready() {
 		return RouteClass::WEB.on(proxy::unavailable(StatusCode::SERVICE_UNAVAILABLE));
 	}
 
-	let peer = peer(&request);
-	let http = &door.config.http;
-	let client = http.trust_proxy.client_address_of(peer, request.headers());
-	let proto = forwarded_proto(
-		&http.trust_proxy,
-		peer,
-		request.headers(),
-		http.public_origin
-			.as_ref()
-			.is_some_and(crate::config::PublicOrigin::is_https),
+	// The gate put both there. A request that came around it (only a test can make that) is
+	// forwarded as a stranger's, signed out.
+	let client = request.extensions().get::<Client>().cloned();
+	let user = request
+		.extensions()
+		.get::<Session>()
+		.map(|session| auth::user_header(&session.user));
+	let (address, proto) = client.map_or_else(
+		|| (peer(&request).to_string(), "http"),
+		|client| (client.address, client.proto),
 	);
 
-	RouteClass::WEB.on(door.upstream.forward(request, &client, proto).await)
+	RouteClass::WEB.on(door
+		.upstream
+		.forward(request, &address, proto, user.as_deref())
+		.await)
 }

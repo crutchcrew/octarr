@@ -9,7 +9,7 @@ with Bun. `packages/ui` is the component library and the theme; `bun run stories
 site on port 6006.
 
 `engine/` is a Cargo workspace, the Rust side of octarr. `octarr-core` is the head (configuration,
-the front door, the database, jobs, the service registry), `octarr-tentacles` holds the clients for
+the front door, sign-in, the database, jobs, the service registry), `octarr-tentacles` holds the clients for
 the apps octarr reaches into, `octarr-healer` and `octarr-downloads` are services, and
 `octarr-engine` builds the `octarr` binary that wires them together. A service crate depends on
 `octarr-core` and `octarr-tentacles`, never on another service.
@@ -26,8 +26,9 @@ bun run build   # the app build
 bun run fix     # formats and applies safe lint fixes; review the diff
 ```
 
-`bun run e2e` in `packages/app` builds the app and runs the Playwright suite against it on an empty
-database. Run it after a change to pages, the middleware or anything under `src/server/auth`.
+`bun run e2e` in `packages/app` builds the app and the engine and runs the Playwright suite through
+the engine on an empty database. Run it after a change to pages, the middleware or anything under
+`engine/crates/octarr-core/src/auth`.
 
 After a change under `engine/`, run these there:
 

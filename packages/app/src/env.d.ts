@@ -3,15 +3,12 @@
 /// <reference types="bun" />
 /// <reference types="vite/client" />
 
-import type { ResolvedSession } from './server/auth/sessions'
-import type { User } from './server/auth/users'
+import type { User } from './server/engine'
 
 declare global {
 	namespace App {
 		interface Locals {
-			/** Whether browsers reach the site over HTTPS. */
-			secure: boolean
-			session: ResolvedSession | null
+			/** Who the engine says is signed in. */
 			user: User | null
 		}
 	}

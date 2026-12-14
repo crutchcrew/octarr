@@ -171,6 +171,7 @@ fn the_child_listens_on_loopback_behind_the_engine() {
 			("OCTARR_DATABASE_PATH", "/var/lib/octarr/engine.db"),
 			("OCTARR_BACKUP_DIR", "/var/backups/octarr"),
 			("OCTARR_METRICS_TOKEN", "0123456789abcdef0123456789abcdef"),
+			("OCTARR_SETUP_TOKEN", "a-setup-code"),
 		]
 		.into_iter()
 		.collect::<Env>(),
@@ -191,19 +192,15 @@ fn the_child_listens_on_loopback_behind_the_engine() {
 			("OCTARR_ENGINE_URL", "http://127.0.0.1:8080".to_owned()),
 			("OCTARR_HOST", "127.0.0.1".to_owned()),
 			("OCTARR_PORT", "8081".to_owned()),
-			("OCTARR_TRUST_PROXY", "127.0.0.1,::1".to_owned()),
-			("OCTARR_DATA_DIR", "/srv/octarr/state".to_owned()),
-			// The app's own file, wherever the engine's database is
-			(
-				"OCTARR_DATABASE_PATH",
-				"/srv/octarr/state/accounts.db".to_owned()
-			),
 		]
 	);
+	// It keeps no state and decides nothing, so it gets neither the database nor a code to check
 	assert_eq!(
 		WITHHELD,
 		[
 			"OCTARR_METRICS_TOKEN",
+			"OCTARR_SETUP_TOKEN",
+			"OCTARR_DATABASE_PATH",
 			"OCTARR_BACKUP_DIR",
 			"OCTARR_BACKUP_KEEP"
 		]

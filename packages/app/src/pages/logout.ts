@@ -1,10 +1,12 @@
 import type { APIContext } from 'astro'
 
-import { signOut } from '#/server/auth'
+import { engine, moved } from '#/server/engine'
 
 /* A post only: a link or an image on another page must not be able to sign anyone out. */
-export function POST({ cookies, locals, redirect }: APIContext): Response {
-	signOut(cookies, locals.session?.id ?? null)
+export async function POST({ request }: APIContext): Promise<Response> {
+	const outcome = await engine().signOut(request)
 
-	return redirect('/login', 303)
+	return outcome.ok
+		? moved(outcome)
+		: new Response(`${outcome.message}\n`, { status: outcome.status })
 }

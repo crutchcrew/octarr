@@ -7,8 +7,8 @@ import { PasswordInput } from '@octarr/ui/password-input'
 
 import Auth from '#/layouts/auth.astro'
 import { field } from '#/lib/form'
-import { setUp } from '#/server/auth'
-import { PASSWORD_MIN_LENGTH } from '#/server/auth/password'
+import { PASSWORD_MIN_LENGTH } from '#/lib/limits'
+import { engine, moved } from '#/server/engine'
 
 let error: string | null = null
 
@@ -19,14 +19,15 @@ if (Astro.request.method === 'POST') {
 
 	username = field(form, 'username').trim()
 
-	const outcome = await setUp(
-		{ cookies: Astro.cookies, request: Astro.request, secure: Astro.locals.secure },
-		{ username, password: field(form, 'password'), code: field(form, 'code') },
-	)
+	const outcome = await engine().setUp(Astro.request, {
+		code: field(form, 'code'),
+		username,
+		password: field(form, 'password'),
+	})
 
 	if (outcome.ok) {
 		// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
-		return Astro.redirect('/', 303)
+		return moved(outcome)
 	}
 
 	error = outcome.message

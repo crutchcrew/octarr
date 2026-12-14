@@ -11,7 +11,7 @@
 		"dev": "bun run --filter @octarr/app dev",
 		"fix": "vp check --fix",
 		"prepare": "vp config --no-agent",
-		"start": "bun run --filter @octarr/app start",
+		"start": "cargo run --release --locked --manifest-path engine/Cargo.toml -p octarr-engine",
 		"stories": "bun run --filter @octarr/ui dev",
 		"test": "vp run -r test"
 	},

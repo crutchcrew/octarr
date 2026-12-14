@@ -3,11 +3,12 @@
 
 use std::time::Duration;
 
+use octarr_core::auth::Auth;
 use octarr_core::config::Storage;
 use octarr_core::db::Database;
 use octarr_core::jobs::{
 	Job, JobEvent, JobEventKind, JobSnapshot, JobsHandle, Outcome, RunRetention, Runner,
-	db_maintenance, job_runs_prune,
+	db_maintenance, job_runs_prune, sessions_sweep,
 };
 use octarr_core::log;
 use octarr_core::metrics::{Counter, Gauge, RegisterError, Registry};
@@ -121,11 +122,13 @@ fn log_event(event: &JobEvent) {
 }
 
 /// Registers the head's jobs and those of `services`, and starts their schedules: the daily
-/// backup and upkeep of the database, and the pruning of the runs on record.
+/// backup and upkeep of the database, the pruning of the runs on record, and the sweep of the
+/// sessions and passkey challenges that have expired.
 ///
 /// The error is one line for the log.
 pub async fn start(
 	db: &Database,
+	auth: &Auth,
 	storage: &Storage,
 	registry: &Registry,
 	services: Vec<Job>,
@@ -135,6 +138,7 @@ pub async fn start(
 	let heads = [
 		db_maintenance(db.clone(), storage.backup_dir.clone(), storage.backups_kept),
 		job_runs_prune(db.clone(), RunRetention::default()),
+		sessions_sweep(auth.clone()),
 	];
 
 	for job in heads.into_iter().chain(services) {

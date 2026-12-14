@@ -75,8 +75,13 @@ const CREATE_MIGRATIONS_TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_migrati
 ) STRICT, WITHOUT ROWID";
 
 /// The head's own set.
-pub(crate) const CORE: MigrationSet =
-	MigrationSet::new(CORE_OWNER, &[crate::migration!("migrations/0001_init.sql")]);
+pub(crate) const CORE: MigrationSet = MigrationSet::new(
+	CORE_OWNER,
+	&[
+		crate::migration!("migrations/0001_init.sql"),
+		crate::migration!("migrations/0002_auth.sql"),
+	],
+);
 
 /// Embeds one migration file, by its path relative to the file that calls the macro.
 ///
