@@ -16,8 +16,6 @@ use crate::health::TentacleId;
 use crate::http::{Error, or_default};
 use crate::time::from_unix_seconds;
 
-use super::NO_CATEGORY;
-
 /// The fields of a torrent the list asks for. `torrent_get` answers only what it is asked.
 pub(super) const LIST_FIELDS: [&str; 25] = [
 	"added_date",
@@ -265,8 +263,7 @@ impl Torrent {
 
 	/// The torrent as a transfer of `client`.
 	///
-	/// - The category is the first label, unless that label is [`NO_CATEGORY`]. Transmission has
-	///   labels, not categories.
+	/// - The category is the first label. Transmission has labels, not categories.
 	/// - The seeds and peers connected are not in what the list asks for. They are counted from
 	///   the peers when the torrent was asked for with them.
 	/// - Whether it was started past the queue is not something the RPC tells.
@@ -317,12 +314,7 @@ impl Torrent {
 			ratio: self
 				.upload_ratio
 				.filter(|ratio| ratio.is_finite() && *ratio >= 0.0),
-			category: self
-				.labels
-				.into_iter()
-				.next()
-				.filter(|label| label != NO_CATEGORY)
-				.and_then(filled),
+			category: self.labels.into_iter().next().and_then(filled),
 			save_path: filled(self.download_dir),
 			added: from_unix_seconds(self.added_date),
 			completed: from_unix_seconds(self.done_date),

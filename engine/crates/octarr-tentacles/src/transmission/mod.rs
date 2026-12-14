@@ -25,11 +25,11 @@
 //!   wrote reads as a category here and what octarr writes is one to them. A label is not
 //!   registered anywhere and brings no save path.
 //! - Setting a category replaces the first label and keeps the others. Clearing it takes the
-//!   first label away, and the others stay. With others left, the first of them would then
-//!   read as the category, so the label [`NO_CATEGORY`] is put in the first place: it reads as
-//!   no category, and the next category that is set replaces it. A torrent that only another
-//!   program labelled is read by the same rule: its first label is its category, and the trait
-//!   does not show the others.
+//!   first label away when it is the only one. With others left, the first of them would then
+//!   read as the category, and no label could say "none": any name is one another program or
+//!   the user can give a torrent too. So clearing the category of a transfer with other labels
+//!   is refused, and nothing is written. A torrent that only another program labelled is read
+//!   by the same rule: its first label is its category, and the trait does not show the others.
 //! - It starts a transfer past the queue once (`torrent_start_now`), and keeps no flag that could
 //!   be read back or cleared. So force start is a capability it does not have.
 //! - It does not say that a torrent is being moved, and it has no interface it is bound to.
@@ -73,14 +73,6 @@ const RPC_VERSIONS: VersionRange = VersionRange {
 	min: &[6],
 	below: &[7],
 };
-
-/// The label in the first place of a transfer that has no category and has other labels.
-///
-/// A category is the first label, so a transfer whose category was cleared while it had other
-/// labels would read as being in the first of those. This label holds the place: it reads as no
-/// category, a category that is set replaces it, and it is never put on a transfer without
-/// other labels. It cannot be set as a category.
-pub const NO_CATEGORY: &str = "octarr-no-category";
 
 /// The first RPC version, as the number that counted them, with `sequential_download`.
 const RPC_WITH_SEQUENTIAL: i64 = 18;
@@ -557,20 +549,25 @@ impl DownloadClient for Transmission {
 					body: "no such transfer".to_owned(),
 				});
 			};
-			// The first label is the category, or the mark of none, and goes either way
-			let others: Vec<String> = torrent
+			let mut others = torrent
 				.labels
 				.into_iter()
 				.skip(1)
-				.filter(|label| Some(label.as_str()) != category && label != NO_CATEGORY)
+				.filter(|label| Some(label.as_str()) != category)
+				.peekable();
+
+			// Without its first label the transfer would read as being in the next one
+			if category.is_none() && others.peek().is_some() {
+				return Err(Error::Unsupported(
+					"Transmission cannot clear the category of a transfer with other labels",
+				));
+			}
+
+			let labels: Vec<String> = category
+				.map(str::to_owned)
+				.into_iter()
+				.chain(others)
 				.collect();
-			// With no category and other labels left, the first of them would read as one
-			let first = match category {
-				None if others.is_empty() => None,
-				None => Some(NO_CATEGORY),
-				category => category,
-			};
-			let labels: Vec<String> = first.map(str::to_owned).into_iter().chain(others).collect();
 
 			self.act(
 				permit,
@@ -684,18 +681,11 @@ fn hash_of(id: &TransferId) -> Result<String, Error> {
 }
 
 /// A category as a label the daemon keeps as it is written. It strips a label's ends and refuses
-/// one with a comma, so such a category would never read back. Neither would the label that
-/// says a transfer has none.
+/// one with a comma, so such a category would never read back.
 fn label_of(category: &str) -> Result<&str, Error> {
 	if category.is_empty() || category != category.trim() || category.contains(',') {
 		return Err(Error::Invalid(
 			"a Transmission label has no comma and no space at its ends",
-		));
-	}
-
-	if category == NO_CATEGORY {
-		return Err(Error::Invalid(
-			"this label is the one that says a transfer has no category",
 		));
 	}
 

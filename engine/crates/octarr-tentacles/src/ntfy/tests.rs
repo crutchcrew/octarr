@@ -130,17 +130,6 @@ impl Rig {
 			.await
 	}
 
-	/// A tentacle that takes its address for ntfy's without asking, for a test on the paused
-	/// clock. That clock can jump to a deadline before a socket event arrives, and the health
-	/// check before the message would be one more exchange that can lose that race. The proof
-	/// has tests of its own.
-	fn proved(&self) -> Result<Ntfy, Error> {
-		let ntfy = self.ntfy()?;
-		ntfy.base.client().set_channel_proved(true);
-
-		Ok(ntfy)
-	}
-
 	/// Probes on a tentacle of its own and returns the class of the failure the health shows.
 	async fn probe(&self, deadline: Instant) -> Result<Option<ErrorClass>, Error> {
 		let health = self.ntfy()?.probe(deadline).await;
@@ -655,28 +644,31 @@ async fn an_address_that_is_not_ntfy_s_is_sent_no_message() -> TestResult {
 	Ok(())
 }
 
-/// The proof is kept while messages arrive, and thrown away by one that fails: another app may
-/// answer at the address by then.
+/// Nothing is remembered from one message to the next. An address that was ntfy's and is
+/// another app's now is asked again, and is sent no message.
 #[tokio::test]
-async fn the_proof_is_kept_until_a_message_fails_and_is_asked_for_again() -> TestResult {
+async fn every_message_asks_first_so_an_address_that_changed_hands_is_sent_none() -> TestResult {
 	let rig = Rig::start().await?;
 	let ntfy = rig.ntfy()?;
 	let message = Message::new("Example Pilot is ready");
-	let proofs = || rig.mock.requests_to("/v1/health").len();
 
 	ntfy.publish(&topic()?, &message, far()).await?;
 	ntfy.publish(&topic()?, &message, far()).await?;
-	let kept = proofs();
-	rig.mock.inject_times("/", Fault::ServerError(502), 1);
-	let failed = ntfy.publish(&topic()?, &message, far()).await;
-	let after_failure = proofs();
-	ntfy.publish(&topic()?, &message, far()).await?;
-	let asked_again = proofs();
-	ntfy.publish(&topic()?, &message, far()).await?;
+	// From here on the address answers the health check as an app that is not ntfy does
+	rig.mock.inject("/v1/health", Fault::MalformedJson);
+	let after = ntfy.publish(&topic()?, &message, far()).await;
 
-	assert!(failed.is_err(), "{failed:?}");
-	assert_eq!((kept, after_failure, asked_again, proofs()), (1, 1, 2, 2));
-	assert_eq!(rig.mock.state().messages.len(), 4);
+	assert_eq!(
+		after,
+		Err(Error::Decode(
+			"the answer was not the one ntfy gives".to_owned()
+		))
+	);
+	assert_eq!(rig.mock.requests_to("/v1/health").len(), 3);
+	assert_eq!(rig.mock.requests_to("/").len(), 2);
+	assert_eq!(rig.mock.notifications().len(), 2);
+	assert_eq!(rig.mock.state().messages.len(), 2);
+	assert_eq!(rig.connector.audit().snapshot().notifications_sent(), 2);
 	Ok(())
 }
 
@@ -756,7 +748,7 @@ async fn injected_malformed_json_is_decode_with_nothing_of_the_answer() -> TestR
 async fn an_injected_timeout_is_timeout_at_the_deadline_and_the_message_is_sent_once() -> TestResult
 {
 	let rig = Rig::start().await?;
-	let ntfy = rig.proved()?;
+	let ntfy = rig.ntfy()?;
 	rig.mock.inject("/", Fault::Timeout);
 	let (topic, message) = marked()?;
 	let started = Instant::now();
@@ -783,7 +775,7 @@ async fn an_injected_timeout_is_timeout_at_the_deadline_and_the_message_is_sent_
 #[tokio::test(start_paused = true)]
 async fn an_injected_slow_body_is_cut_off_at_the_deadline() -> TestResult {
 	let rig = Rig::start().await?;
-	let ntfy = rig.proved()?;
+	let ntfy = rig.ntfy()?;
 	rig.mock
 		.inject("/", Fault::SlowBody(Duration::from_secs(60)));
 

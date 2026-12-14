@@ -740,7 +740,6 @@ async fn counts_a_notification_apart_from_the_writes() -> TestResult {
 	let server = Server::replying(OK_JSON).await?;
 	let connector = Connector::new()?;
 	let ntfy = connector.client(TentacleId::new(Kind::Ntfy, "main"), server.settings()?);
-	ntfy.set_channel_proved(true);
 
 	ntfy.send(Request::notify(Method::POST, "/"), far()).await?;
 
@@ -789,8 +788,6 @@ async fn only_a_notification_channel_sends_a_notification() -> TestResult {
 	] {
 		let client = connector.client(TentacleId::new(kind, "main"), server.settings()?);
 		let request = Request::notify(Method::POST, "/api/v3/command");
-		// Proof that the address is a channel's does not make another kind one
-		client.set_channel_proved(true);
 
 		refused.push(client.send(request, far()).await);
 		// Refused before the breaker and the wire: the client learned nothing about the app
@@ -1186,14 +1183,16 @@ async fn a_media_browser_credential_is_scrubbed_as_it_is_and_as_the_header_carri
 	Ok(())
 }
 
-/// An app that repeats a URL or a header in an error can write the credential percent-encoded,
-/// with the hex digits in either case. Every kind of credential comes out in each of those
-/// forms, and before the text is cut.
+/// An app that repeats a URL, a form or a JSON body in an error writes the credential as that
+/// one spells it: percent-encoded with the hex digits in either case, with a plus for a space,
+/// or escaped as a JSON writer escapes it. Every kind of credential comes out in each of those
+/// spellings, and before the text is cut.
 #[tokio::test]
-async fn every_kind_of_credential_is_scrubbed_as_it_is_and_percent_encoded() -> TestResult {
-	// A secret with bytes that percent-encoding changes
-	let secret = "zq7/s3cret+key=&x y";
-	let forms = |raw: &str| -> Vec<String> {
+async fn every_kind_of_credential_is_scrubbed_however_an_app_spells_it() -> TestResult {
+	// A secret with what each spelling changes: a quote, a backslash, a slash, a space and a
+	// control character. It is still one a header can hold
+	let secret = "zq7/s3\"cret\\+key=&x y\tz9";
+	let forms = |raw: &str| -> Result<Vec<String>, serde_json::Error> {
 		let encoded = |upper: bool| -> String {
 			raw.bytes()
 				.map(|byte| match byte {
@@ -1205,8 +1204,30 @@ async fn every_kind_of_credential_is_scrubbed_as_it_is_and_percent_encoded() -> 
 				})
 				.collect()
 		};
+		// As `serde_json` writes it, without the quotes around it
+		let json = serde_json::to_string(raw)?;
+		let json = json.trim_matches('"').to_owned();
+		// As a writer that escapes more than it has to writes it
+		let escaped: String = raw
+			.chars()
+			.map(|c| match c {
+				'"' | '\\' | '\t' => format!("\\u{:04X}", u32::from(c)),
+				'/' | '=' => format!("\\u{:04x}", u32::from(c)),
+				_ => c.to_string(),
+			})
+			.collect();
 
-		vec![raw.to_owned(), encoded(true), encoded(false)]
+		Ok(vec![
+			raw.to_owned(),
+			encoded(true),
+			encoded(false),
+			// A form
+			encoded(true).replace("%20", "+"),
+			encoded(false).replace("%20", "+"),
+			json.replace('/', "\\/"),
+			json,
+			escaped,
+		])
 	};
 	let token = {
 		use base64::Engine as _;
@@ -1217,7 +1238,7 @@ async fn every_kind_of_credential_is_scrubbed_as_it_is_and_percent_encoded() -> 
 		(
 			"bearer",
 			Credential::Bearer(Secret::new(secret)),
-			forms(secret),
+			forms(secret)?,
 		),
 		(
 			"header",
@@ -1225,12 +1246,12 @@ async fn every_kind_of_credential_is_scrubbed_as_it_is_and_percent_encoded() -> 
 				name: "x-api-key",
 				value: Secret::new(secret),
 			},
-			forms(secret),
+			forms(secret)?,
 		),
 		(
 			"media browser",
 			Credential::MediaBrowser(Secret::new(secret)),
-			forms(secret),
+			forms(secret)?,
 		),
 		(
 			"basic",
@@ -1238,7 +1259,7 @@ async fn every_kind_of_credential_is_scrubbed_as_it_is_and_percent_encoded() -> 
 				user: "octarr".to_owned(),
 				password: Secret::new(secret),
 			},
-			[forms(secret), forms(&token)].concat(),
+			[forms(secret)?, forms(&token)?].concat(),
 		),
 	];
 	// The lower-case form starts five characters before the place where the body is cut
@@ -1263,7 +1284,7 @@ async fn every_kind_of_credential_is_scrubbed_as_it_is_and_percent_encoded() -> 
 		rows.push((kind, forms.len(), cut, redacted));
 	}
 
-	// The token of a user and a password has bytes that percent-encoding changes too
+	// The token of a user and a password has bytes that the spellings change too
 	assert!(token.ends_with('='), "{token}");
 	for (kind, forms, cut, redacted) in rows {
 		assert_eq!(
@@ -1283,14 +1304,16 @@ async fn every_kind_of_credential_is_scrubbed_as_it_is_and_percent_encoded() -> 
 	Ok(())
 }
 
-/// A response's headers and body are what an app sent, and an app can repeat a credential in
-/// either. Its `Debug` output says how the exchange ended and no more, and only a header the
-/// request asked for is kept at all.
+/// A response's headers and body are what an app sent, and an app can repeat a secret in any
+/// of them, the content type too, and not only the credential octarr could take out. Its
+/// `Debug` output says how the exchange ended and no more, and only a header the request asked
+/// for is kept at all.
 #[tokio::test]
 async fn a_response_prints_neither_its_headers_nor_its_body() -> TestResult {
 	let reply: &'static str = Box::leak(
 		format!(
-			"HTTP/1.1 200 OK\r\ncontent-type: application/json; echo={KEY}\r\nx-echo: {KEY}\r\n\
+			"HTTP/1.1 200 OK\r\ncontent-type: application/json; echo=zq7-another-secret\r\n\
+			 x-echo: {KEY}\r\n\
 			 set-cookie: session={KEY}\r\nx-wanted: abc123\r\nconnection: close\r\n\r\n\
 			 {{\"key\":\"{KEY}\"}}"
 		)
@@ -1306,10 +1329,7 @@ async fn a_response_prints_neither_its_headers_nor_its_body() -> TestResult {
 	let length = response.body.len();
 	assert_eq!(
 		format!("{response:?}"),
-		format!(
-			"Response {{ status: 200, length: {length}, content_type: \
-			 Some(\"application/json; echo=[redacted]\"), .. }}"
-		)
+		format!("Response {{ status: 200, length: {length}, .. }}")
 	);
 	assert_eq!(response.header("x-wanted"), Some("abc123"));
 	assert_eq!(response.header("X-Wanted"), Some("abc123"));

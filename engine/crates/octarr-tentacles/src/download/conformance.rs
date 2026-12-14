@@ -230,8 +230,8 @@ fn ensure(holds: bool, what: impl FnOnce() -> String) -> Outcome {
 	}
 }
 
-/// The name of the check that a cleared category leaves none.
-const CLEAR_CATEGORY: &str = "clearing a category leaves none and keeps the other labels";
+/// The name of the check that a cleared category leaves none, or is refused.
+const CLEAR_CATEGORY: &str = "clearing a category beside other labels leaves none or is refused";
 
 /// Why a run against a real client leaves [`CLEAR_CATEGORY`] out.
 const CLEAR_CATEGORY_NEEDS: &str = "a label beside a category is put on a transfer through the client's own interface, and the fixture of a real client has the trait alone";
@@ -799,9 +799,11 @@ impl Suite<'_> {
 		Ok(())
 	}
 
-	/// Checks that a transfer taken out of its category has none afterwards, whatever else it
-	/// carries, and that what it carries beside the category stays through that and through
-	/// the next category it is given.
+	/// Checks the two answers a client may give when the category of a transfer that carries
+	/// more beside it is cleared: no category afterwards, or a refusal that sent no write. Either
+	/// way what the transfer carries beside the category is still on it.
+	///
+	/// A fixture that cannot see what it would take to tell is a skip: nothing was verified.
 	async fn clear_category(&self) -> Outcome {
 		if !self.caps().await?.categories {
 			return Err(Stop::Skip("the client has no categories".to_owned()));
@@ -818,28 +820,51 @@ impl Suite<'_> {
 		let in_category = |found: Option<&Transfer>| {
 			found.is_some_and(|transfer| transfer.category.as_deref() == Some(&category))
 		};
-		let kept = async |after: &str| match self.fixture.labels_kept(&id).await {
-			Some(false) => fail(format!("{after} took the other labels with it")),
-			_ => Ok(()),
-		};
 
 		self.until(&id, "the category never showed", in_category)
 			.await?;
-		self.client
+		let before = self.fixture.writes_seen();
+		let cleared = self
+			.client
 			.set_category(self.permit, &id, "", self.deadline())
-			.await?;
-		self.until(&id, "the category was never cleared", |found| {
-			found.is_some_and(|transfer| transfer.category.is_none())
-		})
-		.await?;
-		kept("clearing the category").await?;
-		self.client
-			.set_category(self.permit, &id, &category, self.deadline())
-			.await?;
-		self.until(&id, "the category never came back", in_category)
-			.await?;
+			.await;
 
-		kept("setting the category again").await
+		match (cleared, before, self.fixture.writes_seen()) {
+			(Ok(()), ..) => {
+				self.until(&id, "the category was never cleared", |found| {
+					found.is_some_and(|transfer| transfer.category.is_none())
+				})
+				.await?;
+			}
+			(Err(Error::Unsupported(_)), Some(before), Some(after)) => {
+				ensure(after == before, || {
+					format!(
+						"the refused clearing sent {} write(s)",
+						after.saturating_sub(before)
+					)
+				})?;
+				self.until(
+					&id,
+					"the refused clearing changed the category",
+					in_category,
+				)
+				.await?;
+			}
+			(Err(Error::Unsupported(_)), ..) => {
+				return Err(Stop::Skip(
+					"the fixture cannot see whether the refused clearing sent a write".to_owned(),
+				));
+			}
+			(Err(error), ..) => return Err(error.into()),
+		}
+
+		match self.fixture.labels_kept(&id).await {
+			Some(true) => Ok(()),
+			Some(false) => fail("clearing the category took the other labels with it"),
+			None => Err(Stop::Skip(
+				"the fixture cannot see whether the other labels stayed".to_owned(),
+			)),
+		}
 	}
 
 	/// Checks that a transfer that was added shows in the list.

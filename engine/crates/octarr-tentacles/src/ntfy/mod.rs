@@ -16,8 +16,10 @@
 //! The kind alone would leave a hole: the address in the settings could be any app's, and a
 //! message would then be a `POST` to that app with no permit. So no message leaves until the
 //! address has answered ntfy's health check with ntfy's own answer, a JSON object that says
-//! `healthy`. [`Ntfy::publish`] asks first when that is not known, the probe renews it, and a
-//! message that fails or is dropped on its way throws it away: the next one asks again.
+//! `healthy`. [`Ntfy::publish`] asks before every message and remembers nothing, so an address
+//! that another app has taken over is found by the next message's check. Nothing ties the check
+//! and the message to one destination, which HTTP cannot do without a credential from ntfy: an
+//! address that changes hands between the two still gets that one message.
 //!
 //! # What a message holds stays in it
 //!
@@ -118,8 +120,10 @@ impl Ntfy {
 	/// not show at all. A message with a sequence id is safe to send again, where the server
 	/// and the apps know sequence ids: it replaces itself.
 	///
-	/// The message leaves only for an address that has answered the health check as ntfy does.
-	/// When that is not known, the health check is asked first, and its error is this call's.
+	/// The message leaves only for an address that has just answered the health check as ntfy
+	/// does. The check is asked first, every time, and its error is this call's. The two are
+	/// separate requests, which HTTP cannot tie to one destination without a credential from
+	/// ntfy, so the time between them is what the check does not cover.
 	///
 	/// # Errors
 	///
@@ -135,9 +139,7 @@ impl Ntfy {
 		let client = self.base.client();
 		let request = Request::notify(Method::POST, "/").json(&message.wire(topic)?);
 
-		if !client.channel_proved() {
-			self.healthy(deadline).await?;
-		}
+		self.healthy(deadline).await?;
 
 		client
 			.json(request, deadline)
@@ -151,7 +153,8 @@ impl Ntfy {
 	/// body, and is sent no message.
 	async fn healthy(&self, deadline: Instant) -> Result<(), Error> {
 		let client = self.base.client();
-		let answer = client
+
+		client
 			.run(
 				Request::get("/v1/health"),
 				deadline,
@@ -160,11 +163,8 @@ impl Ntfy {
 					Err(_) => Err(Error::Decode(String::new())),
 				},
 			)
-			.await;
-
-		client.set_channel_proved(answer.is_ok());
-
-		answer.map_err(|error| quiet(client, error))
+			.await
+			.map_err(|error| quiet(client, error))
 	}
 }
 

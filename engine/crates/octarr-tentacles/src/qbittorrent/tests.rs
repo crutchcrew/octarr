@@ -1127,6 +1127,9 @@ const BESIDE_THE_CATEGORY: [&str; 2] = ["kept-one", "kept-two"];
 struct MockFixture<'a> {
 	mock: &'a MockQBittorrent,
 	next: AtomicU32,
+	/// Whether it can see the tags of a transfer. Every fixture of a mock can: this is how a
+	/// test stands in for one that cannot.
+	sees_tags: bool,
 }
 
 impl<'a> MockFixture<'a> {
@@ -1134,6 +1137,7 @@ impl<'a> MockFixture<'a> {
 		Self {
 			mock,
 			next: AtomicU32::new(5000),
+			sees_tags: true,
 		}
 	}
 }
@@ -1204,6 +1208,7 @@ impl Fixture for MockFixture<'_> {
 			.mock
 			.state()
 			.torrent(id.as_str())
+			.filter(|_| self.sees_tags)
 			.map(|torrent| torrent.tags == BESIDE_THE_CATEGORY);
 
 		Box::pin(async move { kept })
@@ -1248,6 +1253,43 @@ async fn passes_the_conformance_suite() -> TestResult {
 	Ok(())
 }
 
+/// The client clears the category and the fixture cannot see what else the transfer carries.
+/// Nothing was verified then, so the check is a skip with its reason, never a pass.
+#[tokio::test]
+async fn a_fixture_that_cannot_see_the_other_labels_is_a_skip_and_not_a_pass() -> TestResult {
+	let rig = Rig::with(QBittorrentState::new(KEY)).await?;
+	let client = rig.client(no_cache())?;
+	let fixture = MockFixture {
+		sees_tags: false,
+		..MockFixture::new(&rig.mock)
+	};
+
+	let report = conformance::run(
+		&client,
+		&fixture,
+		&rig.permit,
+		conformance::Options::default(),
+	)
+	.await;
+
+	let skipped: Vec<(&str, &Verdict)> = report
+		.skipped()
+		.iter()
+		.map(|check| (check.name, &check.verdict))
+		.collect();
+	assert_eq!(report.failures().len(), 0, "\n{report}");
+	assert_eq!(
+		skipped,
+		[(
+			"clearing a category beside other labels leaves none or is refused",
+			&Verdict::Skipped("the fixture cannot see whether the other labels stayed".to_owned())
+		)],
+		"\n{report}"
+	);
+	assert_eq!(report.passed().len(), 28, "\n{report}");
+	Ok(())
+}
+
 #[tokio::test]
 async fn passes_the_conformance_suite_as_a_build_that_can_do_less() -> TestResult {
 	let mut state = QBittorrentState::new(KEY);
@@ -1279,7 +1321,7 @@ async fn passes_the_conformance_suite_as_a_build_that_can_do_less() -> TestResul
 	assert_eq!(
 		skipped,
 		[(
-			"clearing a category leaves none and keeps the other labels",
+			"clearing a category beside other labels leaves none or is refused",
 			&Verdict::Skipped("the client has no categories".to_owned())
 		)],
 		"\n{report}"

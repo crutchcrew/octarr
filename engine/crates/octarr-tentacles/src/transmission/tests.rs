@@ -973,10 +973,11 @@ async fn a_category_is_the_first_label_and_the_other_labels_stay() -> TestResult
 	Ok(())
 }
 
-/// The trait promises no category after one is cleared. With other labels left, the first of
-/// them would read as the category, so a label that says "none" holds the first place.
+/// The trait promises no category after one is cleared, or a refusal that changes nothing. With
+/// other labels left the first of them would read as the category, and no label can say "none"
+/// where every program writes labels. So that clearing is refused, and nothing is written.
 #[tokio::test]
-async fn a_cleared_category_reads_as_none_and_the_other_labels_stay() -> TestResult {
+async fn clearing_a_category_beside_other_labels_is_refused_and_writes_nothing() -> TestResult {
 	let rig = Rig::start().await?;
 	let client = rig.client(no_cache())?;
 	let permit = &rig.permit;
@@ -992,52 +993,47 @@ async fn a_cleared_category_reads_as_none_and_the_other_labels_stay() -> TestRes
 		foreign.labels = vec!["tv-example".to_owned()];
 	}
 
+	let refused = client.set_category(permit, &id(1), "", far()).await;
+	let after_refusal = (
+		rig.mock.writes().len(),
+		rig.labels_of(1),
+		category_of(&client.list(far()).await?, 1)?,
+	);
 	let foreign = category_of(&client.list(far()).await?, 2)?;
-	client.set_category(permit, &id(1), "", far()).await?;
-	let cleared = (
-		rig.labels_of(1),
-		category_of(&client.list(far()).await?, 1)?,
-	);
-	client.set_category(permit, &id(1), "", far()).await?;
-	let cleared_twice = rig.labels_of(1);
-	client
-		.set_category(permit, &id(1), "example", far())
-		.await?;
-	let set_again = (
-		rig.labels_of(1),
-		category_of(&client.list(far()).await?, 1)?,
-	);
 	client.set_category(permit, &id(2), "", far()).await?;
 	let alone = (
 		rig.labels_of(2),
 		category_of(&client.list(far()).await?, 2)?,
 	);
-	let reserved = client
-		.set_category(permit, &id(2), NO_CATEGORY, far())
-		.await;
-	let options = AddOptions {
-		category: Some(NO_CATEGORY.to_owned()),
-		..AddOptions::default()
-	};
-	let added = client
-		.add_magnet(permit, &magnet(900), &options, far())
-		.await;
+	// No name is kept back to mean "none": this one is a category like any other
+	client
+		.set_category(permit, &id(1), "octarr-no-category", far())
+		.await?;
+	let named = (
+		rig.labels_of(1),
+		category_of(&client.list(far()).await?, 1)?,
+	);
 
-	assert_eq!(foreign.as_deref(), Some("tv-example"));
-	assert_eq!(cleared, (labels(&[NO_CATEGORY, "second", "third"]), None));
-	assert_eq!(cleared_twice, [NO_CATEGORY, "second", "third"]);
+	assert!(matches!(refused, Err(Error::Unsupported(_))), "{refused:?}");
 	assert_eq!(
-		set_again,
+		after_refusal,
 		(
-			labels(&["example", "second", "third"]),
-			Some("example".to_owned())
+			0,
+			labels(&["first", "second", "third"]),
+			Some("first".to_owned())
 		)
 	);
-	// With no other label there is nothing to keep apart, and no label is left behind
+	assert_eq!(foreign.as_deref(), Some("tv-example"));
+	// With no other label there is nothing that could read as the category afterwards
 	assert_eq!(alone, (Vec::new(), None));
-	assert!(matches!(reserved, Err(Error::Invalid(_))));
-	assert!(matches!(added, Err(Error::Invalid(_))));
-	assert_eq!(rig.mock.writes().len(), 4);
+	assert_eq!(
+		named,
+		(
+			labels(&["octarr-no-category", "second", "third"]),
+			Some("octarr-no-category".to_owned())
+		)
+	);
+	assert_eq!(rig.mock.writes().len(), 2);
 	Ok(())
 }
 
@@ -1758,7 +1754,7 @@ async fn a_run_for_a_real_client_names_the_checks_it_leaves_out() -> TestResult 
 			"a transfer being moved reads as moving",
 			"a transfer with an error reads as error",
 			"a transfer without its files reads as missing_files",
-			"clearing a category leaves none and keeps the other labels",
+			"clearing a category beside other labels leaves none or is refused",
 		],
 		"\n{report}"
 	);

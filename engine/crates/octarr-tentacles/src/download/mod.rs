@@ -443,6 +443,11 @@ pub trait DownloadClient: Tentacle {
 
 	/// Puts a transfer in a category, or in none when `category` is empty. Needs
 	/// [`Capabilities::categories`].
+	///
+	/// Clearing has two answers and no third: the transfer is in no category afterwards, or
+	/// the call is refused with [`Error::Unsupported`] and has changed nothing. A client whose
+	/// categories are labels refuses for a transfer that carries more labels, because the next
+	/// of them would read as its category.
 	fn set_category<'a>(
 		&'a self,
 		permit: &'a WritePermit,
