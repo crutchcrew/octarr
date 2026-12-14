@@ -61,20 +61,41 @@ function moment(
 	return date.getTime() + (leap ? 1000 : 0)
 }
 
+/* Whether one date, written as its fields from the year down, comes before another or with it. */
+function notAfter(date: readonly number[], other: readonly number[]): boolean {
+	const differs = date.findIndex((field, index) => field !== other[index])
+
+	return differs === -1 || (date[differs] ?? 0) < (other[differs] ?? 0)
+}
+
 /*
  * An RFC 850 date's two-digit year: the latest year with those digits that is not more than 50
- * years ahead of `now`, timestamp against timestamp (RFC 9110, section 5.6.7).
+ * years ahead of `now`, the date as written against that moment (RFC 9110, section 5.6.7). The
+ * year is chosen first and the date checked in it after, so a day that year lacks, such as the
+ * 29th of February, is no date rather than one a century off.
  */
 function twoDigitYear(digits: number, parts: DateParts, now: number): number | undefined {
 	const cutoff = new Date(now)
 
 	cutoff.setUTCFullYear(cutoff.getUTCFullYear() + 50)
 
+	const limit = [
+		cutoff.getUTCFullYear(),
+		cutoff.getUTCMonth(),
+		cutoff.getUTCDate(),
+		cutoff.getUTCHours(),
+		cutoff.getUTCMinutes(),
+		cutoff.getUTCSeconds(),
+	]
+
+	const { month, day, hours, minutes, seconds } = parts
 	const century = Math.floor(new Date(now).getUTCFullYear() / 100) * 100
 
-	return [century + 100, century, century - 100]
-		.map((start) => moment(start + digits, parts))
-		.find((date) => date !== undefined && date <= cutoff.getTime())
+	const year = [century + 100, century, century - 100]
+		.map((start) => start + digits)
+		.find((candidate) => notAfter([candidate, month, day, hours, minutes, seconds], limit))
+
+	return year === undefined ? undefined : moment(year, parts)
 }
 
 /*

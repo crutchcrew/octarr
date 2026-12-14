@@ -161,6 +161,13 @@ describe('live stream opening', () => {
 			Date.parse('0005-01-01T00:00:00Z'),
 		)
 		expect(httpDate('Mon Jan  1 00:00:00 0099', newYear)).toBe(Date.parse('0099-01-01T00:00:00Z'))
+		// 2100 is the year a 29th of February written in 2126 names, and it has none
+		expect(httpDate('Tuesday, 29-Feb-00 00:00:00 GMT', Date.parse('2126-01-01T00:00:00Z'))).toBe(
+			undefined,
+		)
+		expect(httpDate('Tuesday, 29-Feb-00 00:00:00 GMT', newYear)).toBe(
+			Date.parse('2000-02-29T00:00:00Z'),
+		)
 	})
 
 	it('reads a leap second as the second after it, and no other 60th second', () => {
