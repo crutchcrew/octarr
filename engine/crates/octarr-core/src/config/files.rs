@@ -23,7 +23,9 @@
 //!
 //! - **Files.** Every `*.toml` directly in the directory, by name, except those whose name starts
 //!   with a dot. A directory, because a mount of a single file goes stale when an editor replaces
-//!   the file.
+//!   the file. A file may be a link that stays inside the directory, as an orchestrator's mount
+//!   is; one that leads outside it or nowhere, and a `*.toml` that is not a regular file (a
+//!   directory, a pipe), is a problem.
 //! - **Merged.** The `[[apps]]` of every file make one list. Any other key may be set in one file
 //!   only: `services.disabled` in two files is a problem, whatever the two say.
 //! - **No secret in a file.** An app names the environment variable its key is in (`key_env`), or
@@ -37,9 +39,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::io::Read as _;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use nix::fcntl::OFlag;
+use nix::sys::stat::Mode;
 use sha2::{Digest as _, Sha256};
 use url::Url;
 
@@ -279,11 +284,18 @@ impl AppsConfig {
 			}
 		};
 		let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
+		let beneath = Beneath::open(dir).map_err(|message| FilesError {
+			files: names.clone(),
+			problems: vec![Problem {
+				file: None,
+				message,
+			}],
+		})?;
 		let mut apps = Vec::new();
 		let mut disabled: Option<(String, BTreeSet<String>)> = None;
 
-		for (name, path) in &files {
-			let table = match parse(path) {
+		for (name, _) in &files {
+			let table = match beneath.open_file(name).and_then(parse) {
 				Ok(table) => table,
 				Err(message) => {
 					problems.push(Problem {
@@ -397,20 +409,6 @@ impl AppsConfig {
 		self.hash.get(..12).unwrap_or(&self.hash)
 	}
 
-	/// The environment variables the configuration reads credentials from, which the web process
-	/// is not given.
-	#[must_use]
-	pub fn credential_variables(&self) -> BTreeSet<String> {
-		self.apps
-			.iter()
-			.filter_map(|app| match &app.source {
-				CredentialSource::None => None,
-				CredentialSource::Key { env } => Some(env.clone()),
-				CredentialSource::Login { password_env, .. } => Some(password_env.clone()),
-			})
-			.collect()
-	}
-
 	/// What `octarr config check` prints: each app and where its credential comes from, never
 	/// what it is.
 	#[must_use]
@@ -492,13 +490,13 @@ fn read_dir(dir: &Path) -> Result<Option<Vec<(String, PathBuf)>>, String> {
 			continue;
 		};
 		let path = entry.path();
-
-		// A link is followed: an orchestrator mounts each file as one
 		let toml = path
 			.extension()
 			.is_some_and(|extension| extension == "toml");
 
-		if name.starts_with('.') || !toml || !path.is_file() {
+		// Whatever it is: a link to nothing or a pipe named `*.toml` is a problem of the
+		// configuration, not a file to leave out without a word
+		if name.starts_with('.') || !toml {
 			continue;
 		}
 
@@ -509,11 +507,85 @@ fn read_dir(dir: &Path) -> Result<Option<Vec<(String, PathBuf)>>, String> {
 	Ok(Some(files))
 }
 
+/// The config directory, opened once for a reading of its files, which are opened through it.
+///
+/// A file may be a link, as an orchestrator mounts each file of a volume as one, but where it
+/// leads must be inside the directory: the link is resolved, the result checked to be beneath the
+/// directory, and then opened from the directory's handle one component at a time without
+/// following a link, so a link swapped in meanwhile fails the open instead of leading elsewhere.
+/// The file is opened without waiting, and must be a regular file once open: a pipe would
+/// otherwise stall the reading for as long as nobody writes to it.
+struct Beneath {
+	dir: PathBuf,
+	handle: OwnedFd,
+}
+
+impl Beneath {
+	fn open(dir: &Path) -> Result<Self, String> {
+		let failed = |error: &dyn fmt::Display| format!("cannot read {}: {error}", dir.display());
+		let dir = fs::canonicalize(dir).map_err(|error| failed(&error))?;
+		let handle = nix::fcntl::open(
+			&dir,
+			OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+			Mode::empty(),
+		)
+		.map_err(|error| failed(&error))?;
+
+		Ok(Self { dir, handle })
+	}
+
+	/// The entry `name` of the directory, open for reading.
+	fn open_file(&self, name: &str) -> Result<fs::File, String> {
+		let target = fs::canonicalize(self.dir.join(name)).map_err(|error| {
+			if error.kind() == std::io::ErrorKind::NotFound {
+				"it is a link that leads nowhere".to_owned()
+			} else {
+				format!("cannot read it: {error}")
+			}
+		})?;
+		let inside = target
+			.strip_prefix(&self.dir)
+			.map_err(|_| "it is a link that leads outside the config directory".to_owned())?;
+		let components: Vec<&std::ffi::OsStr> = inside
+			.components()
+			.map(std::path::Component::as_os_str)
+			.collect();
+		let mut opened: Option<OwnedFd> = None;
+
+		for (index, component) in components.iter().enumerate() {
+			let last = index + 1 == components.len();
+			let flags = OFlag::O_RDONLY
+				| OFlag::O_NOFOLLOW
+				| OFlag::O_CLOEXEC
+				| if last {
+					OFlag::O_NONBLOCK
+				} else {
+					OFlag::O_DIRECTORY
+				};
+			let parent = opened.as_ref().unwrap_or(&self.handle);
+			let next = nix::fcntl::openat(parent, *component, flags, Mode::empty())
+				.map_err(|error| format!("cannot read it: {error}"))?;
+			opened = Some(next);
+		}
+
+		let file =
+			fs::File::from(opened.ok_or_else(|| "it is the config directory itself".to_owned())?);
+		let metadata = file
+			.metadata()
+			.map_err(|error| format!("cannot read it: {error}"))?;
+
+		if !metadata.is_file() {
+			return Err("it is not a regular file".to_owned());
+		}
+
+		Ok(file)
+	}
+}
+
 /// A file as a TOML table. The error gives the line and what is wrong, and never the text: a
 /// line that does not parse may hold a secret.
-fn parse(path: &Path) -> Result<toml::Table, String> {
+fn parse(file: fs::File) -> Result<toml::Table, String> {
 	let mut text = String::new();
-	let file = fs::File::open(path).map_err(|error| format!("cannot read it: {error}"))?;
 
 	file.take(MAX_FILE_BYTES + 1)
 		.read_to_string(&mut text)
@@ -793,6 +865,13 @@ impl FileReader<'_> {
 		if name.starts_with("OCTARR_") {
 			self.problem(format!(
 				"{at}: {key} names {name}, one of octarr's own settings: an app's credential has a variable of its own"
+			));
+			return None;
+		}
+
+		if crate::supervisor::passes_to_web(name) {
+			self.problem(format!(
+				"{at}: {key} names {name}, which octarr hands to its web process: an app's credential has a variable of its own"
 			));
 			return None;
 		}

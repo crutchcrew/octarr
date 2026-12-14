@@ -18,11 +18,9 @@
 //! A shutdown is heard in every wait, and stopping the child for one has a deadline that covers
 //! the kill and the reap after it as well.
 
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use nix::sys::signal::{Signal, killpg};
@@ -49,20 +47,47 @@ pub const KILL_RESERVE: Duration = Duration::from_secs(2);
 /// Said of a child that is still there when the time for reaping it is over.
 const UNREAPED: &str = "the killed web process has not ended; leaving it behind";
 
-/// The names of more variables the child never gets: the ones the app credentials are read from.
-/// Shared, so a reload of the configuration changes what the next start withholds.
-pub type Withheld = Arc<RwLock<BTreeSet<String>>>;
-
-/// What the child never gets from the engine's environment: the metrics token guards routes only
-/// the engine answers, the setup code is checked by the engine alone, and the database and its
-/// backups are the engine's: the web process keeps no state and opens no file of them.
-pub const WITHHELD: [&str; 5] = [
-	"OCTARR_METRICS_TOKEN",
-	"OCTARR_SETUP_TOKEN",
-	"OCTARR_DATABASE_PATH",
-	"OCTARR_BACKUP_DIR",
-	"OCTARR_BACKUP_KEEP",
+/// What of the engine's environment the child gets, by name: where programs and its home are,
+/// the user, the locale, the time zone and the terminal, and the settings of Bun, Node and Astro.
+/// Nothing else: not octarr's own settings (the setup code, the metrics token, the database's
+/// place), and not the apps' credentials, whatever they are named and whenever a configuration
+/// starts to name them. The configuration refuses a credential in a variable that would pass.
+const PASSED: [&str; 22] = [
+	"CI",
+	"COLORTERM",
+	"FORCE_COLOR",
+	"HOME",
+	"LANG",
+	"LANGUAGE",
+	"LOGNAME",
+	"NODE_ENV",
+	"NODE_EXTRA_CA_CERTS",
+	"NODE_OPTIONS",
+	"NO_COLOR",
+	"PATH",
+	"SHELL",
+	"SSL_CERT_DIR",
+	"SSL_CERT_FILE",
+	"TERM",
+	"TMPDIR",
+	"TZ",
+	"USER",
+	"XDG_CACHE_HOME",
+	"XDG_CONFIG_HOME",
+	"XDG_RUNTIME_DIR",
 ];
+
+/// The same, by the start of the name: the locale's categories, Bun's and Astro's settings.
+const PASSED_PREFIXES: [&str; 3] = ["ASTRO_", "BUN_", "LC_"];
+
+/// Whether the child gets the engine's variable `name`.
+#[must_use]
+pub fn passes_to_web(name: &str) -> bool {
+	PASSED.contains(&name)
+		|| PASSED_PREFIXES
+			.iter()
+			.any(|prefix| name.starts_with(prefix))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebStatus {
@@ -125,7 +150,7 @@ impl WebMetrics {
 	}
 }
 
-/// What the engine sets in the child's environment, on top of its own minus [`WITHHELD`]: the
+/// What the engine sets in the child's environment, beside what [`passes_to_web`] lets through: the
 /// secret, a plain-HTTP listener on loopback behind the engine, and the way back to the engine,
 /// where the pages ask what to make of a form (`/internal/auth/…`).
 #[must_use]
@@ -173,7 +198,6 @@ pub struct Supervisor {
 	stop_timeout: Duration,
 	metrics: WebMetrics,
 	status: watch::Sender<WebStatus>,
-	withheld: Withheld,
 }
 
 impl Supervisor {
@@ -201,17 +225,9 @@ impl Supervisor {
 				stop_timeout,
 				metrics,
 				status,
-				withheld: Withheld::default(),
 			},
 			receiver,
 		)
-	}
-
-	/// Withholds the variables `names` holds at each start too, beside [`WITHHELD`].
-	#[must_use]
-	pub fn withholding(mut self, names: Withheld) -> Self {
-		self.withheld = names;
-		self
 	}
 
 	fn spawn(&self) -> std::io::Result<Child> {
@@ -228,18 +244,11 @@ impl Supervisor {
 			}
 		};
 
-		for name in WITHHELD {
-			command.env_remove(name);
-		}
-
-		for name in self
-			.withheld
-			.read()
-			.unwrap_or_else(PoisonError::into_inner)
-			.iter()
-		{
-			command.env_remove(name);
-		}
+		// Cleared, then filled from a list: a variable the engine was started with is the
+		// child's only when it is known to be harmless
+		command
+			.env_clear()
+			.envs(std::env::vars_os().filter(|(name, _)| name.to_str().is_some_and(passes_to_web)));
 
 		command
 			.current_dir(&self.dir)

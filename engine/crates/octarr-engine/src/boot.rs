@@ -11,7 +11,7 @@ use octarr_core::log;
 use octarr_core::metrics::{RegisterError, Registry};
 use octarr_core::proxy::Upstream;
 use octarr_core::server::{self, FrontDoor, HttpMetrics, Listening, PageRedirect, ReadyCheck};
-use octarr_core::supervisor::{Outcome, Stop, Supervisor, WebMetrics, WebStatus, Withheld};
+use octarr_core::supervisor::{Outcome, Stop, Supervisor, WebMetrics, WebStatus};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::watch;
@@ -178,12 +178,9 @@ pub struct Web {
 	pub supervised: JoinHandle<Outcome>,
 }
 
-/// Starts the web process. `withheld` names the variables of the engine's environment it is not
-/// given beside the fixed ones: those the app credentials are read from.
-pub fn start_web(config: &Config, secret: &Secret, metrics: WebMetrics, withheld: Withheld) -> Web {
+pub fn start_web(config: &Config, secret: &Secret, metrics: WebMetrics) -> Web {
 	let upstream = Upstream::new(config.web.port, secret.clone());
 	let (supervisor, status) = Supervisor::new(config, secret, upstream.clone(), metrics, STOP_WEB);
-	let supervisor = supervisor.withholding(withheld);
 	let (stop, stopping) = watch::channel(Stop::Running);
 
 	Web {

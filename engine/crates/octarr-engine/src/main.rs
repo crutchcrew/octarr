@@ -33,6 +33,8 @@ use crate::cli::Command;
 use crate::shutdown::{LAST_STEPS, LastSteps};
 
 fn main() -> ExitCode {
+	std::panic::set_hook(Box::new(said_where));
+
 	match cli::parse(std::env::args().skip(1)) {
 		Command::Serve(launch) => with_config(launch, |config| block_on(true, run(config))),
 		// The check only needs the port, which is the same however the engine was launched
@@ -46,6 +48,20 @@ fn main() -> ExitCode {
 			eprintln!("octarr: unknown command \"{words}\"\n\n{}", cli::USAGE);
 			ExitCode::from(2)
 		}
+	}
+}
+
+/// Logs where a panic happened and not what it said. A panic's message is written by whoever
+/// panicked, a service or a library reading an app's answer, and can carry what that answer
+/// held; the place in the code is enough to find it.
+fn said_where(info: &std::panic::PanicHookInfo<'_>) {
+	match info.location() {
+		Some(location) => log::error(format_args!(
+			"a panic at {}:{}",
+			location.file(),
+			location.line()
+		)),
+		None => log::error(format_args!("a panic")),
 	}
 }
 
@@ -250,7 +266,7 @@ async fn run(config: Config) -> ExitCode {
 	};
 
 	// 10. The web process, with the secret and without the apps' credentials
-	let mut web = boot::start_web(&config, &secret, metrics.web.clone(), mounted.withheld());
+	let mut web = boot::start_web(&config, &secret, metrics.web.clone());
 
 	// 11. Serve. Until the web process answers, pages get the engine's own 503.
 	log::info(format_args!(

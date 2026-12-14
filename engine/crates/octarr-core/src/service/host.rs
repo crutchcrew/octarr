@@ -3,8 +3,9 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError};
 
 use axum::Router;
 use axum::body::Body;
@@ -15,11 +16,11 @@ use http::{Response, StatusCode};
 use serde::Serialize;
 use tokio::time::Instant;
 
-use super::context::Context;
-use super::isolate::isolated;
+use super::context::{Context, Live, Runtime};
+use super::isolate::{Failure, isolated};
 use super::{
 	API_PREFIX, APPS_PAGE, MountError, NavEntry, Needs, Off, Service, ServiceError,
-	ServiceErrorCode, State, Summary,
+	ServiceErrorCode, State, Summary, SummaryError,
 };
 use crate::apps::Apps;
 use crate::db::{Database, MigrationSet};
@@ -188,7 +189,8 @@ impl Registrar {
 	///
 	/// When a service cannot be set up, or the head's own metrics cannot be registered.
 	pub fn mount(self, head: &Head) -> Result<(Services, Vec<Job>), MountError> {
-		let apps = Arc::new(RwLock::new(Apps::new()));
+		let live = Live::default();
+		let mut states = Vec::with_capacity(self.services.len());
 		let jobs_handle = Arc::new(OnceLock::new());
 		let enabled = head.registry.gauge(
 			"octarr_service_enabled",
@@ -203,15 +205,14 @@ impl Registrar {
 		let mut slots = Vec::with_capacity(self.services.len());
 		let mut jobs = Vec::new();
 
-		for service in self.services {
+		for (index, service) in self.services.into_iter().enumerate() {
 			let id = service.id();
 			let needs = service.needs();
-			let on = Arc::new(AtomicBool::new(false));
 			let context = Context::new(
 				id,
 				needs.kinds(),
-				Arc::clone(&apps),
-				Arc::clone(&on),
+				live.clone(),
+				index,
 				head.db.confined_to(id),
 				head.registry.clone(),
 				Arc::clone(&jobs_handle),
@@ -241,23 +242,28 @@ impl Registrar {
 			} else {
 				State::Off(Off::MissingApps { missing: unmet })
 			};
-			on.store(state.is_on(), Ordering::Release);
 			enabled.set([id], f64::from(u8::from(state.is_on())));
+			states.push(state);
 			slots.push(Arc::new(Slot {
-				state: RwLock::new(state),
+				index,
+				live: live.clone(),
 				announced: AtomicBool::new(false),
+				summarizing: Arc::new(AtomicBool::new(false)),
 				service,
 				context,
 				needs,
-				on,
 				routes: std::sync::Mutex::new(Some(routes)),
 			}));
 		}
 
+		live.replace(Runtime {
+			apps: Apps::new(),
+			states,
+		});
 		let services = Services {
 			shared: Arc::new(Shared {
 				slots,
-				apps,
+				live,
 				jobs: jobs_handle,
 				enabled,
 				panics,
@@ -281,12 +287,25 @@ struct Slot {
 	service: Arc<dyn Service>,
 	context: Context,
 	needs: Needs,
-	state: RwLock<State>,
+	/// Where the service is in the runtime's states.
+	index: usize,
+	live: Live,
 	/// Whether the state was logged once, so the boot says how every service starts.
 	announced: AtomicBool,
-	on: Arc<AtomicBool>,
+	/// Whether a summary of the service is still running: one that is stuck is not started
+	/// again for every page that asks.
+	summarizing: Arc<AtomicBool>,
 	/// Taken once by [`Services::router`].
 	routes: std::sync::Mutex<Option<Router>>,
+}
+
+/// Clears [`Slot::summarizing`] when the summary's task ends, however it ends.
+struct Summarized(Arc<AtomicBool>);
+
+impl Drop for Summarized {
+	fn drop(&mut self) {
+		self.0.store(false, Ordering::Release);
+	}
 }
 
 impl Slot {
@@ -295,16 +314,34 @@ impl Slot {
 	}
 
 	fn state(&self) -> State {
-		self.state
-			.read()
-			.unwrap_or_else(PoisonError::into_inner)
-			.clone()
+		self.live.now().state(self.index)
+	}
+
+	/// Starts the service's summary on a task of its own, or `None` while the last one has not
+	/// ended yet.
+	fn summarize(
+		&self,
+		deadline: Instant,
+	) -> Option<impl Future<Output = Result<Result<Summary, SummaryError>, Failure>> + use<>> {
+		if self.summarizing.swap(true, Ordering::AcqRel) {
+			return None;
+		}
+
+		let running = Summarized(Arc::clone(&self.summarizing));
+		let service = Arc::clone(&self.service);
+		let context = self.context.clone();
+
+		Some(isolated(async move {
+			let _running = running;
+
+			service.summary(&context, deadline).await
+		}))
 	}
 }
 
 struct Shared {
 	slots: Vec<Arc<Slot>>,
-	apps: Arc<RwLock<Apps>>,
+	live: Live,
 	jobs: Arc<OnceLock<JobsHandle>>,
 	enabled: Gauge<1>,
 	panics: Counter<2>,
@@ -390,31 +427,36 @@ impl Services {
 	/// Turns each service on or off for the apps configured now and the services the
 	/// configuration disables, and hands the services the new set of clients. Says in the log
 	/// how each service starts, then each change.
+	///
+	/// The clients and every state change at once: a service's request, job or summary sees
+	/// either the configuration before or the one after, never half of each.
 	pub fn apply(&self, apps: &Apps, disabled: &BTreeSet<String>) {
 		let configured = apps.kinds();
-
-		*self
+		let states: Vec<State> = self
 			.shared
-			.apps
-			.write()
-			.unwrap_or_else(PoisonError::into_inner) = apps.clone();
+			.slots
+			.iter()
+			.map(|slot| {
+				let unmet = slot.needs.unmet(&configured);
 
-		for slot in &self.shared.slots {
+				if disabled.contains(slot.id()) {
+					State::Off(Off::Disabled)
+				} else if unmet.is_empty() {
+					State::On
+				} else {
+					State::Off(Off::MissingApps { missing: unmet })
+				}
+			})
+			.collect();
+		let before = self.shared.live.replace(Runtime {
+			apps: apps.clone(),
+			states: states.clone(),
+		});
+
+		for (slot, state) in self.shared.slots.iter().zip(states) {
 			let id = slot.id();
-			let unmet = slot.needs.unmet(&configured);
-			let state = if disabled.contains(id) {
-				State::Off(Off::Disabled)
-			} else if unmet.is_empty() {
-				State::On
-			} else {
-				State::Off(Off::MissingApps { missing: unmet })
-			};
-			let before = std::mem::replace(
-				&mut *slot.state.write().unwrap_or_else(PoisonError::into_inner),
-				state.clone(),
-			);
+			let before = before.state(slot.index);
 
-			slot.on.store(state.is_on(), Ordering::Release);
 			self.shared
 				.enabled
 				.set([id], f64::from(u8::from(state.is_on())));
@@ -445,13 +487,15 @@ impl Services {
 	/// Every service as it is now, in the order they were registered.
 	#[must_use]
 	pub fn info(&self) -> Vec<ServiceInfo> {
+		let runtime = self.shared.live.now();
+
 		self.shared
 			.slots
 			.iter()
 			.map(|slot| ServiceInfo {
 				id: slot.id(),
 				title: slot.service.title(),
-				state: slot.state(),
+				state: runtime.state(slot.index),
 				navigation: slot.service.navigation(),
 				needs: slot.needs.clone(),
 			})
@@ -532,23 +576,19 @@ impl Services {
 		router
 	}
 
-	/// Every service's summary, worked out together, each by `deadline` and on a task of its
-	/// own: one that fails, panics or is late is unavailable, and the others are not held up.
+	/// Every service's summary, worked out together, each on a task of its own. The deadline
+	/// is kept here, around the wait for each task, and a task still running then is aborted:
+	/// one that fails, panics, is late or keeps its thread busy is unavailable, and the others
+	/// are not held up. A service whose last summary has not ended yet is not asked again.
 	pub async fn summaries(&self, deadline: Instant) -> Vec<ServiceSummary> {
+		let runtime = self.shared.live.now();
 		let started: Vec<_> = self
 			.shared
 			.slots
 			.iter()
 			.map(|slot| {
-				let state = slot.state();
-				let pending = state.is_on().then(|| {
-					let service = Arc::clone(&slot.service);
-					let context = slot.context.clone();
-
-					isolated(async move {
-						tokio::time::timeout_at(deadline, service.summary(&context, deadline)).await
-					})
-				});
+				let state = runtime.state(slot.index);
+				let pending = state.is_on().then(|| slot.summarize(deadline));
 
 				(slot, state, pending)
 			})
@@ -557,44 +597,41 @@ impl Services {
 
 		for (slot, state, pending) in started {
 			let (id, title) = (slot.id(), slot.service.title());
+			let unavailable = |reason| SummaryOutcome::Unavailable { reason };
 			let outcome = match (state, pending) {
 				(State::Off(off), _) => SummaryOutcome::Off {
 					message: off.message(title),
 					off,
 				},
-				(State::On, None) => SummaryOutcome::Unavailable {
-					reason: Unavailable::Failed,
-				},
-				(State::On, Some(pending)) => match pending.await {
-					Ok(Ok(Ok(summary))) => SummaryOutcome::On { summary },
-					Ok(Ok(Err(error))) => {
-						log::warn(format_args!(
-							"service {id}: its summary failed: {}",
-							one_line(&error.0)
-						));
-						SummaryOutcome::Unavailable {
-							reason: Unavailable::Failed,
+				(State::On, None | Some(None)) => {
+					log::warn(format_args!(
+						"service {id}: its last summary is still running"
+					));
+					unavailable(Unavailable::TimedOut)
+				}
+				(State::On, Some(Some(pending))) => {
+					match tokio::time::timeout_at(deadline, pending).await {
+						Ok(Ok(Ok(summary))) => SummaryOutcome::On { summary },
+						Ok(Ok(Err(error))) => {
+							log::warn(format_args!(
+								"service {id}: its summary failed ({})",
+								error.class()
+							));
+							unavailable(Unavailable::Failed)
+						}
+						Ok(Err(Failure::Panicked)) => {
+							self.shared.panics.inc([id, "summary"]);
+							log::error(format_args!("service {id}: its summary panicked"));
+							unavailable(Unavailable::Panicked)
+						}
+						Ok(Err(Failure::Cancelled)) | Err(_) => {
+							log::warn(format_args!(
+								"service {id}: its summary was not ready by the deadline"
+							));
+							unavailable(Unavailable::TimedOut)
 						}
 					}
-					Ok(Err(_)) => {
-						log::warn(format_args!(
-							"service {id}: its summary was not ready by the deadline"
-						));
-						SummaryOutcome::Unavailable {
-							reason: Unavailable::TimedOut,
-						}
-					}
-					Err(panic) => {
-						self.shared.panics.inc([id, "summary"]);
-						log::error(format_args!(
-							"service {id}: its summary panicked: {}",
-							one_line(&panic)
-						));
-						SummaryOutcome::Unavailable {
-							reason: Unavailable::Panicked,
-						}
-					}
-				},
+				}
 			};
 
 			summaries.push(ServiceSummary { id, title, outcome });
@@ -602,11 +639,6 @@ impl Services {
 
 		summaries
 	}
-}
-
-/// A log line is one line, whatever a message looks like.
-fn one_line(text: &str) -> String {
-	text.replace(['\n', '\r'], " ")
 }
 
 /// A service's error as JSON, never cached.
@@ -671,34 +703,27 @@ async fn guard_service(
 		request.uri().path()
 	);
 
-	match isolated(next.run(request)).await {
-		Ok(response) => {
-			let mut response = response;
-
-			if response.extensions().get::<RouteClass>().is_none() {
-				response = RouteClass::SERVICE.on(response);
-			}
-
+	if let Ok(response) = isolated(next.run(request)).await {
+		if response.extensions().get::<RouteClass>().is_none() {
+			RouteClass::SERVICE.on(response)
+		} else {
 			response
 		}
-		Err(panic) => {
-			guard.panics.inc([id, "route"]);
-			log::error(format_args!(
-				"service {id} panicked on {route}: {}",
-				one_line(&panic)
-			));
+	} else {
+		// What the panic said stays out of the log: it can quote anything the code held
+		guard.panics.inc([id, "route"]);
+		log::error(format_args!("service {id} panicked on {route}"));
 
-			error(
-				StatusCode::INTERNAL_SERVER_ERROR,
-				&ServiceError {
-					error: ServiceErrorCode::ServiceFailed,
-					service: id.to_owned(),
-					message: format!(
-						"{title} failed on this request. The engine's log says why; the rest of octarr works as before."
-					),
-					off: None,
-				},
-			)
-		}
+		error(
+			StatusCode::INTERNAL_SERVER_ERROR,
+			&ServiceError {
+				error: ServiceErrorCode::ServiceFailed,
+				service: id.to_owned(),
+				message: format!(
+					"{title} failed on this request. The engine's log says why; the rest of octarr works as before."
+				),
+				off: None,
+			},
+		)
 	}
 }

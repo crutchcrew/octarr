@@ -5,7 +5,6 @@
 //! and shown on the Apps page, and the running one stays. A good version rebuilds only the apps
 //! that changed and turns each service on or off to match, without a restart.
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -16,7 +15,6 @@ use octarr_core::jobs::JobsHandle;
 use octarr_core::log;
 use octarr_core::metrics::{Counter, Gauge, RegisterError, Registry};
 use octarr_core::service::Services;
-use octarr_core::supervisor::Withheld;
 use tokio::signal::unix::Signal;
 use tokio::sync::OnceCell;
 use tokio::time::MissedTickBehavior;
@@ -25,6 +23,9 @@ use crate::apps::{AppRegistry, Changes, HEALTH_JOB};
 
 /// How often the directory's names, sizes and modification times are compared.
 pub const POLL_EVERY: Duration = Duration::from_secs(3);
+
+/// What [`files::fingerprint`] gives.
+type Fingerprint = Option<Vec<(String, u64, Option<std::time::SystemTime>)>>;
 
 /// Where a reload came from, for the log.
 #[derive(Debug, Clone, Copy)]
@@ -55,11 +56,14 @@ pub struct Reloader {
 	ids: Vec<&'static str>,
 	services: Services,
 	registry: Arc<AppRegistry>,
-	withheld: Withheld,
 	jobs: OnceCell<JobsHandle>,
 	metrics: ReloadMetrics,
 	/// The hash on the info series now, to take its series down when it changes.
 	hash: Mutex<Option<String>>,
+	/// The directory as the last read found it, taken before the read: the poll compares with
+	/// this, so a change made while a read ran, or between the boot's read and the first poll,
+	/// is read too.
+	seen: Mutex<Fingerprint>,
 }
 
 impl Reloader {
@@ -70,7 +74,6 @@ impl Reloader {
 		dir: Option<PathBuf>,
 		services: Services,
 		registry: Arc<AppRegistry>,
-		withheld: Withheld,
 		metrics: &Registry,
 	) -> Result<Self, RegisterError> {
 		Ok(Self {
@@ -78,7 +81,6 @@ impl Reloader {
 			ids: services.ids(),
 			services,
 			registry,
-			withheld,
 			jobs: OnceCell::new(),
 			metrics: ReloadMetrics {
 				reloads: metrics.counter(
@@ -93,7 +95,18 @@ impl Reloader {
 				)?,
 			},
 			hash: Mutex::new(None),
+			seen: Mutex::new(None),
 		})
+	}
+
+	/// The directory's names, sizes and modification times now, read on a blocking thread.
+	async fn fingerprint(&self) -> Fingerprint {
+		let dir = self.dir.clone()?;
+
+		tokio::task::spawn_blocking(move || files::fingerprint(&dir))
+			.await
+			.ok()
+			.flatten()
 	}
 
 	/// Hands over the job runner, so a reload probes the apps it brought at once.
@@ -124,6 +137,9 @@ impl Reloader {
 	/// Reads the directory and runs what it says, or keeps the running version if it has a
 	/// problem.
 	pub async fn reload(&self, reason: Reason) {
+		let seen = self.fingerprint().await;
+		*self.seen.lock().unwrap_or_else(PoisonError::into_inner) = seen;
+
 		let config = match self.load().await {
 			Ok(config) => config,
 			Err(error) => {
@@ -136,17 +152,17 @@ impl Reloader {
 		};
 
 		if matches!(reason, Reason::Boot) || *self.registry.snapshot().config != config {
-			let (hash, disabled, variables) = (
-				config.hash().to_owned(),
-				config.disabled.clone(),
-				config.credential_variables(),
-			);
+			let (hash, disabled) = (config.hash().to_owned(), config.disabled.clone());
 			let described = describe(&config);
+			let services = &self.services;
 
-			match self.registry.apply(config) {
+			// The services get the new clients and states while the registry is still locked:
+			// nothing reads the apps of one version with the services of another
+			match self
+				.registry
+				.apply(config, |apps| services.apply(apps, &disabled))
+			{
 				Ok(changes) => {
-					self.services.apply(&self.registry.apps(), &disabled);
-					self.withhold(variables);
 					self.label(hash);
 					self.metrics.reloads.inc(["applied"]);
 					self.probe();
@@ -172,6 +188,16 @@ impl Reloader {
 	fn rejected(&self, reason: Reason, problems: Vec<String>) {
 		let running = self.registry.snapshot().config;
 
+		// A boot turned down still runs a version, the empty one: the info series says which
+		if self
+			.hash
+			.lock()
+			.unwrap_or_else(PoisonError::into_inner)
+			.is_none()
+		{
+			self.label(running.hash().to_owned());
+		}
+
 		self.metrics.reloads.inc(["rejected"]);
 		log::warn(format_args!(
 			"app configuration rejected {}, the running one ({}) stays: {}",
@@ -180,15 +206,6 @@ impl Reloader {
 			problems.join("; ")
 		));
 		self.registry.reject(problems);
-	}
-
-	/// The variables the web process is not given: every one a configuration of this run named,
-	/// as one named earlier may still hold a key.
-	fn withhold(&self, variables: BTreeSet<String>) {
-		self.withheld
-			.write()
-			.unwrap_or_else(PoisonError::into_inner)
-			.extend(variables);
 	}
 
 	fn label(&self, hash: String) {
@@ -212,14 +229,6 @@ impl Reloader {
 
 	/// Reloads on every SIGHUP and every change of the directory's files, until dropped.
 	pub async fn watch(self: Arc<Self>, mut hangup: Option<Signal>) {
-		let fingerprint = |dir: Option<PathBuf>| async move {
-			let dir = dir?;
-			tokio::task::spawn_blocking(move || files::fingerprint(&dir))
-				.await
-				.ok()
-				.flatten()
-		};
-		let mut seen = fingerprint(self.dir.clone()).await;
 		let mut tick = tokio::time::interval(POLL_EVERY);
 		tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
 		tick.tick().await;
@@ -234,13 +243,14 @@ impl Reloader {
 				} => Reason::Hangup,
 				_ = tick.tick() => Reason::Changed,
 			};
-			let now = fingerprint(self.dir.clone()).await;
+			if matches!(reason, Reason::Changed) {
+				let now = self.fingerprint().await;
 
-			if matches!(reason, Reason::Changed) && now == seen {
-				continue;
+				if now == *self.seen.lock().unwrap_or_else(PoisonError::into_inner) {
+					continue;
+				}
 			}
 
-			seen = now;
 			self.reload(reason).await;
 		}
 	}
@@ -288,3 +298,6 @@ fn said(changes: &Changes) -> String {
 
 	format!(": {}", parts.join("; "))
 }
+
+#[cfg(test)]
+mod tests;

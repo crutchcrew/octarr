@@ -134,6 +134,10 @@ The apps octarr works with are declared in `OCTARR_CONFIG_DIR`, a folder of TOML
 with a dot are skipped. A folder rather than one file, because a mount of a single file goes
 stale when an editor replaces it.
 
+A link is followed while it stays in the folder, as in the folders Kubernetes mounts. A link that
+leads out of it or to nothing, and a `*.toml` that is not a regular file (a folder, a pipe), are
+problems of the version; a pipe is never waited on.
+
 ```toml
 [[apps]]
 kind = "sonarr"
@@ -157,8 +161,9 @@ disabled = ["downloads"]
   lower-case letters, digits and dashes, and unique across the files.
 - **No secret in a file.** An app names the environment variable its key is in (`key_env`), or
   gives a user and the variable of the password (`password_env`). A key written in the file, a
-  user or password in the URL, a query in the URL, a variable that is not set and a variable
-  named `OCTARR_*` are all refused. Those variables never reach the web process.
+  user or password in the URL, a query in the URL, a variable that is not set, a variable named
+  `OCTARR_*` and one the web process is given (see [The web process](#the-web-process)) are all
+  refused.
 - **Merged.** The `[[apps]]` of every file make one list. `services.disabled` may be set in one
   file only.
 - **Every problem at once**, each with its file. A problem never repeats a value that could be a
@@ -171,7 +176,8 @@ disabled = ["downloads"]
 The engine reads the folder at boot, on SIGHUP, and when it changes: it looks every 3 s. A
 version with a problem is turned down: the running one stays, the problems go to the log once and
 to the Apps page, and `octarr_config_reloads_total{outcome="rejected"}` counts it. A bad version
-at boot leaves no apps rather than refusing to start. A good version replaces only the clients of
+at boot leaves no apps rather than refusing to start, and `octarr_config_info` then has the hash
+of that empty version. A good version replaces only the clients of
 the apps it changed (kind, address or credential), turns services on and off to match, and starts
 an app health check at once.
 
@@ -179,8 +185,7 @@ Each version has a hash: SHA-256 over the apps and the settings without any secr
 digits are on the Apps page, in the log line of each reload, and in
 `octarr_config_info{hash}`.
 
-A variable a new version names after the web process started stays in that process's environment
-until it restarts. The engine withholds every variable a version has named since boot.
+A change made while a version is read, the boot's included, is read again at the next look.
 
 ### Services
 
@@ -214,10 +219,21 @@ registrar.register(octarr_downloads::Downloads)?;
   `/apps?service=<id>&…`, which says why. It turns on and off with each reload.
 - **Kept apart.** A panic in a route is a 500 for that request only
   (`octarr_service_panics_total`), a job's panic is that run's, and a summary that fails, panics or
-  misses its 3 s is shown as unavailable while the other cards are drawn.
+  misses its 3 s is shown as unavailable while the other cards are drawn. The collector stops
+  waiting at the deadline and cancels the summary; one that holds its thread and cannot be
+  cancelled is not started again until it ends. The log names the service, the route or the
+  summary, and a class of error (`SummaryError::new("database")`); what a panic said is never
+  logged, because it can quote what an app answered.
 - **No reach-around.** The `Context` gives the service its own apps by kind, its own database
-  tables (the SQLite authorizer refuses any table outside its prefix), its own jobs and metrics
-  named `octarr_<id>_…`. Every tentacle call a service makes is a read.
+  tables, its own jobs and metrics named `octarr_<id>_…`. Every tentacle call a service makes is a
+  read.
+- **The database.** SQLite's authorizer checks every statement as it is compiled, so the cache of
+  compiled statements is emptied whenever a connection passes from one owner to another. While
+  the engine runs, a service reads and writes the rows of its own tables and nothing else: no
+  schema change, no `ANALYZE`, no SQLite table (`sqlite_sequence`, `sqlite_stat1`). Its
+  migrations create, change and drop tables of its own, read nothing outside its prefix, and touch
+  SQLite's tables only as SQLite's own bookkeeping of those changes; the schema outside the prefix
+  is compared before and after, and a migration that changed it is rolled back.
 
 `healer` needs a Sonarr or a Radarr and uses Prowlarr, Seerr, Jellyfin and Bazarr. `downloads`
 needs a qBittorrent or a Transmission. Each has a heartbeat job every 5 min, a status route
@@ -237,16 +253,21 @@ engine's structs (`bun run types`); CI fails when the checked-in files differ.
 | `GET /api/v1/core/config`   | The directory, its files, the hash, and the last turned-down version |
 
 An app's health is whether it answered, its version, whether it is the app its client was written
-for (contract drift), its last failure and when it was last checked.
+for (contract drift), its last failure and when it was last checked. An app's address is shown as
+its scheme, host and port. Its version is shown only when it reads like one (letters, digits and
+`.-+_`, up to 64), and the rest of what it says without control characters, cut at 120.
 
 ## The web process
 
 The engine starts the web process in a process group of its own and signals the whole group. Its
 output passes through to the engine's.
 
-It gets the engine's environment without `OCTARR_METRICS_TOKEN`, `OCTARR_SETUP_TOKEN`,
-`OCTARR_DATABASE_PATH`, `OCTARR_BACKUP_DIR`, `OCTARR_BACKUP_KEEP` and the apps' credential
-variables, and with these set:
+It gets only what a runtime needs of the engine's environment: `PATH`, `HOME`, `USER`,
+`LOGNAME`, `SHELL`, `TMPDIR`, `TZ`, `LANG`, `LANGUAGE`, `LC_*`, `TERM`, `COLORTERM`, `NO_COLOR`,
+`FORCE_COLOR`, `CI`, `NODE_ENV`, `NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
+`SSL_CERT_DIR`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`, `BUN_*` and `ASTRO_*`.
+No other variable reaches it, an app's credential included, whatever it is named and whenever a
+version starts to name it. And it gets these:
 
 | Variable               | Value                            |
 | ---------------------- | -------------------------------- |

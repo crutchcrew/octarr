@@ -5,11 +5,30 @@
 //! the [`Gate`] says which rule it applies right now. Every reader has one too, for the reads of
 //! a service ([`Scope::Confined`]): the rest of the time it lets everything through.
 //!
+//! Because the authorizer only sees a statement while it is compiled, a statement compiled under
+//! one scope must never run under another: rusqlite keeps the statements of `prepare_cached` on
+//! the connection, so [`Gate::within`] empties that cache when it enters a scope and when it
+//! leaves it.
+//!
 //! The authorizer is not asked when SQLite ends a transaction on its own: a conflict under
 //! `OR ROLLBACK`, a trigger's `RAISE(ROLLBACK)`. The statements after that would each commit by
 //! themselves. So a commit hook stays on the writer beside the authorizer, and while the gate is
 //! not the engine's it turns every commit into a rollback: whatever happened to the transaction,
 //! nothing a closure or a migration wrote is kept unless the engine's own `COMMIT` keeps it.
+//!
+//! # SQLite's own tables
+//!
+//! A schema change compiles statements of its own on SQLite's tables, and the authorizer is
+//! asked about those as if they were written out: `CREATE TABLE` inserts into `sqlite_schema`, an
+//! `AUTOINCREMENT` table makes `sqlite_sequence`, `DROP TABLE` deletes its rows from
+//! `sqlite_sequence` and the statistics, a rename rewrites both. They are told apart from the
+//! same SQL written by a service by when they come: a service's migration may touch
+//! `sqlite_sequence` and the statistics only within a statement that already made a schema change
+//! of its own ([`Gate::next_statement`] marks where a statement starts), and only the columns that
+//! bookkeeping touches. The schema tables may be written in a migration because SQLite itself
+//! refuses a write of them that is not its own while `writable_schema` is off, and no service may
+//! run a `PRAGMA`. A service's code at run time gets none of it: no schema change, no table of
+//! SQLite's.
 
 use std::sync::{Arc, Mutex};
 
@@ -50,6 +69,9 @@ struct State {
 	scope: Scope,
 	/// The first refusal since the scope was entered.
 	denied: Option<Denial>,
+	/// Whether the statement being compiled made a schema change of its service's own: SQLite's
+	/// bookkeeping for it may follow. Only a service's migration opens it.
+	bookkeeping: bool,
 }
 
 /// The rule the writer's authorizer applies. Clones share it.
@@ -63,15 +85,7 @@ impl Gate {
 		let state = Arc::clone(&gate.0);
 
 		connection.authorizer(Some(move |context: AuthContext<'_>| {
-			let mut state = lock(&state);
-
-			match denial(&state.scope, &context) {
-				Some(denial) => {
-					state.denied.get_or_insert(denial);
-					Authorization::Deny
-				}
-				None => Authorization::Allow,
-			}
+			authorize(&state, &context)
 		}))?;
 
 		// Not asked about a read: only a transaction that wrote something commits
@@ -87,76 +101,226 @@ impl Gate {
 		let state = Arc::clone(&gate.0);
 
 		connection.authorizer(Some(move |context: AuthContext<'_>| {
-			let mut state = lock(&state);
-
-			match denial(&state.scope, &context) {
-				Some(denial) => {
-					state.denied.get_or_insert(denial);
-					Authorization::Deny
-				}
-				None => Authorization::Allow,
-			}
+			authorize(&state, &context)
 		}))?;
 		Ok(gate)
 	}
 
-	/// Runs `work` under `scope`, and gives its value with the first statement the authorizer
-	/// refused meanwhile. The scope is the engine's again afterwards, also when `work` panics, so
-	/// the rollback that follows is allowed.
-	pub(crate) fn within<T>(&self, scope: Scope, work: impl FnOnce() -> T) -> (T, Option<Denial>) {
-		struct Leave<'a>(&'a Gate);
+	/// Runs `work` under `scope` on `connection`, the connection this gate is on, and gives its
+	/// value with the first statement the authorizer refused meanwhile. The scope is the engine's
+	/// again afterwards, also when `work` panics, so the rollback that follows is allowed.
+	///
+	/// The connection's cache of prepared statements is emptied on the way in and on the way out:
+	/// a statement compiled under one scope would otherwise run under the next without the
+	/// authorizer being asked again.
+	pub(crate) fn within<T>(
+		&self,
+		connection: &Connection,
+		scope: Scope,
+		work: impl FnOnce() -> T,
+	) -> (T, Option<Denial>) {
+		struct Leave<'a>(&'a Gate, &'a Connection);
 
 		impl Drop for Leave<'_> {
 			fn drop(&mut self) {
-				lock(&self.0.0).scope = Scope::Engine;
+				self.1.flush_prepared_statement_cache();
+				let mut state = lock(&self.0.0);
+				state.scope = Scope::Engine;
+				state.bookkeeping = false;
 			}
 		}
 
+		connection.flush_prepared_statement_cache();
 		*lock(&self.0) = State {
 			scope,
 			denied: None,
+			bookkeeping: false,
 		};
-		let leave = Leave(self);
+		let leave = Leave(self, connection);
 		let value = work();
 		drop(leave);
 
 		(value, lock(&self.0).denied.take())
 	}
+
+	/// Marks the start of the next statement of a migration: SQLite's bookkeeping that the last
+	/// one's schema change allowed is not allowed any more.
+	pub(crate) fn next_statement(&self) {
+		lock(&self.0).bookkeeping = false;
+	}
 }
 
-/// Why `scope` refuses what `context` asks for, if it does.
-fn denial(scope: &Scope, context: &AuthContext<'_>) -> Option<Denial> {
-	let prefix = match scope {
-		Scope::Engine => return None,
-		Scope::Callback => None,
-		Scope::Service(prefix) | Scope::Confined(prefix) => Some(prefix.as_str()),
+/// The authorizer's answer to `context`, with a refusal kept in `state`.
+fn authorize(state: &Mutex<State>, context: &AuthContext<'_>) -> Authorization {
+	let mut state = lock(state);
+	let State {
+		scope, bookkeeping, ..
+	} = &mut *state;
+	let refused = match scope {
+		Scope::Engine => None,
+		Scope::Callback => transaction_control(context),
+		Scope::Service(prefix) => migration(prefix, bookkeeping, context),
+		Scope::Confined(prefix) => run_time(prefix, context),
 	};
 
-	if matches!(
+	match refused {
+		Some(denial) => {
+			state.denied.get_or_insert(denial);
+			Authorization::Deny
+		}
+		None => Authorization::Allow,
+	}
+}
+
+/// A `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or `RELEASE` is refused to everyone but the
+/// engine.
+fn transaction_control(context: &AuthContext<'_>) -> Option<Denial> {
+	matches!(
 		context.action,
 		AuthAction::Transaction { .. } | AuthAction::Savepoint { .. }
-	) {
-		return Some(Denial::TransactionControl);
+	)
+	.then_some(Denial::TransactionControl)
+}
+
+/// The tables SQLite keeps its schema in. Only SQLite itself writes them while `writable_schema`
+/// is off, and a migration's schema changes read them.
+fn is_schema_table(table: &str) -> bool {
+	matches!(
+		table,
+		"sqlite_schema" | "sqlite_master" | "sqlite_temp_schema" | "sqlite_temp_master"
+	)
+}
+
+/// What a migration's own schema change may make SQLite do to its shared tables: the sequence of
+/// an `AUTOINCREMENT` table follows the table's name, and a dropped table's statistics go with
+/// it. Never their values.
+fn is_bookkeeping(action: &AuthAction<'_>) -> bool {
+	match action {
+		AuthAction::CreateTable { table_name } => *table_name == "sqlite_sequence",
+		AuthAction::Read {
+			table_name: "sqlite_sequence",
+			column_name,
+		}
+		| AuthAction::Update {
+			table_name: "sqlite_sequence",
+			column_name,
+		} => *column_name == "name",
+		AuthAction::Read {
+			table_name,
+			column_name,
+		} => table_name.starts_with("sqlite_stat") && matches!(*column_name, "tbl" | "idx"),
+		AuthAction::Delete { table_name } => {
+			*table_name == "sqlite_sequence" || table_name.starts_with("sqlite_stat")
+		}
+		_ => false,
+	}
+}
+
+/// Whether `action` is a schema change: after one of its own, a migration's statement may do
+/// SQLite's bookkeeping.
+fn is_schema_change(action: &AuthAction<'_>) -> bool {
+	matches!(
+		action,
+		AuthAction::CreateTable { .. }
+			| AuthAction::DropTable { .. }
+			| AuthAction::AlterTable { .. }
+			| AuthAction::CreateIndex { .. }
+			| AuthAction::DropIndex { .. }
+			| AuthAction::CreateTrigger { .. }
+			| AuthAction::DropTrigger { .. }
+			| AuthAction::CreateView { .. }
+			| AuthAction::DropView { .. }
+	)
+}
+
+/// Whether `table`, in the database `database`, is one of the service's. SQLite names no
+/// database for some reads; a service has nothing in `temp` or an attached one to read.
+fn is_own(prefix: &str, database: Option<&str>, table: &str) -> bool {
+	matches!(database, None | Some("main")) && table.starts_with(prefix)
+}
+
+/// What a service's migration may not do: end the transaction, read or write any table but its
+/// own, change any schema object but its own, gather statistics, or touch SQLite's tables beyond
+/// the bookkeeping of a schema change of its own.
+fn migration(prefix: &str, bookkeeping: &mut bool, context: &AuthContext<'_>) -> Option<Denial> {
+	if let Some(denial) = transaction_control(context) {
+		return Some(denial);
 	}
 
-	let prefix = prefix?;
+	let database = context.database_name;
+	let refused = |table: &str| Some(Denial::Outside(format!("table {table}")));
 
-	if let (Scope::Confined(_), AuthAction::Read { table_name, .. }) = (scope, &context.action) {
-		// SQLite's own tables hold no owner's rows: the schema, the sequences, the statistics
-		let own = table_name.starts_with(prefix) || table_name.starts_with("sqlite_");
+	match context.action {
+		AuthAction::Select | AuthAction::Function { .. } | AuthAction::Recursive => None,
+		_ if *bookkeeping && is_bookkeeping(&context.action) => None,
+		AuthAction::Read { table_name, .. } => {
+			let schema = *bookkeeping && is_schema_table(table_name);
 
-		return (!own).then(|| Denial::Outside(format!("table {table_name}")));
+			(!schema && !is_own(prefix, database, table_name))
+				.then(|| Denial::Outside(format!("table {table_name}")))
+		}
+		AuthAction::Insert { table_name }
+		| AuthAction::Delete { table_name }
+		| AuthAction::Update { table_name, .. } => {
+			if is_own(prefix, database, table_name) || is_schema_table(table_name) {
+				None
+			} else {
+				refused(table_name)
+			}
+		}
+		AuthAction::Analyze { table_name } => {
+			Some(Denial::Outside(format!("statistics of {table_name}")))
+		}
+		AuthAction::Reindex { index_name } => (!index_name.starts_with(prefix))
+			.then(|| Denial::Outside(format!("index {index_name}"))),
+		ref action => {
+			let denial = outside(prefix, context).map(Denial::Outside);
+
+			if denial.is_none() && is_schema_change(action) {
+				*bookkeeping = true;
+			}
+
+			denial
+		}
+	}
+}
+
+/// What a service's code may not do while the engine runs: anything but reading and writing the
+/// rows of its own tables. Its schema belongs to its migrations, and SQLite's tables, the
+/// statistics among them, are shared by every owner.
+fn run_time(prefix: &str, context: &AuthContext<'_>) -> Option<Denial> {
+	if let Some(denial) = transaction_control(context) {
+		return Some(denial);
 	}
 
-	outside(prefix, context).map(Denial::Outside)
+	match context.action {
+		AuthAction::Select | AuthAction::Function { .. } | AuthAction::Recursive => None,
+		// Asked before the schema change it belongs to, which is refused next and named in the
+		// error. SQLite refuses such a write that is not its own.
+		AuthAction::Insert { table_name }
+		| AuthAction::Delete { table_name }
+		| AuthAction::Update { table_name, .. }
+			if is_schema_table(table_name) =>
+		{
+			None
+		}
+		AuthAction::Read { table_name, .. }
+		| AuthAction::Insert { table_name }
+		| AuthAction::Delete { table_name }
+		| AuthAction::Update { table_name, .. } => (!is_own(prefix, context.database_name, table_name))
+			.then(|| Denial::Outside(format!("table {table_name}"))),
+		AuthAction::Analyze { table_name } => {
+			Some(Denial::Outside(format!("statistics of {table_name}")))
+		}
+		AuthAction::Reindex { index_name } => Some(Denial::Outside(format!("index {index_name}"))),
+		_ => Some(Denial::Outside(
+			outside("", context).unwrap_or_else(|| "a schema change".to_owned()),
+		)),
+	}
 }
 
 /// The object a service's migration may not touch, as `<type> <name>`; `None` when the action
-/// stays inside `prefix`.
-///
-/// Tables named `sqlite_*` are exempt, so a migration that names one itself may write it: it can
-/// change another owner's row in `sqlite_sequence` or the statistics. The rule is there to catch a
-/// mistake in a migration written in this repository, and that is not one a mistake makes.
+/// stays inside `prefix`. With an empty `prefix`, the object an action names.
 fn outside(prefix: &str, context: &AuthContext<'_>) -> Option<String> {
 	let mut database = context.database_name;
 	let (kind, name, table) = match context.action {
@@ -213,13 +377,12 @@ fn outside(prefix: &str, context: &AuthContext<'_>) -> Option<String> {
 		AuthAction::Pragma { pragma_name, .. } => return Some(format!("pragma {pragma_name}")),
 		AuthAction::Attach { filename } => return Some(format!("database {filename}")),
 		AuthAction::Detach { database_name } => return Some(format!("database {database_name}")),
+		AuthAction::Unknown { code, .. } => return Some(format!("action {code}")),
 		_ => return None,
 	};
 
-	if table.starts_with("sqlite_") {
-		// SQLite's own bookkeeping, made and written as part of a statement that is checked by its
-		// own action: the schema table, `sqlite_sequence`, the statistics
-		return None;
+	if prefix.is_empty() {
+		return Some(format!("{kind} {name}"));
 	}
 
 	// An automatic index carries SQLite's name and follows its table

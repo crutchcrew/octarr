@@ -70,7 +70,6 @@ fn every_toml_file_is_read_in_order_and_the_apps_are_merged() {
 	);
 	write(&dir, ".hidden.toml", "not toml at all [");
 	write(&dir, "notes.txt", "not toml at all [");
-	ok(fs::create_dir(dir.path().join("nested.toml")));
 
 	let config = ok(load(&dir));
 
@@ -109,12 +108,37 @@ fn every_toml_file_is_read_in_order_and_the_apps_are_merged() {
 		Credential::Key(Secret::new("sonarr-key-1234".to_owned()))
 	);
 	assert!(config.disabled.contains("downloads"));
+}
+
+#[test]
+fn a_credential_cannot_come_from_a_variable_the_web_process_is_given() {
+	let dir = TempDir::new();
+	write(
+		&dir,
+		"wrong.toml",
+		r#"
+[[apps]]
+kind = "sonarr"
+name = "series"
+url = "http://series.example"
+key_env = "BUN_API_KEY"
+
+[[apps]]
+kind = "radarr"
+name = "films"
+url = "http://films.example"
+key_env = "HOME"
+"#,
+	);
+
+	let error = err(load(&dir));
+
 	assert_eq!(
-		config
-			.credential_variables()
-			.into_iter()
-			.collect::<Vec<_>>(),
-		["RADARR_API_KEY", "SONARR_API_KEY"]
+		messages(&error),
+		[
+			"wrong.toml: app \"series\": key_env names BUN_API_KEY, which octarr hands to its web process: an app's credential has a variable of its own",
+			"wrong.toml: app \"films\": key_env names HOME, which octarr hands to its web process: an app's credential has a variable of its own",
+		]
 	);
 }
 
@@ -389,4 +413,74 @@ fn every_kind_has_a_snippet_that_loads() {
 	let config = ok(AppsConfig::load(Some(dir.path()), &everything, &SERVICES));
 
 	assert_eq!(config.apps.len(), Kind::ALL.len());
+}
+
+#[test]
+fn a_link_is_followed_only_inside_the_directory() {
+	let dir = TempDir::new();
+	let outside = TempDir::new();
+	// As an orchestrator mounts a volume: each file a link into a directory of the volume's own
+	ok(fs::create_dir(dir.path().join("..2026_12_14")));
+	write(&dir, "..2026_12_14/10-sonarr.toml", SONARR);
+	ok(std::os::unix::fs::symlink(
+		"..2026_12_14",
+		dir.path().join("..data"),
+	));
+	ok(std::os::unix::fs::symlink(
+		"..data/10-sonarr.toml",
+		dir.path().join("10-sonarr.toml"),
+	));
+	ok(fs::write(
+		outside.path().join("radarr.toml"),
+		SONARR
+			.replace("sonarr", "radarr")
+			.replace("SONARR", "RADARR"),
+	));
+	ok(std::os::unix::fs::symlink(
+		outside.path().join("radarr.toml"),
+		dir.path().join("20-radarr.toml"),
+	));
+	ok(std::os::unix::fs::symlink(
+		"gone.toml",
+		dir.path().join("30-gone.toml"),
+	));
+
+	let refused = err(load(&dir));
+
+	assert_eq!(
+		messages(&refused),
+		[
+			"20-radarr.toml: it is a link that leads outside the config directory",
+			"30-gone.toml: it is a link that leads nowhere",
+		]
+	);
+
+	ok(fs::remove_file(dir.path().join("20-radarr.toml")));
+	ok(fs::remove_file(dir.path().join("30-gone.toml")));
+	let config = ok(load(&dir));
+
+	assert_eq!(config.files, ["10-sonarr.toml"]);
+	assert_eq!(config.apps.len(), 1);
+}
+
+#[test]
+fn a_toml_entry_that_is_not_a_regular_file_is_a_problem_and_does_not_stall_the_reading() {
+	let dir = TempDir::new();
+	write(&dir, "10-sonarr.toml", SONARR);
+	ok(fs::create_dir(dir.path().join("nested.toml")));
+	// Opened for reading the usual way, a pipe with no writer would block until one came
+	ok(nix::unistd::mkfifo(
+		&dir.path().join("pipe.toml"),
+		Mode::S_IRUSR | Mode::S_IWUSR,
+	));
+
+	let refused = err(load(&dir));
+
+	assert_eq!(
+		messages(&refused),
+		[
+			"nested.toml: it is not a regular file",
+			"pipe.toml: it is not a regular file",
+		]
+	);
 }

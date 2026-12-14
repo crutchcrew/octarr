@@ -335,6 +335,84 @@ async fn line_endings_do_not_change_a_checksum() {
 	assert_eq!(report.already, 4);
 }
 
+/// Migrations of the "notes" service that reach outside its prefix, and the object each is
+/// turned down for.
+const OUTSIDE: [(&str, &str); 20] = [
+	// A table of its own, and one that isn't
+	(
+		"CREATE TABLE notes_tags (id INTEGER PRIMARY KEY); CREATE TABLE tags (id INTEGER PRIMARY KEY);",
+		"table tags",
+	),
+	// Another service's prefix, and a prefix that only looks like its own
+	(
+		"CREATE TABLE healer_notes (id INTEGER PRIMARY KEY);",
+		"table healer_notes",
+	),
+	(
+		"CREATE TABLE notesx_tags (id INTEGER PRIMARY KEY);",
+		"table notesx_tags",
+	),
+	// Its own name on the head's table
+	(
+		"CREATE INDEX notes_settings ON settings (value);",
+		"index notes_settings",
+	),
+	(
+		"CREATE TRIGGER notes_spy AFTER INSERT ON job_runs BEGIN SELECT 1; END;",
+		"trigger notes_spy",
+	),
+	// The head's tables themselves
+	(
+		"ALTER TABLE settings ADD COLUMN note TEXT;",
+		"table settings",
+	),
+	("DROP TABLE job_leases;", "table job_leases"),
+	// The head's rows
+	("DELETE FROM settings;", "table settings"),
+	("UPDATE settings SET value = 'theirs';", "table settings"),
+	// Its own name, but on the connection every write shares
+	(
+		"CREATE TEMP TABLE notes_scratch (id INTEGER);",
+		"temp table notes_scratch",
+	),
+	(
+		"CREATE TEMP TRIGGER notes_spy AFTER INSERT ON notes_notes BEGIN DELETE FROM settings; END;",
+		"temp trigger notes_spy",
+	),
+	// A table of its own renamed out of its prefix
+	(
+		"CREATE TABLE notes_tags (id INTEGER PRIMARY KEY); ALTER TABLE notes_tags RENAME TO tags;",
+		"table tags",
+	),
+	// The switch that opens the schema table itself
+	("PRAGMA writable_schema = ON;", "pragma writable_schema"),
+	// The head's rows and another owner's, read into its own tables
+	(
+		"INSERT INTO notes_folders (name) SELECT key FROM settings;",
+		"table settings",
+	),
+	(
+		"CREATE TABLE notes_runs AS SELECT * FROM job_runs;",
+		"table job_runs",
+	),
+	// SQLite's shared tables, written or read on its own account rather than as the
+	// bookkeeping of a schema change
+	(
+		"UPDATE sqlite_sequence SET seq = 1000;",
+		"table sqlite_sequence",
+	),
+	(
+		"DELETE FROM sqlite_sequence WHERE name = 'notes_folders';",
+		"table sqlite_sequence",
+	),
+	("DELETE FROM sqlite_stat1;", "table sqlite_stat1"),
+	(
+		"INSERT INTO notes_folders (name) SELECT stat FROM sqlite_stat1;",
+		"table sqlite_stat1",
+	),
+	("ANALYZE notes_folders;", "table sqlite_stat1"),
+];
+
 #[tokio::test]
 async fn a_service_migration_outside_its_prefix_is_rolled_back() {
 	let dir = TempDir::new();
@@ -345,6 +423,8 @@ async fn a_service_migration_outside_its_prefix_is_rolled_back() {
 		"INSERT INTO settings (key, value, updated_at) VALUES ('k', 'v', 1)",
 	)
 	.await;
+	// The statistics every owner shares
+	execute(&db, "ANALYZE").await;
 	let schema_before = objects(&db, "").await;
 	let settings: String = ok(db
 		.read(|connection| {
@@ -359,57 +439,7 @@ async fn a_service_migration_outside_its_prefix_is_rolled_back() {
 	// the rows don't
 	let recreated: &'static str =
 		Box::leak(format!("DROP TABLE settings; {settings};").into_boxed_str());
-	let cases: [(&'static str, &str); 14] = [
-		// A table of its own, and one that isn't
-		(
-			"CREATE TABLE notes_tags (id INTEGER PRIMARY KEY); CREATE TABLE tags (id INTEGER PRIMARY KEY);",
-			"table tags",
-		),
-		// Another service's prefix, and a prefix that only looks like its own
-		(
-			"CREATE TABLE healer_notes (id INTEGER PRIMARY KEY);",
-			"table healer_notes",
-		),
-		(
-			"CREATE TABLE notesx_tags (id INTEGER PRIMARY KEY);",
-			"table notesx_tags",
-		),
-		// Its own name on the head's table
-		(
-			"CREATE INDEX notes_settings ON settings (value);",
-			"index notes_settings",
-		),
-		(
-			"CREATE TRIGGER notes_spy AFTER INSERT ON job_runs BEGIN SELECT 1; END;",
-			"trigger notes_spy",
-		),
-		// The head's tables themselves
-		(
-			"ALTER TABLE settings ADD COLUMN note TEXT;",
-			"table settings",
-		),
-		("DROP TABLE job_leases;", "table job_leases"),
-		(recreated, "table settings"),
-		// The head's rows
-		("DELETE FROM settings;", "table settings"),
-		("UPDATE settings SET value = 'theirs';", "table settings"),
-		// Its own name, but on the connection every write shares
-		(
-			"CREATE TEMP TABLE notes_scratch (id INTEGER);",
-			"temp table notes_scratch",
-		),
-		(
-			"CREATE TEMP TRIGGER notes_spy AFTER INSERT ON notes_notes BEGIN DELETE FROM settings; END;",
-			"temp trigger notes_spy",
-		),
-		// A table of its own renamed out of its prefix
-		(
-			"CREATE TABLE notes_tags (id INTEGER PRIMARY KEY); ALTER TABLE notes_tags RENAME TO tags;",
-			"table tags",
-		),
-		// The switch that opens the schema table itself
-		("PRAGMA writable_schema = ON;", "pragma writable_schema"),
-	];
+	let cases = OUTSIDE.into_iter().chain([(recreated, "table settings")]);
 
 	for (sql, object) in cases {
 		let outside: &'static [Migration] = Box::leak(Box::new([
@@ -468,6 +498,9 @@ async fn a_service_migration_inside_its_prefix_is_applied() {
 	);
 	let dir = TempDir::new();
 	let db = dir.db().await;
+	// Statistics on the head's tables, which the bookkeeping of its own changes leaves alone
+	execute(&db, "ANALYZE").await;
+	let statistics = number(&db, "SELECT count(*) FROM sqlite_stat1").await;
 
 	// Tables with an automatic index and `sqlite_sequence`, an index, a view, a trigger, and later
 	// a changed table: all inside `notes_`
@@ -493,13 +526,30 @@ async fn a_service_migration_inside_its_prefix_is_applied() {
 		1
 	);
 
-	// And everything a later migration may do to its own objects
+	// And everything a later migration may do to its own objects, statistics on them included
+	execute(&db, "ANALYZE").await;
 	let tidied = ok(db.migrate(&[TIDY]).await);
 
 	assert_eq!(applied(&tidied), ["notes 0004_tidy"]);
 	assert_eq!(
 		objects(&db, "notes_").await,
 		["notes_folders", "notes_pages"]
+	);
+	assert_eq!(
+		number(
+			&db,
+			"SELECT count(*) FROM sqlite_stat1 WHERE tbl NOT LIKE 'notes%'"
+		)
+		.await,
+		statistics
+	);
+	assert_eq!(
+		number(
+			&db,
+			"SELECT count(*) FROM sqlite_sequence WHERE name = 'notes_old'"
+		)
+		.await,
+		0
 	);
 }
 

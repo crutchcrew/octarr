@@ -64,16 +64,22 @@ async fn an_app_reached_as_before_keeps_its_client_and_a_changed_one_gets_a_new_
 	let metrics = Registry::new();
 	let registry = AppRegistry::new(&metrics)?;
 
-	let first = registry.apply(config(&[
-		sonarr("one", "http://one.example", "key-1"),
-		sonarr("two", "http://two.example", "key-2"),
-	])?);
+	let first = registry.apply(
+		config(&[
+			sonarr("one", "http://one.example", "key-1"),
+			sonarr("two", "http://two.example", "key-2"),
+		])?,
+		|_| {},
+	);
 	let (one, two) = (client_of(&registry, "one"), client_of(&registry, "two"));
-	let second = registry.apply(config(&[
-		sonarr("one", "http://one.example", "key-1"),
-		sonarr("two", "http://two.example", "another-key"),
-		sonarr("three", "http://three.example", "key-3"),
-	])?);
+	let second = registry.apply(
+		config(&[
+			sonarr("one", "http://one.example", "key-1"),
+			sonarr("two", "http://two.example", "another-key"),
+			sonarr("three", "http://three.example", "key-3"),
+		])?,
+		|_| {},
+	);
 
 	assert_eq!(
 		first,
@@ -106,12 +112,18 @@ async fn a_removed_app_takes_its_series_with_it() -> Result<(), Box<dyn std::err
 	let metrics = Registry::new();
 	let registry = AppRegistry::new(&metrics)?;
 
-	let _ = registry.apply(config(&[
-		sonarr("one", "http://one.example", "key-1"),
-		sonarr("two", "http://two.example", "key-2"),
-	])?);
+	let _ = registry.apply(
+		config(&[
+			sonarr("one", "http://one.example", "key-1"),
+			sonarr("two", "http://two.example", "key-2"),
+		])?,
+		|_| {},
+	);
 	let before = metrics.render();
-	let changes = registry.apply(config(&[sonarr("one", "http://one.example", "key-1")])?);
+	let changes = registry.apply(
+		config(&[sonarr("one", "http://one.example", "key-1")])?,
+		|_| {},
+	);
 	let after = metrics.render();
 
 	assert!(
@@ -128,5 +140,40 @@ async fn a_removed_app_takes_its_series_with_it() -> Result<(), Box<dyn std::err
 		"{after}"
 	);
 	assert_eq!(registry.apps().kinds(), BTreeSet::from([Kind::Sonarr]));
+	Ok(())
+}
+
+#[tokio::test]
+async fn the_services_get_the_new_clients_before_anything_can_read_the_new_registry()
+-> Result<(), Box<dyn std::error::Error>> {
+	let metrics = Registry::new();
+	let registry = AppRegistry::new(&metrics)?;
+	let _ = registry.apply(
+		config(&[
+			sonarr("one", "http://one.example", "key-1"),
+			sonarr("two", "http://two.example", "key-2"),
+		])?,
+		|_| {},
+	);
+	let mut published = None;
+
+	let changes = registry.apply(
+		config(&[sonarr("one", "http://one.example", "key-1")])?,
+		|apps| {
+			published = Some((
+				// Readers wait: the registry and the services change as one
+				registry.state.try_read().is_err(),
+				apps.get::<Sonarr>("two").is_none() && apps.get::<Sonarr>("one").is_some(),
+				// The removed app's series are gone before a probe could get the lock back
+				metrics.render().contains("app=\"two\""),
+			));
+		},
+	);
+
+	assert_eq!(published, Some((true, true, false)));
+	assert_eq!(
+		changes.map(|changes| changes.removed),
+		Ok(vec!["two".to_owned()])
+	);
 	Ok(())
 }

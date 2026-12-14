@@ -389,8 +389,10 @@ fn fake_child() {
 fn fake_child_command() -> String {
 	let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
 
+	// On the command line: the engine hands the child only what a runtime needs of its own
+	// environment
 	format!(
-		"'{}' fake_child --exact --ignored --nocapture --test-threads=1",
+		"env {FAKE_CHILD}=1 '{}' fake_child --exact --ignored --nocapture --test-threads=1",
 		exe.display()
 	)
 }
@@ -472,7 +474,6 @@ impl Engine {
 	) -> Self {
 		let (port, web_port) = free_ports();
 		let mut settings = vec![
-			(FAKE_CHILD, "1".to_owned()),
 			("OCTARR_HOST", "127.0.0.1".to_owned()),
 			("OCTARR_PORT", port.to_string()),
 			("OCTARR_WEB_PORT", web_port.to_string()),
@@ -1044,22 +1045,20 @@ async fn the_web_process_is_told_how_to_reach_the_engine_and_not_what_only_the_e
 	let secret = secret_of(&client, &engine).await;
 
 	let (_, _, env) = get(&client, &engine, "/env").await;
-	let data = engine.dir.join("data");
 
 	for line in [
 		format!("OCTARR_ENGINE_SECRET={secret}\n"),
 		format!("OCTARR_ENGINE_URL=http://127.0.0.1:{}\n", engine.port),
 		"OCTARR_HOST=127.0.0.1\n".to_owned(),
 		format!("OCTARR_PORT={}\n", engine.web_port),
-		// The rest of the engine's environment is the child's too
-		format!("OCTARR_DATA_DIR={}\n", data.display()),
-		format!("OCTARR_WEB_PORT={}\n", engine.web_port),
 	] {
 		assert!(env.contains(&line), "no {line:?} in:\n{env}");
 	}
 
-	// But for what only the engine has a use for
+	// Nothing else of the engine's does: not its settings, not what only it has a use for
 	for withheld in [
+		"OCTARR_DATA_DIR",
+		"OCTARR_WEB_PORT",
 		"OCTARR_SETUP_TOKEN",
 		SETUP_CODE,
 		"OCTARR_METRICS_TOKEN",
@@ -1657,14 +1656,10 @@ async fn metrics_need_the_token_when_one_is_set() {
 	let (_, _, body) = get(&client, &engine, "/readyz").await;
 	assert_eq!(body, "ready\n");
 
-	// The child never sees the token, and hears that browsers use https
+	// The child never sees the token, and hears that browsers use https from the requests
 	let (_, _, env) = get(&client, &engine, "/env").await;
 	assert!(!env.contains("OCTARR_METRICS_TOKEN"), "{env}");
 	assert!(!env.contains(TOKEN), "{env}");
-	assert!(
-		env.contains("OCTARR_PUBLIC_ORIGIN=https://octarr.example\n"),
-		"{env}"
-	);
 	let (_, _, body) = get(&client, &engine, "/echo").await;
 	assert!(body.contains("x-forwarded-proto: https\n"), "{body}");
 

@@ -299,10 +299,11 @@ impl fmt::Debug for Database {
 /// back.
 fn confined<T, E: From<DbError>>(
 	gate: &Gate,
+	connection: &Connection,
 	owner: &'static str,
 	work: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E> {
-	let (result, denial) = gate.within(Scope::Confined(format!("{owner}_")), work);
+	let (result, denial) = gate.within(connection, Scope::Confined(format!("{owner}_")), work);
 
 	match denial {
 		Some(Denial::Outside(object)) => Err(DbError::Outside {
@@ -571,7 +572,9 @@ impl Database {
 			};
 			let result = match owner {
 				None => read(&reader.connection),
-				Some(owner) => confined(&reader.gate, owner, || read(&reader.connection)),
+				Some(owner) => confined(&reader.gate, &reader.connection, owner, || {
+					read(&reader.connection)
+				}),
 			};
 
 			// A connection a closure left inside a transaction would pin an old snapshot for the
@@ -663,8 +666,11 @@ impl Database {
 			// The closure gets the transaction, never its end: only this wrapper commits, and what
 			// rolls back when the closure fails is everything it did
 			let value = match owner {
-				None => gate.within(Scope::Callback, || work(&transaction)).0,
-				Some(owner) => confined(&gate, owner, || work(&transaction)),
+				None => {
+					gate.within(&transaction, Scope::Callback, || work(&transaction))
+						.0
+				}
+				Some(owner) => confined(&gate, &transaction, owner, || work(&transaction)),
 			}?;
 			transaction
 				.commit()

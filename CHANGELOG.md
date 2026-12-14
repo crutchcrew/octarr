@@ -37,7 +37,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Each `[[apps]]` entry names the app's kind, a name, its address, and the environment variable
   its API key is in (`key_env`), or a user and the variable of the password (`password_env`). A
   key written into a file is refused. `octarr config check` checks the directory too and prints
-  the apps with every secret masked.
+  the apps with every secret masked. A link in the directory is followed only while it stays in
+  it, as in the directories Kubernetes mounts.
+- The app process gets only what its runtime needs of octarr's environment (`PATH`, `HOME`, the
+  locale and the like). An app's key or password never reaches it, and a key cannot be kept in one
+  of those variables.
 - octarr reads the directory again when a file in it changes, and on SIGHUP. A version with a
   problem is turned down with every problem logged, and the running one stays.
 - The healer and the downloads list are services. Each is on while the apps it needs are

@@ -25,7 +25,7 @@ use octarr_tentacles::contract::ContractStatus;
 use octarr_tentacles::http::ErrorClass;
 use serde::Serialize;
 
-use crate::apps::{AppRegistry, Entry};
+use crate::apps::{AppRegistry, Entry, Snapshot};
 
 /// How long Home waits for the services' summaries.
 const SUMMARY_DEADLINE: Duration = Duration::from_secs(3);
@@ -58,7 +58,7 @@ pub struct AppView {
 	pub kind: Kind,
 	/// The kind as a page writes it (`qBittorrent`).
 	pub title: String,
-	/// Where the app is: no user, password or query, the configuration made sure.
+	/// Where the app is: its scheme, host and port, and nothing else.
 	pub url: String,
 	/// The file of the config directory that declares it.
 	pub file: String,
@@ -236,6 +236,58 @@ pub struct RejectedView {
 	pub problems: Vec<String>,
 }
 
+/// The longest text of an app's a page shows, in characters.
+const SHOWN: usize = 120;
+
+/// Where an app is, as the API shows it: the scheme, the host and the port. A path under which
+/// the app is served is part of its settings, not something to show beside its name.
+fn origin(address: &str) -> String {
+	url::Url::parse(address)
+		.ok()
+		.and_then(|url| {
+			let host = url.host_str()?.to_owned();
+
+			Some(match url.port() {
+				Some(port) => format!("{}://{host}:{port}", url.scheme()),
+				None => format!("{}://{host}", url.scheme()),
+			})
+		})
+		.unwrap_or_default()
+}
+
+/// A version as an app reported it, when it reads like one: letters, digits and `.-+_`, up to
+/// 64 of them. Anything else an app sends there is not shown.
+fn version(reported: &str) -> Option<String> {
+	let plausible = !reported.is_empty()
+		&& reported.len() <= 64
+		&& reported
+			.bytes()
+			.all(|byte| byte.is_ascii_alphanumeric() || b".-+_".contains(&byte));
+
+	plausible.then(|| reported.to_owned())
+}
+
+/// Text an app sent, as a page may show it: without control characters, and cut at [`SHOWN`]
+/// characters.
+fn shown(text: &str) -> String {
+	let mut kept: String = text
+		.chars()
+		.filter(|character| !character.is_control())
+		.take(SHOWN)
+		.collect();
+
+	if text
+		.chars()
+		.filter(|character| !character.is_control())
+		.count()
+		> SHOWN
+	{
+		kept.push('…');
+	}
+
+	kept
+}
+
 /// A time on the tentacles' clock as a wall-clock time.
 fn wall(at: Instant, now: Instant, now_ms: i64) -> i64 {
 	let ago = i64::try_from(now.saturating_duration_since(at).as_millis()).unwrap_or(i64::MAX);
@@ -253,9 +305,9 @@ fn health(entry: &Entry, now: Instant, now_ms: i64) -> HealthView {
 			drift
 				.into_iter()
 				.map(|drift| DriftView {
-					what: drift.what,
-					expected: drift.expected,
-					found: drift.found,
+					what: shown(&drift.what),
+					expected: shown(&drift.expected),
+					found: shown(&drift.found),
 				})
 				.collect(),
 		),
@@ -263,7 +315,7 @@ fn health(entry: &Entry, now: Instant, now_ms: i64) -> HealthView {
 
 	HealthView {
 		reachable: health.reachable,
-		version: health.version,
+		version: health.version.as_deref().and_then(version),
 		contract,
 		drift,
 		last_error: health.last_error.map(|error| error.class),
@@ -279,8 +331,11 @@ fn page(info: &ServiceInfo) -> String {
 }
 
 fn apps(core: &Core) -> AppsAnswer {
-	let snapshot = core.registry.snapshot();
-	let services = core.services.info();
+	core.registry
+		.view(|snapshot| apps_of(snapshot, &core.services.info()))
+}
+
+fn apps_of(snapshot: &Snapshot, services: &[ServiceInfo]) -> AppsAnswer {
 	let (now, now_ms) = (Instant::now(), unix_ms());
 	let configured = snapshot
 		.entries
@@ -296,7 +351,7 @@ fn apps(core: &Core) -> AppsAnswer {
 				name: entry.app.name.clone(),
 				kind: entry.app.kind,
 				title: entry.app.kind.title().to_owned(),
-				url: entry.app.url.clone(),
+				url: origin(&entry.app.url),
 				file: entry.app.file.clone(),
 				used_by: services
 					.iter()
@@ -324,10 +379,13 @@ fn apps(core: &Core) -> AppsAnswer {
 }
 
 fn services(core: &Core) -> ServicesAnswer {
+	// Under the registry's lock, which a reload holds while it changes the services
+	let (info, navigation) = core
+		.registry
+		.view(|_| (core.services.info(), core.services.navigation()));
+
 	ServicesAnswer {
-		services: core
-			.services
-			.info()
+		services: info
 			.into_iter()
 			.map(|info| {
 				let (on, off) = match &info.state {
@@ -347,7 +405,7 @@ fn services(core: &Core) -> ServicesAnswer {
 				}
 			})
 			.collect(),
-		navigation: core.services.navigation(),
+		navigation,
 	}
 }
 
@@ -356,8 +414,9 @@ async fn home(core: &Core) -> HomeAnswer {
 		.services
 		.summaries(Instant::now() + SUMMARY_DEADLINE)
 		.await;
-	let info = core.services.info();
-	let snapshot = core.registry.snapshot();
+	let (info, snapshot) = core
+		.registry
+		.view(|snapshot| (core.services.info(), snapshot.clone()));
 	let mut rollup = AppsRollup {
 		total: snapshot.entries.len(),
 		reachable: 0,
@@ -452,3 +511,6 @@ pub fn routes(core: Arc<Core>) -> Router {
 		)
 		.with_state(core)
 }
+
+#[cfg(test)]
+mod tests;

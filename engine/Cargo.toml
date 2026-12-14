@@ -35,7 +35,7 @@ hyper-util = { version = "0.1.22", features = [
 ] }
 # Timestamps the apps report (RFC 3339 strings, Unix seconds)
 jiff = { version = "0.2", default-features = false, features = ["serde", "std"] }
-nix = { version = "0.31", default-features = false, features = ["signal", "process"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "process", "signal"] }
 octarr-core = { path = "crates/octarr-core" }
 octarr-downloads = { path = "crates/octarr-downloads" }
 octarr-healer = { path = "crates/octarr-healer" }

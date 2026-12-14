@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -11,6 +10,48 @@ use crate::apps::{Apps, Kind};
 use crate::db::ServiceDatabase;
 use crate::jobs::{Job, JobContext, JobError, JobSnapshot, JobsHandle, TriggerError, Triggered};
 use crate::metrics::{Counter, Gauge, Histogram, RegisterError, Registry};
+
+use super::State;
+
+/// What the services run with now: the configured apps and every service's state, by the order
+/// the services were registered in. A reload builds a new one and swaps it in whole, so nothing
+/// reads the apps of one configuration with the states of another.
+#[derive(Debug, Default)]
+pub(super) struct Runtime {
+	pub(super) apps: Apps,
+	pub(super) states: Vec<State>,
+}
+
+impl Runtime {
+	/// The state of the service at `index`; off, as with no apps, for one it doesn't know.
+	pub(super) fn state(&self, index: usize) -> State {
+		self.states
+			.get(index)
+			.cloned()
+			.unwrap_or(State::Off(super::Off::MissingApps {
+				missing: Vec::new(),
+			}))
+	}
+}
+
+/// The running [`Runtime`], shared by the registry and every [`Context`]. Cheap to clone.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Live(Arc<RwLock<Arc<Runtime>>>);
+
+impl Live {
+	/// The runtime as it is now, whole.
+	pub(super) fn now(&self) -> Arc<Runtime> {
+		Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
+	}
+
+	/// Swaps in `runtime` and gives the one it replaced.
+	pub(super) fn replace(&self, runtime: Runtime) -> Arc<Runtime> {
+		std::mem::replace(
+			&mut *self.0.write().unwrap_or_else(PoisonError::into_inner),
+			Arc::new(runtime),
+		)
+	}
+}
 
 /// Everything a service may reach, and nothing else: the clients of the apps it declared, its
 /// own tables, its own jobs and its own metrics. Cheap to clone.
@@ -26,10 +67,11 @@ pub struct Context {
 struct Inner {
 	id: &'static str,
 	kinds: BTreeSet<Kind>,
-	/// Every configured app, as of the last good configuration. Narrowed to `kinds` on the way
-	/// out.
-	apps: Arc<RwLock<Apps>>,
-	on: Arc<AtomicBool>,
+	/// Every configured app and every service's state, as of the last good configuration. The
+	/// apps are narrowed to `kinds` on the way out.
+	live: Live,
+	/// Where this service is in the runtime's states.
+	index: usize,
 	db: ServiceDatabase,
 	metrics: ServiceMetrics,
 	jobs: ServiceJobs,
@@ -48,8 +90,8 @@ impl Context {
 	pub(super) fn new(
 		id: &'static str,
 		kinds: BTreeSet<Kind>,
-		apps: Arc<RwLock<Apps>>,
-		on: Arc<AtomicBool>,
+		live: Live,
+		index: usize,
 		db: ServiceDatabase,
 		registry: Registry,
 		jobs: Arc<OnceLock<JobsHandle>>,
@@ -58,8 +100,8 @@ impl Context {
 			inner: Arc::new(Inner {
 				id,
 				kinds,
-				apps,
-				on,
+				live,
+				index,
 				db,
 				metrics: ServiceMetrics { id, registry },
 				jobs: ServiceJobs { id, jobs },
@@ -78,17 +120,13 @@ impl Context {
 	/// app whose settings stayed the same keeps its client.
 	#[must_use]
 	pub fn apps(&self) -> Apps {
-		self.inner
-			.apps
-			.read()
-			.unwrap_or_else(PoisonError::into_inner)
-			.only(&self.inner.kinds)
+		self.inner.live.now().apps.only(&self.inner.kinds)
 	}
 
 	/// Whether the service is on now.
 	#[must_use]
 	pub fn is_on(&self) -> bool {
-		self.inner.on.load(Ordering::Acquire)
+		self.inner.live.now().state(self.inner.index).is_on()
 	}
 
 	/// The engine's database, confined to the service's own tables.
@@ -116,9 +154,9 @@ impl Context {
 		F: Fn(JobContext) -> Fut + Send + Sync + 'static,
 		Fut: Future<Output = Result<(), JobError>> + Send + 'static,
 	{
-		let on = Arc::clone(&self.inner.on);
+		let (live, index) = (self.inner.live.clone(), self.inner.index);
 
-		Job::new(self.inner.id, name, interval, run).when(move || on.load(Ordering::Acquire))
+		Job::new(self.inner.id, name, interval, run).when(move || live.now().state(index).is_on())
 	}
 }
 

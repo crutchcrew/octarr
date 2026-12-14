@@ -12,7 +12,7 @@ export interface AppView {
 	 */
 	title: string
 	/**
-	 * Where the app is: no user, password or query, the configuration made sure.
+	 * Where the app is: its scheme, host and port, and nothing else.
 	 */
 	url: string
 	/**

@@ -194,14 +194,15 @@ impl Engine {
 		let (port, web_port) = free_ports();
 		let exe = std::env::current_exe().unwrap_or_else(|e| panic!("{e}"));
 		let mut settings: Vec<(String, String)> = [
-			(FAKE_CHILD, "1".to_owned()),
 			("OCTARR_HOST", "127.0.0.1".to_owned()),
 			("OCTARR_PORT", port.to_string()),
 			("OCTARR_WEB_PORT", web_port.to_string()),
 			(
 				"OCTARR_WEB_COMMAND",
+				// On the command line: the engine hands the child only what a runtime needs of
+				// its own environment
 				format!(
-					"'{}' services_fake_child --exact --ignored --nocapture --test-threads=1",
+					"env {FAKE_CHILD}=1 '{}' services_fake_child --exact --ignored --nocapture --test-threads=1",
 					exe.display()
 				),
 			),
@@ -494,6 +495,7 @@ async fn the_services_follow_the_config_directory_without_a_restart() {
 		&[
 			("SONARR_API_KEY", "sonarr-key-1"),
 			("QBITTORRENT_API_KEY", "qbittorrent-key-1"),
+			("LATER_API_KEY", "later-key-1"),
 		],
 	);
 	engine.until_ready().await;
@@ -540,15 +542,7 @@ async fn the_services_follow_the_config_directory_without_a_restart() {
 	);
 	assert!(metrics.contains("octarr_service_enabled{service=\"downloads\"} 1\n"));
 
-	// The web process got neither key
-	let (_, _, environment) = engine.get("/env").await;
-	assert!(environment.contains("OCTARR_ENGINE_URL="), "{environment}");
-	assert!(!environment.contains("SONARR_API_KEY"), "{environment}");
-	assert!(
-		!environment.contains("QBITTORRENT_API_KEY"),
-		"{environment}"
-	);
-
+	the_web_process_got_no_key(&engine).await;
 	the_download_client_goes(&engine).await;
 	a_version_with_a_problem_is_turned_down(&engine).await;
 
@@ -566,6 +560,27 @@ async fn the_services_follow_the_config_directory_without_a_restart() {
 	let (status, _, _) = engine.get("/api/v1/downloads/status").await;
 	assert_eq!(status, StatusCode::OK);
 	assert_eq!(engine.output().matches("[engine] listening on").count(), 1);
+}
+
+/// The web process got neither key, nor one no file names yet, and what a runtime needs.
+async fn the_web_process_got_no_key(engine: &Engine) {
+	let (_, _, environment) = engine.get("/env").await;
+	assert!(environment.contains("OCTARR_ENGINE_URL="), "{environment}");
+	assert!(
+		environment.lines().any(|line| line.starts_with("PATH=")),
+		"{environment}"
+	);
+	for withheld in [
+		"SONARR_API_KEY",
+		"QBITTORRENT_API_KEY",
+		"LATER_API_KEY",
+		"later-key-1",
+	] {
+		assert!(
+			!environment.contains(withheld),
+			"{withheld} in {environment}"
+		);
+	}
 }
 
 /// The download client goes: the downloads service is off everywhere, the healer is not.
@@ -686,7 +701,18 @@ async fn a_panic_in_a_route_stays_with_its_service() {
 	assert!(
 		engine
 			.output()
-			.contains("[engine] service healer panicked on GET /api/v1/healer/panic: "),
+			.contains("[engine] service healer panicked on GET /api/v1/healer/panic\n"),
+		"{}",
+		engine.output()
+	);
+	// Where it happened, and not what the panic said: that is written by whoever panicked
+	assert!(
+		engine.output().contains("[engine] a panic at "),
+		"{}",
+		engine.output()
+	);
+	assert!(
+		!engine.output().contains("panics on purpose"),
 		"{}",
 		engine.output()
 	);
@@ -696,6 +722,62 @@ async fn a_panic_in_a_route_stays_with_its_service() {
 			.await
 			.contains("octarr_service_panics_total{service=\"healer\",where=\"route\"} 1\n")
 	);
+}
+
+#[tokio::test]
+async fn what_an_app_says_of_itself_is_shown_with_care() {
+	let mut state = octarr_mocks::sonarr::SonarrState::example("key");
+	state.version = "4.0.15\u{1b}[2J<b>loud</b>".to_owned();
+	let sonarr = octarr_mocks::sonarr::start(state)
+		.await
+		.unwrap_or_else(|e| panic!("{e}"));
+	let dir = scratch();
+	std::fs::write(
+		dir.join("config/apps.toml"),
+		format!(
+			"{}{}",
+			app(
+				"sonarr",
+				"sonarr",
+				&sonarr.url(),
+				"key_env = \"SONARR_API_KEY\"",
+			),
+			app(
+				"flaresolverr",
+				"solver",
+				&format!("{}/solver/v1", sonarr.url()),
+				""
+			),
+		),
+	)
+	.unwrap_or_else(|e| panic!("{e}"));
+	let mut engine = Engine::start(dir, &[("SONARR_API_KEY", "key")]);
+	engine.until_ready().await;
+
+	let apps = engine
+		.until("/api/v1/core/apps", |apps| {
+			apps["apps"]
+				.as_array()
+				.is_some_and(|apps| apps.iter().all(|app| app["health"]["checkedAt"].is_i64()))
+		})
+		.await;
+	let by_name = |name: &str| {
+		apps["apps"]
+			.as_array()
+			.into_iter()
+			.flatten()
+			.find(|app| app["name"] == name)
+			.cloned()
+			.unwrap_or(Value::Null)
+	};
+
+	// The address without the path it is served under
+	assert_eq!(by_name("solver")["url"], json!(sonarr.url()), "{apps}");
+	assert_eq!(by_name("sonarr")["url"], json!(sonarr.url()), "{apps}");
+	// A version that does not read like one is not shown at all
+	assert_eq!(by_name("sonarr")["health"]["reachable"], true, "{apps}");
+	assert!(by_name("sonarr")["health"]["version"].is_null(), "{apps}");
+	assert!(!apps.to_string().contains("loud"), "{apps}");
 }
 
 /// Every form a credential could leak in: as it is, percent-encoded, and in base64 with and

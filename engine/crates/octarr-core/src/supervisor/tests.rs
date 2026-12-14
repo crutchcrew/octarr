@@ -194,15 +194,35 @@ fn the_child_listens_on_loopback_behind_the_engine() {
 			("OCTARR_PORT", "8081".to_owned()),
 		]
 	);
-	// It keeps no state and decides nothing, so it gets neither the database nor a code to check
-	assert_eq!(
-		WITHHELD,
-		[
-			"OCTARR_METRICS_TOKEN",
-			"OCTARR_SETUP_TOKEN",
-			"OCTARR_DATABASE_PATH",
-			"OCTARR_BACKUP_DIR",
-			"OCTARR_BACKUP_KEEP"
-		]
-	);
+}
+
+#[test]
+fn the_web_process_gets_what_a_runtime_needs_and_nothing_else_of_the_engine() {
+	for passed in [
+		"PATH",
+		"HOME",
+		"TZ",
+		"LANG",
+		"LC_ALL",
+		"BUN_INSTALL",
+		"ASTRO_TELEMETRY_DISABLED",
+	] {
+		assert!(passes_to_web(passed), "{passed}");
+	}
+
+	// It keeps no state and decides nothing, so it gets neither the database nor a code to check,
+	// and no app's credential under whatever name a configuration gives it
+	for withheld in [
+		"OCTARR_METRICS_TOKEN",
+		"OCTARR_SETUP_TOKEN",
+		"OCTARR_DATABASE_PATH",
+		"OCTARR_CONFIG_DIR",
+		"SONARR_API_KEY",
+		"TRANSMISSION_PASSWORD",
+		"LATER_API_KEY",
+		"path",
+		"",
+	] {
+		assert!(!passes_to_web(withheld), "{withheld}");
+	}
 }

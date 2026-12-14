@@ -164,6 +164,13 @@ impl Entry {
 	}
 }
 
+/// The clients of `entries`, as the services get them.
+fn clients(entries: &BTreeMap<String, Entry>) -> Apps {
+	entries.iter().fold(Apps::new(), |apps, (name, entry)| {
+		entry.client.add_to(apps, name)
+	})
+}
+
 /// A configuration the registry turned down, and why.
 #[derive(Debug, Clone)]
 pub struct Rejected {
@@ -256,30 +263,41 @@ impl AppRegistry {
 			.clone()
 	}
 
-	/// The clients, for the services.
+	/// The clients, as the services were handed them last.
+	#[cfg(test)]
 	pub fn apps(&self) -> Apps {
-		self.snapshot()
-			.entries
-			.iter()
-			.fold(Apps::new(), |apps, (name, entry)| {
-				entry.client.add_to(apps, name)
-			})
+		self.view(|snapshot| clients(&snapshot.entries))
+	}
+
+	/// What the registry holds now, read while nothing can change it: `read` may look at the
+	/// services too, which a reload changes under the same lock.
+	pub fn view<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> T {
+		read(&self.state.read().unwrap_or_else(PoisonError::into_inner))
 	}
 
 	/// Runs `config` from now on: keeps the tentacle of every app that is reached as before,
-	/// builds the others and drops the ones that are gone.
+	/// builds the others and drops the ones that are gone. `publish` hands the new clients on
+	/// to the services.
+	///
+	/// All of it happens under the registry's lock, `publish` included: a reader never sees the
+	/// apps of one version with the services of another, and a probe that ends meanwhile cannot
+	/// put back the series of an app this removes.
 	///
 	/// # Errors
 	///
 	/// When a tentacle cannot be built from what the configuration says. Nothing changes then.
-	pub fn apply(&self, config: AppsConfig) -> Result<Changes, Vec<String>> {
-		let before = self.snapshot();
+	pub fn apply(
+		&self,
+		config: AppsConfig,
+		publish: impl FnOnce(&Apps),
+	) -> Result<Changes, Vec<String>> {
+		let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
 		let mut entries = BTreeMap::new();
 		let mut changes = Changes::default();
 		let mut problems = Vec::new();
 
 		for app in &config.apps {
-			let kept = before
+			let kept = state
 				.entries
 				.get(&app.name)
 				.filter(|entry| entry.reaches(app));
@@ -297,7 +315,7 @@ impl AppRegistry {
 
 			match settings(app) {
 				Ok(settings) => {
-					if before.entries.contains_key(&app.name) {
+					if state.entries.contains_key(&app.name) {
 						changes.changed.push(app.name.clone());
 					} else {
 						changes.added.push(app.name.clone());
@@ -324,7 +342,7 @@ impl AppRegistry {
 			return Err(problems);
 		}
 
-		for (name, entry) in &before.entries {
+		for (name, entry) in &state.entries {
 			let kind = entry.app.kind.as_str();
 			let gone = entries
 				.get(name)
@@ -340,13 +358,7 @@ impl AppRegistry {
 			}
 		}
 
-		let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-		state.config = Arc::new(config);
-		state.loaded_at = unix_ms();
-		state.entries = entries;
-		state.rejected = None;
-
-		for (name, entry) in &state.entries {
+		for (name, entry) in &entries {
 			let labels = [name.as_str(), entry.app.kind.as_str()];
 			let health = entry.client.tentacle().health();
 
@@ -361,6 +373,12 @@ impl AppRegistry {
 				))),
 			);
 		}
+
+		publish(&clients(&entries));
+		state.config = Arc::new(config);
+		state.loaded_at = unix_ms();
+		state.entries = entries;
+		state.rejected = None;
 
 		Ok(changes)
 	}

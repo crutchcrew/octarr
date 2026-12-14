@@ -682,3 +682,218 @@ async fn a_service_cannot_end_its_transaction_or_leave_the_file() {
 	assert!(matches!(pragma, DbError::Outside { .. }), "{pragma}");
 	assert!(format!("{healer:?}").contains("healer"));
 }
+
+/// A database with one reader, so every read runs on the same connection and its cache of
+/// prepared statements.
+async fn with_one_reader(dir: &TempDir) -> Database {
+	let db = with_two_services(dir).await;
+	ok(db.close().await);
+	ok(Database::open(dir.path().join("octarr.db"), DbOptions { readers: 1 }).await)
+}
+
+/// A count through `prepare_cached`, which keeps the compiled statement on the connection.
+fn cached_count(connection: &Connection, sql: &str) -> Result<i64, DbError> {
+	Ok(connection
+		.prepare_cached(sql)?
+		.query_row([], |row| row.get(0))?)
+}
+
+#[tokio::test]
+async fn a_statement_the_head_cached_is_compiled_again_for_a_service() {
+	let dir = TempDir::new();
+	let db = with_one_reader(&dir).await;
+	let healer = db.confined_to("healer");
+	let sql = "SELECT count(*) FROM sessions";
+
+	let head = ok(db
+		.read(move |connection| cached_count(connection, sql))
+		.await);
+	let read = err(healer
+		.read(move |connection| cached_count(connection, sql))
+		.await);
+	ok(db
+		.write(|tx| {
+			Ok::<_, DbError>(
+				tx.prepare_cached("UPDATE settings SET value = value")?
+					.execute([])?,
+			)
+		})
+		.await);
+	let written = err(healer
+		.write(|tx| {
+			Ok::<_, DbError>(
+				tx.prepare_cached("UPDATE settings SET value = value")?
+					.execute([])?,
+			)
+		})
+		.await);
+
+	assert_eq!(head, 0);
+	assert!(
+		matches!(&read, DbError::Outside { object, .. } if object == "table sessions"),
+		"{read}"
+	);
+	assert!(
+		matches!(&written, DbError::Outside { object, .. } if object == "table settings"),
+		"{written}"
+	);
+}
+
+#[tokio::test]
+async fn a_statement_one_service_cached_is_compiled_again_for_another() {
+	let dir = TempDir::new();
+	let db = with_one_reader(&dir).await;
+	let healer = db.confined_to("healer");
+	let downloads = db.confined_to("downloads");
+	let sql = "SELECT count(*) FROM downloads_notes";
+
+	let own = ok(downloads
+		.read(move |connection| cached_count(connection, sql))
+		.await);
+	let theirs = err(healer
+		.read(move |connection| cached_count(connection, sql))
+		.await);
+	ok(downloads
+		.write(|tx| {
+			Ok::<_, DbError>(
+				tx.prepare_cached("DELETE FROM downloads_notes WHERE id < 0")?
+					.execute([])?,
+			)
+		})
+		.await);
+	let deleted = err(healer
+		.write(|tx| {
+			Ok::<_, DbError>(
+				tx.prepare_cached("DELETE FROM downloads_notes WHERE id < 0")?
+					.execute([])?,
+			)
+		})
+		.await);
+
+	assert_eq!(own, 1);
+	assert!(
+		matches!(&theirs, DbError::Outside { object, .. } if object == "table downloads_notes"),
+		"{theirs}"
+	);
+	assert!(
+		matches!(&deleted, DbError::Outside { object, .. } if object == "table downloads_notes"),
+		"{deleted}"
+	);
+}
+
+#[tokio::test]
+async fn a_service_cannot_reach_the_statistics_or_the_sequences() {
+	let dir = TempDir::new();
+	let db = with_two_services(&dir).await;
+	execute(
+		&db,
+		"CREATE TABLE healer_counted (id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT);
+		CREATE INDEX healer_notes_by_note ON healer_notes (note);
+		INSERT INTO healer_counted (note) VALUES ('one');
+		ANALYZE;",
+	)
+	.await;
+	let healer = db.confined_to("healer");
+	let read = |sql: &'static str| {
+		let healer = healer.clone();
+
+		async move {
+			healer
+				.read(move |connection| {
+					Ok::<_, DbError>(connection.query_row(sql, [], |row| row.get::<_, i64>(0))?)
+				})
+				.await
+		}
+	};
+	let write = |sql: &'static str| {
+		let healer = healer.clone();
+
+		async move {
+			healer
+				.write(move |tx| Ok::<_, DbError>(tx.execute_batch(sql)?))
+				.await
+		}
+	};
+
+	let statistics = err(read("SELECT count(*) FROM sqlite_stat1").await);
+	let sequences = err(read("SELECT count(*) FROM sqlite_sequence").await);
+	let schema = err(read("SELECT count(*) FROM sqlite_schema").await);
+	let reset = err(write("UPDATE sqlite_sequence SET seq = 1000").await);
+	let forgotten = err(write("DELETE FROM sqlite_stat1").await);
+	let analyzed = err(write("ANALYZE healer_notes").await);
+	// Its own inserts still count up its own sequence
+	ok(write("INSERT INTO healer_counted (note) VALUES ('two')").await);
+
+	assert!(
+		matches!(&statistics, DbError::Outside { object, .. } if object == "table sqlite_stat1"),
+		"{statistics}"
+	);
+	assert!(
+		matches!(&sequences, DbError::Outside { object, .. } if object == "table sqlite_sequence"),
+		"{sequences}"
+	);
+	assert!(matches!(schema, DbError::Outside { .. }), "{schema}");
+	assert!(
+		matches!(&reset, DbError::Outside { object, .. } if object == "table sqlite_sequence"),
+		"{reset}"
+	);
+	assert!(
+		matches!(&forgotten, DbError::Outside { object, .. } if object == "table sqlite_stat1"),
+		"{forgotten}"
+	);
+	assert!(matches!(analyzed, DbError::Outside { .. }), "{analyzed}");
+	assert_eq!(
+		number(
+			&db,
+			"SELECT seq FROM sqlite_sequence WHERE name = 'healer_counted'"
+		)
+		.await,
+		2
+	);
+}
+
+#[tokio::test]
+async fn a_service_cannot_change_a_schema_while_the_engine_runs() {
+	let dir = TempDir::new();
+	let db = with_two_services(&dir).await;
+	let healer = db.confined_to("healer");
+	let write = |sql: &'static str| {
+		let healer = healer.clone();
+
+		async move {
+			healer
+				.write(move |tx| Ok::<_, DbError>(tx.execute_batch(sql)?))
+				.await
+		}
+	};
+
+	// Its own table renamed into the head's names, where its migrations could never put it
+	let renamed = err(write("ALTER TABLE healer_notes RENAME TO sessions_old").await);
+	let made = err(write("CREATE TABLE healer_more (id INTEGER PRIMARY KEY)").await);
+	let indexed = err(write("CREATE INDEX healer_notes_by_note ON healer_notes (note)").await);
+	let dropped = err(write("DROP TABLE healer_notes").await);
+	let viewed = err(write("CREATE VIEW healer_users AS SELECT * FROM users").await);
+
+	for (refused, object) in [
+		(&renamed, "table healer_notes"),
+		(&made, "table healer_more"),
+		(&indexed, "index healer_notes_by_note"),
+		(&dropped, "table healer_notes"),
+		(&viewed, "view healer_users"),
+	] {
+		assert!(
+			matches!(refused, DbError::Outside { object: named, .. } if named == object),
+			"{refused}"
+		);
+	}
+
+	assert_eq!(number(&db, "SELECT count(*) FROM healer_notes").await, 1);
+	assert_eq!(
+		number(
+			&db,
+			"SELECT count(*) FROM sqlite_schema WHERE name LIKE 'healer%' OR name = 'sessions_old'"
+		)
+		.await,
+		1
+	);
+}

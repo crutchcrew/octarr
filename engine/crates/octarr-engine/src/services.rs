@@ -10,7 +10,6 @@ use octarr_core::jobs::{Job, JobsHandle};
 use octarr_core::metrics::Registry;
 use octarr_core::server::PageRedirect;
 use octarr_core::service::{Head, RegisterError, Registrar, Services};
-use octarr_core::supervisor::Withheld;
 use tokio::signal::unix::Signal;
 use tokio::task::JoinHandle;
 
@@ -35,7 +34,6 @@ pub struct Mounted {
 	jobs: Vec<Job>,
 	apps: Arc<AppRegistry>,
 	reloader: Arc<Reloader>,
-	withheld: Withheld,
 }
 
 impl Mounted {
@@ -60,11 +58,6 @@ impl Mounted {
 	/// Reloads on every one of `hangups` and every change of the config directory.
 	pub fn watch(&self, hangups: Option<Signal>) -> JoinHandle<()> {
 		tokio::spawn(Arc::clone(&self.reloader).watch(hangups))
-	}
-
-	/// The variables the web process is not given: the ones credentials come from.
-	pub fn withheld(&self) -> Withheld {
-		self.withheld.clone()
 	}
 
 	/// The services' APIs and the head's own.
@@ -103,13 +96,11 @@ pub async fn mount(
 		})
 		.map_err(|problem| format!("cannot mount the services: {problem}"))?;
 	let apps = Arc::new(AppRegistry::new(registry)?);
-	let withheld = Withheld::default();
 	let reloader = Arc::new(
 		Reloader::new(
 			config.apps.config_dir.clone(),
 			services.clone(),
 			Arc::clone(&apps),
-			withheld.clone(),
 			registry,
 		)
 		.map_err(|problem| problem.to_string())?,
@@ -122,6 +113,5 @@ pub async fn mount(
 		jobs,
 		apps,
 		reloader,
-		withheld,
 	})
 }

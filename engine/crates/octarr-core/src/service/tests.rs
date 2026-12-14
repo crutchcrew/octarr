@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -41,6 +41,15 @@ enum Answer {
 	Fails,
 	Panics,
 	Late,
+	/// Holds its thread, not only its task, until [`BLOCKED`] lets it go.
+	Blocks,
+}
+
+/// How many blocking summaries started, and whether they may end.
+static BLOCKED: (Mutex<(usize, bool)>, Condvar) = (Mutex::new((0, false)), Condvar::new());
+
+fn blocked() -> std::sync::MutexGuard<'static, (usize, bool)> {
+	BLOCKED.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A service built from what a test needs: an id, its needs, and how its summary answers.
@@ -158,6 +167,20 @@ impl Service for Probe {
 				Answer::Late => {
 					tokio::time::sleep(Duration::from_secs(3600)).await;
 					Ok(Summary::new(SummaryStatus::Ok, "Too late"))
+				}
+				Answer::Blocks => {
+					let mut state = blocked();
+					state.0 += 1;
+					BLOCKED.1.notify_all();
+
+					while !state.1 {
+						state = BLOCKED
+							.1
+							.wait(state)
+							.unwrap_or_else(PoisonError::into_inner);
+					}
+
+					Ok(Summary::new(SummaryStatus::Ok, "Let go"))
 				}
 			}
 		})
@@ -637,6 +660,86 @@ async fn a_summary_that_fails_panics_or_is_late_is_unavailable_for_its_service_a
 			),
 		]
 	);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_that_holds_its_thread_holds_up_neither_home_nor_the_next_summary() {
+	let bench = bench(vec![Probe {
+		answer: Answer::Blocks,
+		..Probe::new("stuck", Needs::new())
+	}])
+	.await;
+	bench.services.apply(&Apps::new(), &BTreeSet::new());
+	let timed_out = vec![(
+		"stuck",
+		SummaryOutcome::Unavailable {
+			reason: Unavailable::TimedOut,
+		},
+	)];
+	let outcomes = |summaries: Vec<ServiceSummary>| {
+		summaries
+			.into_iter()
+			.map(|summary| (summary.id, summary.outcome))
+			.collect::<Vec<_>>()
+	};
+	// A guard for the test alone: a collector that waited on the stuck summary would never end
+	let bounded = |deadline: Instant| {
+		tokio::time::timeout(Duration::from_secs(10), bench.services.summaries(deadline))
+	};
+
+	// The deadline has passed already: the collector answers without waiting on the summary
+	let first = ok(bounded(Instant::now())
+		.await
+		.map_err(|_| "the collector waited"));
+	ok(tokio::task::spawn_blocking(|| {
+		let mut state = blocked();
+
+		while state.0 == 0 {
+			state = BLOCKED
+				.1
+				.wait(state)
+				.unwrap_or_else(PoisonError::into_inner);
+		}
+	})
+	.await);
+	// The one still running is not joined by another
+	let second = ok(bounded(Instant::now())
+		.await
+		.map_err(|_| "the collector waited"));
+	let started = blocked().0;
+
+	assert_eq!(outcomes(first), timed_out);
+	assert_eq!(outcomes(second), timed_out);
+	assert_eq!(started, 1);
+
+	// Let go, it ends, and the next one starts and answers
+	blocked().1 = true;
+	BLOCKED.1.notify_all();
+	let mut answered = Vec::new();
+
+	// The task that was let go ends on its worker a moment later: until then it is still running
+	for _ in 0..10_000 {
+		answered = outcomes(ok(bounded(Instant::now() + Duration::from_secs(5))
+			.await
+			.map_err(|_| "the collector waited")));
+
+		if answered != timed_out {
+			break;
+		}
+
+		ok(tokio::task::spawn_blocking(std::thread::yield_now).await);
+	}
+
+	assert_eq!(
+		answered,
+		[(
+			"stuck",
+			SummaryOutcome::On {
+				summary: Summary::new(SummaryStatus::Ok, "Let go")
+			}
+		)]
+	);
+	assert_eq!(blocked().0, 2);
 }
 
 // ---------- no reach-around ----------

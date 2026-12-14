@@ -105,7 +105,9 @@
 //! - **Isolation.** A panic in a route is a 500 for that request, a line in the log with the
 //!   service's id and a count in `octarr_service_panics_total`. A panic in a job is one failed
 //!   run. A summary that fails, panics or passes its deadline is "unavailable" for that service
-//!   alone ([`Services::summaries`]).
+//!   alone ([`Services::summaries`]): the collector stops waiting at the deadline, and a summary
+//!   still running then is not started again until it ends. The log never holds what a panic
+//!   said, nor a summary error's text: only its class ([`SummaryError::new`]).
 //! - **No reach-around.** A service gets a [`Context`] and nothing else. It holds the clients of
 //!   the kinds the service declared, a database handle confined to its own tables, its own jobs
 //!   and a metrics handle that names every series `octarr_<id>_…`. There is no way from it to
@@ -371,28 +373,40 @@ impl Summary {
 	}
 }
 
-/// Why a summary could not be worked out. The message goes to the log, never to the page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SummaryError(pub String);
+/// Why a summary could not be worked out, as a class the log can name: `"database"`, `"app"`.
+/// The class goes to the log, never to the page; what the error said goes nowhere, as it can
+/// quote an address or what an app answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SummaryError {
+	class: &'static str,
+}
 
 impl SummaryError {
-	/// A [`SummaryError`] with the message of any error.
-	pub fn new(error: impl fmt::Display) -> Self {
-		Self(error.to_string())
+	/// A [`SummaryError`] of the class `class`: a word or two, the same for every error of its
+	/// kind.
+	#[must_use]
+	pub const fn new(class: &'static str) -> Self {
+		Self { class }
+	}
+
+	/// The class, for the log.
+	#[must_use]
+	pub const fn class(&self) -> &'static str {
+		self.class
 	}
 }
 
 impl fmt::Display for SummaryError {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		f.write_str(&self.0)
+		f.write_str(self.class)
 	}
 }
 
 impl std::error::Error for SummaryError {}
 
 impl From<crate::db::DbError> for SummaryError {
-	fn from(error: crate::db::DbError) -> Self {
-		Self::new(error)
+	fn from(_: crate::db::DbError) -> Self {
+		Self::new("database")
 	}
 }
 

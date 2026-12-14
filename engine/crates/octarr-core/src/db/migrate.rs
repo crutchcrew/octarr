@@ -42,8 +42,10 @@
 //! - **A service stays in its prefix.** A service's migration may create, change or drop only
 //!   tables, indexes, triggers and views whose names start with `<owner>_`, on tables that do too,
 //!   and may insert, update and delete rows only in such tables. Nothing of it may be in `temp` or
-//!   in an attached database, and it runs no `PRAGMA`. SQLite's authorizer refuses a statement
-//!   that breaks the rule before it runs. The schema is also compared before and after, inside the
+//!   in an attached database, and it runs no `PRAGMA` and no `ANALYZE`. It reads no table but its
+//!   own either, and SQLite's shared tables (`sqlite_sequence`, the statistics) only as the
+//!   bookkeeping of a schema change of its own. SQLite's authorizer refuses a statement that
+//!   breaks the rule before it runs. The schema is also compared before and after, inside the
 //!   transaction, which catches what the authorizer isn't told: the new name of a renamed table.
 //!   Either way the migration is rolled back ([`MigrationError::OutsidePrefix`]). The head's own
 //!   set is exempt. Names are compared as written: use lowercase.
@@ -54,7 +56,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior};
+use rusqlite::fallible_iterator::FallibleIterator as _;
+use rusqlite::{Batch, Connection, OptionalExtension as _, TransactionBehavior};
 use sha2::{Digest as _, Sha256};
 
 use super::guard::{Denial, Gate, Scope};
@@ -593,6 +596,23 @@ fn foreign_key_violations(connection: &Connection) -> rusqlite::Result<Vec<Strin
 		.collect()
 }
 
+/// Runs the statements of `sql` one by one, as `execute_batch` does, telling `gate` where each
+/// starts: SQLite's bookkeeping for a schema change is allowed within that statement only.
+fn each_statement(connection: &Connection, gate: &Gate, sql: &str) -> rusqlite::Result<()> {
+	let mut batch = Batch::new(connection, sql);
+
+	loop {
+		// Before the statement is compiled: the authorizer is asked about it then
+		gate.next_statement();
+
+		let Some(mut statement) = batch.next()? else {
+			return Ok(());
+		};
+
+		statement.raw_query().next()?;
+	}
+}
+
 /// Applies one migration in its own transaction. `false` when the database had it already.
 fn apply(
 	connection: &mut Connection,
@@ -633,7 +653,9 @@ fn apply(
 		)
 	};
 
-	match gate.within(scope, || transaction.execute_batch(planned.sql)) {
+	match gate.within(&transaction, scope, || {
+		each_statement(&transaction, gate, planned.sql)
+	}) {
 		(_, Some(Denial::TransactionControl)) => {
 			return Err(MigrationError::TransactionControl {
 				migration: planned.id.clone(),
