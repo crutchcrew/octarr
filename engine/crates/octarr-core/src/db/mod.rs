@@ -506,7 +506,9 @@ impl Database {
 	/// Runs `work` in one `BEGIN IMMEDIATE` transaction on the writer, on a blocking thread:
 	/// committed when it returns `Ok`, rolled back when it returns `Err` or panics. Writes run one
 	/// at a time, in call order, so keep each one short. The closure can't end or restart the
-	/// transaction itself: a `COMMIT`, `ROLLBACK`, `BEGIN` or savepoint statement fails.
+	/// transaction itself: a `COMMIT`, `ROLLBACK`, `BEGIN` or savepoint statement fails. When
+	/// SQLite ends it for the closure (a conflict under `OR ROLLBACK`), nothing the closure writes
+	/// after that is kept either, and the call fails.
 	///
 	/// # Errors
 	///

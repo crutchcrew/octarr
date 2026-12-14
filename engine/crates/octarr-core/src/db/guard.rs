@@ -3,6 +3,12 @@
 //! SQLite asks the authorizer about every statement while it is compiled, so a refusal comes
 //! before the statement changes anything. One authorizer stays on the writer for its whole life;
 //! the [`Gate`] says which rule it applies right now.
+//!
+//! The authorizer is not asked when SQLite ends a transaction on its own: a conflict under
+//! `OR ROLLBACK`, a trigger's `RAISE(ROLLBACK)`. The statements after that would each commit by
+//! themselves. So a commit hook stays on the writer beside the authorizer, and while the gate is
+//! not the engine's it turns every commit into a rollback: whatever happened to the transaction,
+//! nothing a closure or a migration wrote is kept unless the engine's own `COMMIT` keeps it.
 
 use std::sync::{Arc, Mutex};
 
@@ -61,6 +67,10 @@ impl Gate {
 				None => Authorization::Allow,
 			}
 		}))?;
+
+		// Not asked about a read: only a transaction that wrote something commits
+		let state = Arc::clone(&gate.0);
+		connection.commit_hook(Some(move || !matches!(lock(&state).scope, Scope::Engine)))?;
 		Ok(gate)
 	}
 
@@ -108,6 +118,10 @@ fn denial(scope: &Scope, context: &AuthContext<'_>) -> Option<Denial> {
 
 /// The object a service's migration may not touch, as `<type> <name>`; `None` when the action
 /// stays inside `prefix`.
+///
+/// Tables named `sqlite_*` are exempt, so a migration that names one itself may write it: it can
+/// change another owner's row in `sqlite_sequence` or the statistics. The rule is there to catch a
+/// mistake in a migration written in this repository, and that is not one a mistake makes.
 fn outside(prefix: &str, context: &AuthContext<'_>) -> Option<String> {
 	let mut database = context.database_name;
 	let (kind, name, table) = match context.action {

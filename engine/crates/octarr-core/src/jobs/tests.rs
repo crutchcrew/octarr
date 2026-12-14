@@ -823,9 +823,9 @@ async fn a_job_runs_now_on_request() {
 
 	assert_eq!(
 		(before.next_run_at, before.last_run),
-		(Some(BASE + 3_600_000), None)
+		(Some(BASE + millis(STARTUP_FLOOR)), None)
 	);
-	// It ran at once, an hour early
+	// It ran at once, ahead of its schedule
 	assert_eq!(starts(&log), [1000]);
 	assert_eq!(
 		(during.running_since, during.next_run_at),
@@ -998,8 +998,46 @@ async fn the_schedule_resumes_from_the_runs_on_record() {
 	assert_eq!(starts(&recent), [60_000]);
 	// Overdue, but not in the first moments of a boot
 	assert_eq!(starts(&overdue), [millis(STARTUP_FLOOR)]);
-	// Never ran: one interval
-	assert_eq!(starts(&new), [100_000]);
+	// Never ran: as soon as an overdue one, or a boot a day would never run a daily job
+	assert_eq!(starts(&new), [millis(STARTUP_FLOOR)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_job_that_never_ran_first_runs_at_the_floor_whatever_its_jitter() {
+	let bench = Bench::new().await;
+	let (tenth, wide, short) = (Starts::default(), Starts::default(), Starts::default());
+	let seconds = Duration::from_secs;
+	let mut runner = bench.runner();
+	// A tenth of 31 s either way: a jittered first wait could be 27.9 s
+	ok(runner.register(working("tenth", seconds(31), SECOND, &tenth).jitter(seconds(31) / 10)));
+	// As much jitter as there can be: anything from at once to twice the interval
+	ok(runner.register(working("wide", seconds(31), SECOND, &wide).jitter(seconds(31))));
+	// Shorter than the floor: its own interval, exactly
+	ok(runner.register(working("short", seconds(20), SECOND, &short).jitter(seconds(20))));
+	let handle = ok(runner.start().await);
+	let expected: Vec<_> = ["tenth", "wide", "short"]
+		.into_iter()
+		.map(|name| snapshot(&handle, name).next_run_at)
+		.collect();
+
+	sleep(seconds(90)).await;
+
+	assert_eq!(
+		expected,
+		[
+			Some(BASE + 30_000),
+			Some(BASE + 30_000),
+			Some(BASE + 20_000)
+		]
+	);
+	assert_eq!(starts(&tenth)[0], millis(STARTUP_FLOOR));
+	assert_eq!(starts(&wide)[0], millis(STARTUP_FLOOR));
+	assert_eq!(starts(&short)[0], 20_000);
+
+	// The runs after the first are jittered as ever: within the span around the interval, from
+	// the end of the run before
+	let second = starts(&short)[1] - 21_000;
+	assert!((0..=40_000).contains(&second), "{second}");
 }
 
 #[test]

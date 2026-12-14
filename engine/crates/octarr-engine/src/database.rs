@@ -16,6 +16,8 @@ use octarr_core::server::ReadyCheck;
 use octarr_core::supervisor::WEB_DATABASE;
 use tokio::time::{Instant, MissedTickBehavior};
 
+use crate::shutdown::Unclean;
+
 /// How often the watch asks the database for a trivial read and measures its files.
 const WATCH_EVERY: Duration = Duration::from_secs(5);
 /// A read that takes longer than this has its answer: the database is not answering.
@@ -206,9 +208,20 @@ pub async fn open(
 }
 
 /// Closes the database: the last of the last steps, once nothing else can ask for it.
-pub async fn close(db: Database) {
+///
+/// # Errors
+///
+/// [`Unclean`] when the close reported an error, which it has logged: the file may have been left
+/// with its write-ahead log beside it.
+pub async fn close(db: Database) -> Result<(), Unclean> {
 	match db.close().await {
-		Ok(()) => log::info(format_args!("database closed")),
-		Err(error) => log::error(format_args!("closing the database: {error}")),
+		Ok(()) => {
+			log::info(format_args!("database closed"));
+			Ok(())
+		}
+		Err(error) => {
+			log::error(format_args!("closing the database: {error}"));
+			Err(Unclean)
+		}
 	}
 }

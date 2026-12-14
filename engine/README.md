@@ -92,8 +92,8 @@ Then the jobs start. The head has two:
 | `core/job-runs-prune` | 6 h   | Deletes the oldest of the runs on record, which are rows of the same file |
 
 A job runs an interval after its last run ended, give or take a tenth, and never in the first 30 s
-after a boot. Every run is one line in the log with how it ended and how long it took, and a row in
-`job_runs`.
+after a boot. One that is overdue then, or has never run, runs once those 30 s have passed. Every
+run is one line in the log with how it ended and how long it took, and a row in `job_runs`.
 
 `octarr config check` reads the settings and nothing else: it doesn't open the database.
 
@@ -195,7 +195,8 @@ On SIGTERM, SIGINT or SIGHUP, in this order:
 
 That is under 30 s in the worst case, so give a container that long to stop. A second signal skips
 the wait of the step in progress. The exit code is 0 after a clean stop, and 1 when the web process
-had to be killed.
+had to be killed, when the database could not be closed cleanly, or when the last steps ran out of
+time.
 
 ## Trust model
 

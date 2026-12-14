@@ -35,7 +35,11 @@ const _: () = assert!(
 	"stopping the jobs must leave time to close the database"
 );
 
-type Step = Pin<Box<dyn Future<Output = ()> + Send>>;
+/// A last step could not do what it is for, or the time ran out on it. The log has the details.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unclean;
+
+type Step = Pin<Box<dyn Future<Output = Result<(), Unclean>> + Send>>;
 
 /// What runs last in a shutdown, once no request is open and the web process has exited: closing
 /// what the boot opened. A boot step that opens something adds how to close it here, and the
@@ -48,24 +52,41 @@ impl LastSteps {
 		Self::default()
 	}
 
-	/// Adds a step. `name` says what it does, for the log when it doesn't get to finish.
-	pub fn add(&mut self, name: &'static str, step: impl Future<Output = ()> + Send + 'static) {
+	/// Adds a step. `name` says what it does, for the log when it doesn't get to finish. A step
+	/// that fails says why itself and returns [`Unclean`].
+	pub fn add(
+		&mut self,
+		name: &'static str,
+		step: impl Future<Output = Result<(), Unclean>> + Send + 'static,
+	) {
 		self.0.push((name, Box::pin(step)));
 	}
 
 	/// Runs the steps, last added first, all within `within`. The ones the time runs out on are
-	/// named and dropped: the process is about to be killed anyway.
-	pub async fn run(self, within: Duration) {
+	/// named and dropped: the process is about to be killed anyway. A step that fails doesn't
+	/// keep the ones after it from running.
+	///
+	/// # Errors
+	///
+	/// [`Unclean`] when a step failed, ran out of time or never began: the process must not exit
+	/// as if everything it opened had been closed.
+	pub async fn run(self, within: Duration) -> Result<(), Unclean> {
 		let deadline = tokio::time::Instant::now() + within;
 		let mut steps = self.0.into_iter().rev();
+		let mut outcome = Ok(());
 
 		for (name, step) in steps.by_ref() {
-			if tokio::time::timeout_at(deadline, step).await.is_err() {
-				log::error(format_args!(
-					"shutdown: \"{name}\" did not finish within {} s",
-					within.as_secs()
-				));
-				break;
+			match tokio::time::timeout_at(deadline, step).await {
+				Ok(Ok(())) => {}
+				Ok(Err(Unclean)) => outcome = Err(Unclean),
+				Err(_) => {
+					log::error(format_args!(
+						"shutdown: \"{name}\" did not finish within {} s",
+						within.as_secs()
+					));
+					outcome = Err(Unclean);
+					break;
+				}
 			}
 		}
 
@@ -73,7 +94,10 @@ impl LastSteps {
 			log::error(format_args!(
 				"shutdown: \"{name}\" was skipped, out of time"
 			));
+			outcome = Err(Unclean);
 		}
+
+		outcome
 	}
 }
 
@@ -97,7 +121,7 @@ mod tests {
 		record: &Record,
 		name: &'static str,
 		seconds: u64,
-	) -> impl Future<Output = ()> + Send + use<> {
+	) -> impl Future<Output = Result<(), Unclean>> + Send + use<> {
 		let record = Arc::clone(record);
 
 		async move {
@@ -106,6 +130,7 @@ mod tests {
 				.lock()
 				.unwrap_or_else(PoisonError::into_inner)
 				.push(name);
+			Ok(())
 		}
 	}
 
@@ -117,9 +142,24 @@ mod tests {
 		last.add("jobs", step(&record, "jobs", 1));
 		last.add("services", step(&record, "services", 1));
 
-		last.run(LAST_STEPS).await;
+		let outcome = last.run(LAST_STEPS).await;
 
 		assert_eq!(recorded(&record), ["services", "jobs", "database"]);
+		assert_eq!(outcome, Ok(()));
+	}
+
+	#[tokio::test(start_paused = true)]
+	async fn a_step_that_fails_is_reported_and_the_rest_still_run() {
+		let record = Record::default();
+		let mut last = LastSteps::new();
+		last.add("database", step(&record, "database", 1));
+		last.add("jobs", async { Err(Unclean) });
+		last.add("services", step(&record, "services", 1));
+
+		let outcome = last.run(LAST_STEPS).await;
+
+		assert_eq!(recorded(&record), ["services", "database"]);
+		assert_eq!(outcome, Err(Unclean));
 	}
 
 	#[tokio::test(start_paused = true)]
@@ -131,19 +171,21 @@ mod tests {
 		last.add("services", step(&record, "services", 2));
 		let started = tokio::time::Instant::now();
 
-		last.run(LAST_STEPS).await;
+		let outcome = last.run(LAST_STEPS).await;
 
 		// The second step ran out of time after four of its five seconds; the third never began
 		assert_eq!(recorded(&record), ["services"]);
 		assert_eq!(started.elapsed(), LAST_STEPS);
+		assert_eq!(outcome, Err(Unclean));
 	}
 
 	#[tokio::test(start_paused = true)]
 	async fn nothing_to_do_takes_no_time() {
 		let started = tokio::time::Instant::now();
 
-		LastSteps::new().run(LAST_STEPS).await;
+		let outcome = LastSteps::new().run(LAST_STEPS).await;
 
 		assert_eq!(started.elapsed(), Duration::ZERO);
+		assert_eq!(outcome, Ok(()));
 	}
 }

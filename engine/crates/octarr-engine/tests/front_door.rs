@@ -1867,6 +1867,41 @@ async fn a_shutdown_stops_the_jobs_then_closes_the_database_after_the_web_proces
 }
 
 #[tokio::test]
+async fn a_database_that_cannot_be_closed_cleanly_is_not_a_clean_exit() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+
+	// Another process is in the middle of reading the file, and stays there: the engine can't
+	// put the write-ahead log back into it
+	let reader = sqlite(&database_in(&engine.dir));
+	reader
+		.execute_batch("BEGIN; SELECT count(*) FROM schema_migrations")
+		.unwrap_or_else(|e| panic!("{e}"));
+
+	let signalled = Instant::now();
+	engine.signal("TERM");
+	let (code, output) = engine.wait(Duration::from_secs(20));
+	let took = signalled.elapsed();
+
+	// Everything else stopped as ever, and in time; the exit says something was left undone
+	assert_eq!(code, Some(1), "{output}");
+	assert_in_order(
+		&output,
+		&[
+			"[engine] web process exited with code 0\n",
+			"[engine] jobs stopped\n",
+			"[engine] closing the database: the WAL checkpoint could not finish",
+			"[engine] stopped in ",
+		],
+	);
+	assert!(!output.contains("[engine] database closed"), "{output}");
+	assert!(took < Duration::from_secs(10), "{took:?}");
+
+	drop(reader);
+}
+
+#[tokio::test]
 async fn the_web_process_gets_a_database_of_its_own_and_nothing_of_the_engines() {
 	let dir = scratch();
 	let database = dir.join("elsewhere").join("engine.db");

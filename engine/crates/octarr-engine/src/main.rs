@@ -102,7 +102,8 @@ fn failed(problem: impl std::fmt::Display) -> ExitCode {
 /// is closed, then the process ends.
 async fn failed_after(last: LastSteps, problem: impl std::fmt::Display) -> ExitCode {
 	let code = failed(problem);
-	last.run(LAST_STEPS).await;
+	// The exit is a failure already, whatever closing adds to it
+	let _ = last.run(LAST_STEPS).await;
 	code
 }
 
@@ -159,7 +160,10 @@ async fn run(config: Config) -> ExitCode {
 		Ok(jobs) => jobs,
 		Err(problem) => return failed_after(last, problem).await,
 	};
-	last.add("stop the jobs", jobs::stop(jobs));
+	last.add("stop the jobs", async {
+		jobs::stop(jobs).await;
+		Ok(())
+	});
 
 	// 5. The public listener. Bound before the web process starts, so a taken port stops the boot
 	//    before anything else runs.
@@ -245,7 +249,7 @@ async fn run(config: Config) -> ExitCode {
 
 	// 3. The last steps: no request is open and the web process has exited, so what the boot
 	//    opened can close, last opened first: the jobs stop, then the database closes.
-	last.run(LAST_STEPS).await;
+	let closed = last.run(LAST_STEPS).await;
 
 	log::info(format_args!(
 		"stopped in {} ms",
@@ -253,8 +257,9 @@ async fn run(config: Config) -> ExitCode {
 	));
 
 	match outcome {
-		Outcome::Stopped { clean: true } => ExitCode::SUCCESS,
-		Outcome::Stopped { clean: false } => ExitCode::FAILURE,
+		// Clean only when what the boot opened was closed too, and in time
+		Outcome::Stopped { clean: true } if closed.is_ok() => ExitCode::SUCCESS,
+		Outcome::Stopped { .. } => ExitCode::FAILURE,
 		Outcome::FailedAtBoot(code) => boot_failure(code),
 	}
 }

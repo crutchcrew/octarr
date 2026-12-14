@@ -79,7 +79,7 @@ async fn damaged(
 	now_ms: i64,
 	damage: impl Fn(&Path) -> Result<(), BackupError> + Send + 'static,
 ) -> BackupError {
-	err(run_checked(db, backups, 7, now_ms, || false, damage).await)
+	err(run_checked(db, backups, 7, now_ms, || false, damage, || ()).await)
 }
 
 #[test]
@@ -335,6 +335,26 @@ async fn a_copy_that_fails_part_way_leaves_nothing() {
 }
 
 #[tokio::test]
+async fn a_run_given_up_on_while_its_copy_was_synced_publishes_nothing() {
+	let dir = TempDir::new();
+	let (db, backups) = source(&dir).await;
+	ok(run(&db, &backups, 7, NOW, || false).await);
+	let before = snapshot(&backups);
+	// The timeout or the shutdown comes while the sync is stuck on a slow disk
+	let given_up = Arc::new(AtomicBool::new(false));
+	let cancelled = {
+		let given_up = Arc::clone(&given_up);
+		move || given_up.load(Ordering::SeqCst)
+	};
+	let synced = move || given_up.store(true, Ordering::SeqCst);
+
+	let late = err(run_checked(&db, &backups, 7, NOW + HOUR, cancelled, |_| Ok(()), synced).await);
+
+	assert!(matches!(late, BackupError::Cancelled), "{late}");
+	assert_eq!(snapshot(&backups), before);
+}
+
+#[tokio::test]
 async fn retention_keeps_the_newest_and_only_touches_generated_names() {
 	let dir = TempDir::new();
 	let (db, backups) = source(&dir).await;
@@ -389,6 +409,7 @@ async fn a_rejected_copy_never_displaces_a_good_backup() {
 			connection.execute("DELETE FROM shelf_authors", [])?;
 			Ok(())
 		},
+		|| (),
 	)
 	.await);
 
@@ -437,7 +458,7 @@ async fn runs_that_overlap_in_one_directory_leave_each_other_alone() {
 				wait();
 				Ok(())
 			};
-			run_checked(&db, &backups, 7, NOW, || false, verify).await
+			run_checked(&db, &backups, 7, NOW, || false, verify, || ()).await
 		}
 	});
 	arrived.recv().await;
@@ -480,7 +501,7 @@ fn a_run_nobody_waits_for_publishes_nothing_and_cleans_up() {
 						wait();
 						Ok(())
 					};
-					run_checked(&db, &backups, 7, NOW, || false, verify).await
+					run_checked(&db, &backups, 7, NOW, || false, verify, || ()).await
 				}
 			});
 			arrived.recv().await;

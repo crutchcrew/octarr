@@ -175,6 +175,9 @@ pub async fn start(
 
 /// Stops the runner: no more runs start, the ones in progress get [`STOP_JOBS`] to finish, and
 /// what still runs then is cut. Once this is done the runner no longer touches the database.
+///
+/// A run that was cut is no failure of the shutdown: it stopped where it was told to, and is on
+/// record as stopped.
 pub async fn stop(jobs: JobsHandle) {
 	let report = jobs.stop(STOP_JOBS).await;
 

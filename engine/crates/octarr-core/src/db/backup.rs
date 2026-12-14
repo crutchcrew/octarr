@@ -406,15 +406,18 @@ fn verify(path: &Path) -> Result<Option<String>, rusqlite::Error> {
 	Ok(None)
 }
 
-/// Syncs the verified copy, gives it its final name and makes the rename durable.
-fn publish(temporary: &Path, path: &Path, dir: &Path) -> io::Result<u64> {
+/// Syncs the verified copy to disk; its size in bytes.
+fn sync(temporary: &Path) -> io::Result<u64> {
 	let file = fs::File::open(temporary)?;
 	file.sync_all()?;
-	let bytes = file.metadata()?.len();
+	Ok(file.metadata()?.len())
+}
+
+/// Gives the synced copy its final name and makes the rename durable.
+fn publish(temporary: &Path, path: &Path, dir: &Path) -> io::Result<()> {
 	fs::rename(temporary, path)?;
 	// The rename itself survives a power cut once the directory is synced
-	fs::File::open(dir)?.sync_all()?;
-	Ok(bytes)
+	fs::File::open(dir)?.sync_all()
 }
 
 /// Removes every generated backup in `dir` but `published` and the newest others, `keep` in all.
@@ -477,6 +480,7 @@ fn finish(
 	keep: usize,
 	cancelled: &dyn Fn() -> bool,
 	before_verify: &dyn Fn(&Path) -> Result<(), BackupError>,
+	synced: &dyn Fn(),
 ) -> Result<BackupReport, BackupError> {
 	let temporary = staging.temporary.as_path();
 	before_verify(temporary)?;
@@ -494,13 +498,17 @@ fn finish(
 	let directory = directory_lock(dir);
 	let _publishing = lock(&directory);
 
-	// A run that was given up on must not turn up as a backup later
+	let failed = |error| BackupError::io(format!("publish {}", path.display()), error);
+	let bytes = sync(temporary).map_err(failed)?;
+	synced();
+
+	// A run that was given up on must not turn up as a backup later. Asked here, after the sync,
+	// which can take as long as the disk likes: the rename is the point of no return
 	if cancelled() {
 		return Err(BackupError::Cancelled);
 	}
 
-	let bytes = publish(temporary, path, dir)
-		.map_err(|error| BackupError::io(format!("publish {}", path.display()), error))?;
+	publish(temporary, path, dir).map_err(failed)?;
 
 	match prune(dir, keep, path) {
 		Ok(pruned) => Ok(BackupReport {
@@ -516,7 +524,8 @@ fn finish(
 }
 
 /// Runs one backup of `db` into `dir`, named for `now_ms`, keeping the newest `keep` (at least
-/// one). `cancelled` is asked between steps of the copy and once more before the copy is published;
+/// one). `cancelled` is asked between steps of the copy and once more right before the synced copy
+/// gets its name;
 /// answering `true` stops the run with [`BackupError::Cancelled`] and removes the copy. Dropping
 /// the future cancels the run the same way.
 ///
@@ -531,11 +540,12 @@ pub async fn run(
 	now_ms: i64,
 	cancelled: impl Fn() -> bool + Send + 'static,
 ) -> Result<BackupReport, BackupError> {
-	run_checked(db, dir, keep, now_ms, cancelled, |_| Ok(())).await
+	run_checked(db, dir, keep, now_ms, cancelled, |_| Ok(()), || ()).await
 }
 
-/// [`run`], with `before_verify` called on the temporary copy before it is verified: the tests
-/// damage it there.
+/// [`run`], with `before_verify` called on the temporary copy before it is verified, and `synced`
+/// once the verified copy is on disk and not yet published: the tests damage the copy at the
+/// first and give the run up at the second.
 pub(crate) async fn run_checked(
 	db: &Database,
 	dir: &Path,
@@ -543,6 +553,7 @@ pub(crate) async fn run_checked(
 	now_ms: i64,
 	cancelled: impl Fn() -> bool + Send + 'static,
 	before_verify: impl Fn(&Path) -> Result<(), BackupError> + Send + 'static,
+	synced: impl Fn() + Send + 'static,
 ) -> Result<BackupReport, BackupError> {
 	/// Raises its flag when dropped: with the future, so the blocking work learns nobody waits.
 	struct Abandon(Arc<AtomicBool>);
@@ -571,7 +582,18 @@ pub(crate) async fn run_checked(
 
 	// The reader is back in the pool: checking the copy holds nothing of the live database
 	let dir = dir.to_path_buf();
-	super::blocking(move || finish(&dir, &staging, &path, keep, &cancelled, &before_verify)).await
+	super::blocking(move || {
+		finish(
+			&dir,
+			&staging,
+			&path,
+			keep,
+			&cancelled,
+			&before_verify,
+			&synced,
+		)
+	})
+	.await
 }
 
 #[cfg(test)]

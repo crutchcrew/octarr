@@ -261,6 +261,56 @@ async fn a_write_cannot_end_its_own_transaction() {
 }
 
 #[tokio::test]
+async fn nothing_written_after_sqlite_ended_the_transaction_is_kept() {
+	let dir = TempDir::new();
+	let db = with_accounts(&dir).await;
+	// A conflict under `OR ROLLBACK` ends the transaction with no statement the authorizer could
+	// refuse. The closure swallows the error and writes on, each statement now on its own
+	let attempt = |succeeds: bool| {
+		db.write(move |tx| {
+			tx.execute("UPDATE accounts SET balance = 1", [])?;
+			let conflict = err(tx.execute("INSERT OR ROLLBACK INTO accounts VALUES (1, 5)", []));
+			assert_eq!(
+				conflict.sqlite_error_code(),
+				Some(rusqlite::ErrorCode::ConstraintViolation),
+				"{conflict}"
+			);
+			assert!(tx.is_autocommit());
+
+			let after = tx.execute("INSERT INTO accounts VALUES (3, 7)", []);
+			let _ = tx.execute("UPDATE accounts SET balance = 2", []);
+			// A transaction of the closure's own could not be opened either
+			let _ = tx.execute_batch("BEGIN; DELETE FROM accounts; COMMIT");
+
+			if succeeds {
+				Ok(after.is_err())
+			} else {
+				Err(DbError::Closed)
+			}
+		})
+	};
+
+	let reported_success = err(attempt(true).await);
+	let reported_failure = err(attempt(false).await);
+
+	// The wrapper had nothing left to commit, and says so
+	assert!(
+		matches!(reported_success, DbError::Sqlite(_)),
+		"{reported_success}"
+	);
+	assert!(
+		matches!(reported_failure, DbError::Closed),
+		"{reported_failure}"
+	);
+	assert_eq!(number(&db, "SELECT count(*) FROM accounts").await, 2);
+	assert_eq!(number(&db, "SELECT sum(balance) FROM accounts").await, 2000);
+
+	// The next write commits as ever
+	execute(&db, "INSERT INTO accounts VALUES (3, 7)").await;
+	assert_eq!(number(&db, "SELECT sum(balance) FROM accounts").await, 2007);
+}
+
+#[tokio::test]
 async fn a_reader_left_in_a_transaction_is_replaced() {
 	let dir = TempDir::new();
 	let db = ok(Database::open(dir.path().join("octarr.db"), DbOptions { readers: 1 }).await);

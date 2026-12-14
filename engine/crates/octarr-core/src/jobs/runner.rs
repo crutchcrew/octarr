@@ -23,8 +23,8 @@ use crate::db::{Database, DbError};
 pub const LEASE_TTL: Duration = Duration::from_mins(5);
 
 /// The shortest wait before a job's first run after the runner starts, however overdue the job
-/// is, so a boot isn't the moment every job runs at once. A job whose interval is shorter waits
-/// its interval.
+/// is, so a boot isn't the moment every job runs at once. It is also the wait of a job with no run
+/// on record. A job whose interval is shorter waits its interval.
 pub const STARTUP_FLOOR: Duration = Duration::from_secs(30);
 
 /// How long [`JobsHandle::stop`] waits, after its deadline, for the runs it cut to be recorded.
@@ -361,7 +361,8 @@ enum Pass {
 /// - **Schedule.** A job's next run starts a jittered interval after the end of its last run, so a
 ///   slow run pushes the next one back instead of piling up. After a restart the schedule resumes
 ///   from the last run on record, so a daily job doesn't start over at every boot; a job that is
-///   overdue waits [`STARTUP_FLOOR`], and a job with no run on record waits one interval.
+///   overdue waits [`STARTUP_FLOOR`], and so does a job with no run on record: were that one
+///   interval, an engine restarted more often than the interval would never run the job at all.
 /// - **No overlap.** A job has one schedule, which runs it one run at a time. A run on request
 ///   ([`JobsHandle::trigger`]) made while the job runs happens right after, once, however many
 ///   asked.
@@ -514,9 +515,13 @@ impl Runner {
 			let mut tasks = inner.tasks.lock().await;
 
 			for entry in inner.entries.values() {
-				let delay = entry.job.next_delay();
 				let last_ended_at = lock(&entry.state).last_run.as_ref().map(|run| run.ended_at);
-				let first = last_ended_at.map_or(delay, |ended| first_delay(ended, delay, now));
+				let first = match last_ended_at {
+					Some(ended) => first_delay(ended, entry.job.next_delay(), now),
+					// Never ran: as overdue as a job can be. The plain interval, not a jittered
+					// one, which could come out under both the floor and the interval
+					None => STARTUP_FLOOR.min(entry.job.interval()),
+				};
 
 				// Here rather than in the task, so the first snapshot already shows it
 				inner.expect_next(entry, first);
