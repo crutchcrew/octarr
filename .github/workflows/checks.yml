@@ -88,6 +88,10 @@ jobs:
       - name: Lint
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      # The type export is only built with the `ts` features, so it is linted with them too
+      - name: Lint the type export
+        run: cargo clippy --all-targets --locked --features ts -- -D warnings
+
       - name: Test
         run: cargo test --locked
 
