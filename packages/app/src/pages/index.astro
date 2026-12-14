@@ -1,14 +1,139 @@
 ---
+import { Alert } from '@octarr/ui/alert'
+import { Badge, type BadgeVariant } from '@octarr/ui/badge'
+import { Card } from '@octarr/ui/card'
 import { EmptyState } from '@octarr/ui/empty-state'
 
 import App from '#/layouts/app.astro'
+import type { SummaryStatus } from '#/server/engine/api/summary-status'
+import type { Unavailable } from '#/server/engine/api/unavailable'
+import { engineApi } from '#/server/engine/client'
+
+const home = await engineApi().home(Astro.request)
+
+// The engine only lets signed-in people this far; a session that ended since goes back to sign in
+if (!home.ok && home.status === 401) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return Astro.redirect('/login', 303)
+}
+
+const statuses: Record<SummaryStatus, { label: string; variant: BadgeVariant }> = {
+	ok: { label: 'OK', variant: 'success' },
+	attention: { label: 'Needs a look', variant: 'warning' },
+	failing: { label: 'Failing', variant: 'destructive' },
+}
+
+const unavailable: Record<Unavailable, string> = {
+	failed: "It couldn't say how it is doing.",
+	timed_out: 'It took too long to say how it is doing.',
+	panicked: 'It stopped while saying how it is doing.',
+}
 ---
 
 <App title="Home">
 	<h1 class="text-2xl font-semibold tracking-tight">Home</h1>
-	<EmptyState
-		title="Nothing connected yet"
-		description="octarr will show your *arr apps and what it is doing for them here."
-		class="rounded-2xl border border-dashed border-border"
-	/>
+	{!home.ok && (
+		<Alert variant="destructive" title="octarr can't show this page">
+			{home.message}
+		</Alert>
+	)}
+	{home.ok && (
+		<>
+			<section aria-labelledby="services" class="flex flex-col gap-3">
+				<h2 id="services" class="text-lg font-semibold">
+					Services
+				</h2>
+				<div class="grid gap-4 sm:grid-cols-2">
+					{home.data.services.map((service) => (
+						<Card class="flex flex-col gap-3" data-service={service.id}>
+							<div class="flex items-center justify-between gap-2">
+								<h3 class="text-base font-semibold">{service.title}</h3>
+								{service.outcome.state === 'on' && (
+									<Badge variant={statuses[service.outcome.summary.status].variant}>
+										{statuses[service.outcome.summary.status].label}
+									</Badge>
+								)}
+								{service.outcome.state === 'off' && <Badge>Off</Badge>}
+								{service.outcome.state === 'unavailable' && (
+									<Badge variant="warning">Unavailable</Badge>
+								)}
+							</div>
+							{service.outcome.state === 'on' && (
+								<>
+									<p class="text-sm">{service.outcome.summary.headline}</p>
+									{service.outcome.summary.facts.length > 0 && (
+										<dl class="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+											{service.outcome.summary.facts.map((fact) => (
+												<div class="flex flex-col">
+													<dt class="text-muted-foreground">{fact.label}</dt>
+													<dd class="text-lg font-semibold tabular-nums">{fact.count}</dd>
+												</div>
+											))}
+										</dl>
+									)}
+									<a href={service.link} class="text-sm font-medium text-accent hover:underline">
+										Open {service.title}
+									</a>
+								</>
+							)}
+							{service.outcome.state === 'off' && (
+								<>
+									<p class="text-sm text-muted-foreground">{service.outcome.message}</p>
+									<a href={service.link} class="text-sm font-medium text-accent hover:underline">
+										See what it needs
+									</a>
+								</>
+							)}
+							{service.outcome.state === 'unavailable' && (
+								<>
+									<p class="text-sm text-muted-foreground">
+										{unavailable[service.outcome.reason]} The rest of octarr carries on.
+									</p>
+									<a href={service.link} class="text-sm font-medium text-accent hover:underline">
+										Open {service.title}
+									</a>
+								</>
+							)}
+						</Card>
+					))}
+				</div>
+			</section>
+			<section aria-labelledby="apps" class="flex flex-col gap-3">
+				<h2 id="apps" class="text-lg font-semibold">
+					Apps
+				</h2>
+				{home.data.apps.total === 0 ? (
+					<EmptyState
+						title="No apps configured yet"
+						description="octarr reads the apps it works with from the files of its config directory."
+						class="rounded-2xl border border-dashed border-border"
+					>
+						<a href="/apps" class="text-sm font-medium text-accent hover:underline">
+							How to add one
+						</a>
+					</EmptyState>
+				) : (
+					<Card class="flex flex-col gap-2" data-apps>
+						<p class="text-sm">
+							<span class="font-semibold tabular-nums">{home.data.apps.reachable}</span> of{' '}
+							<span class="font-semibold tabular-nums">{home.data.apps.total}</span> apps answer.
+						</p>
+						{home.data.apps.unreachable.length > 0 && (
+							<p class="text-sm text-destructive">
+								No answer from {home.data.apps.unreachable.join(', ')}.
+							</p>
+						)}
+						{home.data.apps.drifting.length > 0 && (
+							<p class="text-sm text-warning">
+								Not what octarr expects: {home.data.apps.drifting.join(', ')}.
+							</p>
+						)}
+						<a href="/apps" class="text-sm font-medium text-accent hover:underline">
+							See every app
+						</a>
+					</Card>
+				)}
+			</section>
+		</>
+	)}
 </App>

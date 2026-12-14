@@ -47,6 +47,9 @@ hangs, and answers with a page that reloads itself in the meantime.
   answers a scraper that sends it as a bearer token. Without it `/metrics` answers 404.
 - **Port.** The engine listens on 7575 inside the container, or on `OCTARR_PORT`. It doesn't read
   `PORT`.
+- **Apps.** `compose.yaml` mounts `./config` read-only at `/config`, which is `OCTARR_CONFIG_DIR`
+  in the image. The keys the files there name go in `.env` and in the `environment` of
+  `compose.yaml`. This setup has not yet been tried in a container.
 
 ## Configuration
 
@@ -77,5 +80,25 @@ The engine reads every setting, checks them all at start and reports every probl
 | `OCTARR_WEB_LIVENESS_INTERVAL_MS` | `10000`            | How often the engine checks that the web process answers; `0` turns it off |
 | `OCTARR_WEB_LIVENESS_TIMEOUT_MS`  | `5000`             | How long a check waits for an answer                                       |
 | `OCTARR_WEB_LIVENESS_FAILURES`    | `3`                | Checks in a row without an answer before the web process is restarted      |
+| `OCTARR_CONFIG_DIR`               | none               | Folder of `*.toml` files that declare the apps. See below                  |
 
 Without a metrics token there are no metrics to read: `/metrics` answers 404.
+
+## Apps
+
+octarr reads the apps it works with from `OCTARR_CONFIG_DIR`, a folder of `*.toml` files, and
+never writes to them. A file names the environment variable a key is in, never the key:
+
+```toml
+[[apps]]
+kind = "sonarr"
+name = "sonarr"
+url = "http://sonarr.example:8989"
+key_env = "SONARR_API_KEY"
+```
+
+octarr picks up a change within a few seconds, or at once on SIGHUP. A version with a problem is
+turned down, the one that runs stays, and the Apps page lists what is wrong. Each service turns
+on when the apps it needs are there: the healer needs a Sonarr or a Radarr, downloads a
+qBittorrent or a Transmission. `octarr config check` prints what it found, with the keys masked.
+The [engine's README](engine/README.md#apps-and-services) has the rules.

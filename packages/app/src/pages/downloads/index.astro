@@ -1,0 +1,29 @@
+---
+import App from '#/layouts/app.astro'
+import { engineApi } from '#/server/engine/client'
+
+import ServiceStatus from '#/components/service-status.astro'
+
+const answer = await engineApi().downloadsStatus(Astro.request)
+
+// The engine sends an off service's page to the Apps page before it gets here; one that went off
+// in between goes there too, and a session that ended goes back to sign in
+if (!answer.ok && (answer.status === 401 || answer.status === 404)) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return Astro.redirect(answer.status === 401 ? '/login' : '/apps?service=downloads', 303)
+}
+---
+
+<App title="Downloads">
+	<h1 class="text-2xl font-semibold tracking-tight">Downloads</h1>
+	<p class="text-sm text-muted-foreground">
+		Reads the transfers of qBittorrent and Transmission. For now it only checks in every few
+		minutes.
+	</p>
+	<ServiceStatus
+		id="downloads"
+		status={answer.ok ? answer.data : undefined}
+		apps={answer.ok ? answer.data.clients : []}
+		failure={answer.ok ? undefined : answer.message}
+	/>
+</App>

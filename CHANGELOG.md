@@ -47,6 +47,12 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `/metrics` has `octarr_app_up` and `octarr_app_contract_drift` for every app,
   `octarr_service_enabled` for every service, and `octarr_config_info` with the hash of the
   running app configuration.
+- The navigation leads to Home, each service that is on, and Apps. Home has a card per service:
+  what it says, why it is off, or that it couldn't answer, and how many of the apps answer. Apps
+  lists each app with its kind, address, version, health and the services that need it, the
+  running configuration's hash and when it was loaded, and the last version that was turned
+  down, with its problems. Everything reads without JavaScript.
+- `compose.yaml` mounts `./config` read-only at `/config`. Not yet tried in a container.
 
 ### Changed
 

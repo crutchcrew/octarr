@@ -95,6 +95,7 @@ does anything else, reports every problem together under `Invalid configuration:
 | `OCTARR_WEB_LIVENESS_TIMEOUT_MS`  | `5000`                   | How long a check waits for an answer, and a hung process for SIGTERM       |
 | `OCTARR_WEB_LIVENESS_FAILURES`    | `3`                      | Checks in a row without an answer before the web process is restarted      |
 | `OCTARR_EVENT_STREAMS_MAX`        | `256`                    | Event streams open at once, for everyone together, 1 at least              |
+| `OCTARR_CONFIG_DIR`               | none                     | Folder of `*.toml` files that declare the apps. See below                  |
 
 Relative paths become absolute against the engine's working directory.
 
@@ -106,10 +107,11 @@ file lacks, all before it listens and before the web process is started. When it
 one line saying why and exits 1 with nothing running: a folder it can't write to, a file written by
 a newer octarr, a recorded migration that has changed since.
 
-Then the jobs start. The head has three:
+Then the jobs start. The head has four:
 
 | Job                   | Every | What it does                                                              |
 | --------------------- | ----- | ------------------------------------------------------------------------- |
+| `core/apps-health`    | 1 min | Asks every configured app for its version and checks its contract         |
 | `core/db-maintenance` | day   | A verified copy of the database into `OCTARR_BACKUP_DIR`, then its upkeep |
 | `core/job-runs-prune` | 6 h   | Deletes the oldest of the runs on record, which are rows of the same file |
 | `core/sessions-sweep` | hour  | Deletes expired sessions, passkey challenges and API tokens, and revoked  |
@@ -119,7 +121,123 @@ A job runs an interval after its last run ended, give or take a tenth, and never
 after a boot. One that is overdue then, or has never run, runs once those 30 s have passed. Every
 run is one line in the log with how it ended and how long it took, and a row in `job_runs`.
 
-`octarr config check` reads the settings and nothing else: it doesn't open the database.
+`octarr config check` reads the settings and the config directory and nothing else: it doesn't
+open the database. It prints every app it found with its credential masked (`***`), or every
+problem, and exits 1 on a problem.
+
+## Apps and services
+
+### The config directory
+
+The apps octarr works with are declared in `OCTARR_CONFIG_DIR`, a folder of TOML files. Every
+`*.toml` directly in it is read, in the order of their names, and merged; files whose name starts
+with a dot are skipped. A folder rather than one file, because a mount of a single file goes
+stale when an editor replaces it.
+
+```toml
+[[apps]]
+kind = "sonarr"
+name = "sonarr"
+url = "http://sonarr.example:8989"
+key_env = "SONARR_API_KEY"
+
+[[apps]]
+kind = "transmission"
+name = "transmission"
+url = "http://transmission.example:9091"
+username = "octarr"
+password_env = "TRANSMISSION_PASSWORD"
+
+[services]
+disabled = ["downloads"]
+```
+
+- **Kinds:** `sonarr`, `radarr`, `prowlarr`, `seerr`, `jellyfin`, `bazarr`, `qbittorrent`,
+  `transmission`, `gluetun`, `flaresolverr` and `ntfy`. A name is a lower-case letter, then
+  lower-case letters, digits and dashes, and unique across the files.
+- **No secret in a file.** An app names the environment variable its key is in (`key_env`), or
+  gives a user and the variable of the password (`password_env`). A key written in the file, a
+  user or password in the URL, a query in the URL, a variable that is not set and a variable
+  named `OCTARR_*` are all refused. Those variables never reach the web process.
+- **Merged.** The `[[apps]]` of every file make one list. `services.disabled` may be set in one
+  file only.
+- **Every problem at once**, each with its file. A problem never repeats a value that could be a
+  secret: a syntax error gives its line, not the text around it.
+- **No directory** is no apps: octarr runs, every service is off, and the Apps page says how to
+  add one.
+
+### Reload
+
+The engine reads the folder at boot, on SIGHUP, and when it changes: it looks every 3 s. A
+version with a problem is turned down: the running one stays, the problems go to the log once and
+to the Apps page, and `octarr_config_reloads_total{outcome="rejected"}` counts it. A bad version
+at boot leaves no apps rather than refusing to start. A good version replaces only the clients of
+the apps it changed (kind, address or credential), turns services on and off to match, and starts
+an app health check at once.
+
+Each version has a hash: SHA-256 over the apps and the settings without any secret. Its first 12
+digits are on the Apps page, in the log line of each reload, and in
+`octarr_config_info{hash}`.
+
+A variable a new version names after the web process started stays in that process's environment
+until it restarts. The engine withholds every variable a version has named since boot.
+
+### Services
+
+A service is a crate that depends on `octarr-core` and `octarr-tentacles`, never on another
+service, and implements `octarr_core::service::Service`:
+
+```rust
+pub trait Service: Send + Sync + 'static {
+	fn id(&self) -> &'static str;                        // `healer`: tables, metrics, API, pages
+	fn title(&self) -> &'static str;                     // `Healer`
+	fn needs(&self) -> Needs;                            // Kinds it can't work without, and uses
+	fn migrations(&self) -> MigrationSet;                // Its own tables, run at every boot
+	fn navigation(&self) -> Vec<NavEntry>;               // Under `/<id>/`, shown while it is on
+	fn routes(&self, context: &Context) -> Result<Router, MountError>;  // At `/api/v1/<id>`
+	fn jobs(&self, context: &Context) -> Result<Vec<Job>, MountError>;  // Run while it is on
+	fn summary<'a>(&'a self, context: &'a Context, deadline: Instant)
+		-> BoxFuture<'a, Result<Summary, SummaryError>>;                 // Its card on Home
+}
+```
+
+The engine registers each in one line (`crates/octarr-engine/src/services.rs`):
+
+```rust
+registrar.register(octarr_healer::Healer)?;
+registrar.register(octarr_downloads::Downloads)?;
+```
+
+- **On or off.** A service is on while every need is met and `services.disabled` doesn't name it.
+  Off, its jobs don't run, it has no navigation entry, its API answers 404 with
+  `{"error":"service_off","service":…,"message":…,"off":…}`, and its pages answer 303 to
+  `/apps?service=<id>&…`, which says why. It turns on and off with each reload.
+- **Kept apart.** A panic in a route is a 500 for that request only
+  (`octarr_service_panics_total`), a job's panic is that run's, and a summary that fails, panics or
+  misses its 3 s is shown as unavailable while the other cards are drawn.
+- **No reach-around.** The `Context` gives the service its own apps by kind, its own database
+  tables (the SQLite authorizer refuses any table outside its prefix), its own jobs and metrics
+  named `octarr_<id>_…`. Every tentacle call a service makes is a read.
+
+`healer` needs a Sonarr or a Radarr and uses Prowlarr, Seerr, Jellyfin and Bazarr. `downloads`
+needs a qBittorrent or a Transmission. Each has a heartbeat job every 5 min, a status route
+(`GET /api/v1/<id>/status`) and a placeholder page at `/<id>/`. A debug build also has
+`GET /api/v1/healer/panic`, for the tests; a release build has no such route.
+
+### The core API
+
+Behind the gate, for a signed-in user. The types the app reads them with are generated from the
+engine's structs (`bun run types`); CI fails when the checked-in files differ.
+
+| Route                       | Answer                                                               |
+| --------------------------- | -------------------------------------------------------------------- |
+| `GET /api/v1/core/apps`     | Every app with its health, and what each service misses              |
+| `GET /api/v1/core/services` | Every service, on or off and why, and the navigation                 |
+| `GET /api/v1/core/home`     | Each service's summary, and the apps' health in a few numbers        |
+| `GET /api/v1/core/config`   | The directory, its files, the hash, and the last turned-down version |
+
+An app's health is whether it answered, its version, whether it is the app its client was written
+for (contract drift), its last failure and when it was last checked.
 
 ## The web process
 
@@ -127,7 +245,8 @@ The engine starts the web process in a process group of its own and signals the 
 output passes through to the engine's.
 
 It gets the engine's environment without `OCTARR_METRICS_TOKEN`, `OCTARR_SETUP_TOKEN`,
-`OCTARR_DATABASE_PATH`, `OCTARR_BACKUP_DIR` and `OCTARR_BACKUP_KEEP`, and with these set:
+`OCTARR_DATABASE_PATH`, `OCTARR_BACKUP_DIR`, `OCTARR_BACKUP_KEEP` and the apps' credential
+variables, and with these set:
 
 | Variable               | Value                            |
 | ---------------------- | -------------------------------- |
@@ -481,12 +600,15 @@ much behind.
 `octarr_job_runs_total` (by `outcome` too: `succeeded`, `failed`, `timed_out`, `panicked` or
 `stopped`), `octarr_job_last_run_timestamp_seconds`, `octarr_job_last_duration_seconds` and
 `octarr_job_running`. `octarr_database_size_bytes` is the database file with its write-ahead log.
+`octarr_app_up` and `octarr_app_contract_drift` are by `app` and `kind`; `octarr_service_enabled`
+and `octarr_service_panics_total` by `service`; `octarr_config_reloads_total` by `outcome`
+(`applied` or `rejected`), and `octarr_config_info` is 1 with the running version's `hash`.
 The event streams have their own two (see Events), and API tokens one (see API tokens).
 Other crates register their series in the same registry (`octarr_core::metrics::Registry`).
 
 ## Shutdown
 
-On SIGTERM, SIGINT or SIGHUP, in this order:
+On SIGTERM or SIGINT, in this order. SIGHUP doesn't stop octarr: it reloads the config directory.
 
 1. Stop accepting, and let the requests in flight finish: up to 10 s. The web process stays up
    for them, but one that ends now is not started again. Event streams end at once, so they

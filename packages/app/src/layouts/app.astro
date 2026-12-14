@@ -4,6 +4,7 @@ import { Button } from '@octarr/ui/button'
 
 import Base from '#/layouts/base.astro'
 import { isFragment } from '#/lib/fragment'
+import { engineApi } from '#/server/engine/client'
 
 interface Props {
 	title: string
@@ -16,6 +17,23 @@ const { user } = Astro.locals
 // A live region fetching its content again gets the page's `fragment` slot and nothing around
 // it. A page without one is always the whole page.
 const fragment = isFragment(Astro.request) && Astro.slots.has('fragment')
+
+// Only the whole page draws the navigation, so a fragment doesn't ask the engine for it
+const listed = fragment ? undefined : await engineApi().services(Astro.request)
+
+// Home and Apps are always there; between them, the services that are on. While the engine
+// can't say which those are, the page still leads home and to the apps.
+const entries = [
+	{ label: 'Home', path: '/' },
+	...(listed?.ok ? listed.data.navigation : []),
+	{ label: 'Apps', path: '/apps' },
+]
+
+const here = Astro.url.pathname
+
+function current(path: string): boolean {
+	return path === '/' ? here === '/' : here.startsWith(path)
+}
 ---
 
 {fragment ? (
@@ -28,12 +46,15 @@ const fragment = isFragment(Astro.request) && Astro.slots.has('fragment')
 					octarr
 				</a>
 				<nav aria-label="Main" class="flex flex-1 items-center gap-1 text-sm">
-					<a
-						href="/"
-						class="rounded-md px-2.5 py-1.5 text-muted-foreground hover:bg-hover hover:text-foreground"
-					>
-						Home
-					</a>
+					{entries.map((entry) => (
+						<a
+							href={entry.path}
+							aria-current={current(entry.path) ? 'page' : undefined}
+							class="rounded-md px-2.5 py-1.5 text-muted-foreground hover:bg-hover hover:text-foreground aria-[current=page]:text-foreground"
+						>
+							{entry.label}
+						</a>
+					))}
 				</nav>
 				{user && (
 					<div class="flex items-center gap-2">

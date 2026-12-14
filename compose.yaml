@@ -8,6 +8,9 @@ services:
       - '${OCTARR_BIND_IP:-127.0.0.1}:7575:7575'
     volumes:
       - octarr:/data
+      # The apps octarr works with, in *.toml files next to this one. octarr only reads them, and
+      # picks up a change within a few seconds.
+      - ./config:/config:ro
     environment:
       # Exact browser-facing URL, including scheme and non-default port, without a trailing slash.
       # Set it behind a reverse proxy: form posts are checked against this origin.
@@ -19,6 +22,10 @@ services:
       # Bearer token for /metrics and the details of /readyz, 32 characters at least. Unset,
       # /metrics answers 404.
       OCTARR_METRICS_TOKEN: ${OCTARR_METRICS_TOKEN:-}
+      # The apps' keys and passwords, which the files in ./config name with key_env and
+      # password_env. One line per variable a file names, its value in .env.
+      # SONARR_API_KEY: ${SONARR_API_KEY:?}
+      # QBITTORRENT_API_KEY: ${QBITTORRENT_API_KEY:?}
       # The rest have defaults that suit a container. Uncomment one to change it.
       # How many of the daily database backups to keep, and where. The folder must be in a volume.
       # OCTARR_BACKUP_KEEP: 7

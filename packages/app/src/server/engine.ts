@@ -152,9 +152,9 @@ export const UNREACHABLE: Failure = {
  * their cookies, and the address, scheme and browser the engine settled on. The engine believes
  * these only together with the secret.
  */
-const RELAYED = ['Cookie', 'User-Agent', 'X-Forwarded-For', 'X-Forwarded-Proto']
+export const RELAYED = ['Cookie', 'User-Agent', 'X-Forwarded-For', 'X-Forwarded-Proto']
 
-type Fetch = (url: string, init: RequestInit) => Promise<Response>
+export type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
 /**
  * One question for the engine: the route under `/internal/`, what was typed, and the shape of a

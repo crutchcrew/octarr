@@ -1,0 +1,12 @@
+---
+import { machineMoment, moment } from '#/lib/moment'
+
+interface Props {
+	/* Unix milliseconds, as the engine sends them. */
+	at: number
+}
+
+const { at } = Astro.props
+---
+
+<time datetime={machineMoment(at)}>{moment(at)}</time>

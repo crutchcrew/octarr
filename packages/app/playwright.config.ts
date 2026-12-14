@@ -1,7 +1,7 @@
 import { env } from 'bun'
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { defineConfig, devices } from '@playwright/test'
@@ -25,11 +25,62 @@ function engineBinary(): string {
 
 const engine = engineBinary()
 
+/** Starts the mock apps the services spec configures, from the same build as the engine. */
+const mockBinary = join(dirname(engine), 'octarr-mock')
+
+/**
+ * What the services spec's engine reads its apps from, and what it reaches them with. The keys
+ * are made up for the suite, so the spec can look for them where they must not be.
+ */
+export const SERVICES = {
+	dir: env.E2E_SERVICES_DIR ?? '',
+	keys: {
+		SONARR_API_KEY: 'e2e-sonarr-key-5d1c',
+		RADARR_API_KEY: 'e2e-radarr-key-9b7e',
+		QBITTORRENT_API_KEY: 'e2e-qbittorrent-key-2a4f',
+	},
+	ports: { sonarr: Number(port) + 50, radarr: Number(port) + 51, qbittorrent: Number(port) + 52 },
+}
+
+/** One `[[apps]]` table of a config file, its key named by `variable`. */
+function declared(kind: string, url: string, variable: string): string {
+	return `[[apps]]\nkind = "${kind}"\nname = "${kind}"\nurl = "${url}"\nkey_env = "${variable}"\n`
+}
+
+// The runner writes the mocks and the config directory once; the workers it starts inherit
+// where they are, so the spec changes the files the engine reads
+if (SERVICES.dir === '') {
+	SERVICES.dir = mkdtempSync(join(tmpdir(), 'octarr-e2e-services-'))
+	env.E2E_SERVICES_DIR = SERVICES.dir
+
+	const { ports, keys } = SERVICES
+
+	const mocks = {
+		sonarr: { listen: `127.0.0.1:${ports.sonarr}`, apiKey: keys.SONARR_API_KEY },
+		radarr: { listen: `127.0.0.1:${ports.radarr}`, apiKey: keys.RADARR_API_KEY },
+		qbittorrent: { listen: `127.0.0.1:${ports.qbittorrent}`, apiKey: keys.QBITTORRENT_API_KEY },
+	}
+
+	mkdirSync(join(SERVICES.dir, 'config'))
+	writeFileSync(join(SERVICES.dir, 'mocks.json'), JSON.stringify(mocks))
+	writeFileSync(
+		join(SERVICES.dir, 'config', 'media.toml'),
+		[
+			declared('sonarr', `http://127.0.0.1:${ports.sonarr}`, 'SONARR_API_KEY'),
+			declared('radarr', `http://127.0.0.1:${ports.radarr}`, 'RADARR_API_KEY'),
+		].join('\n'),
+	)
+	writeFileSync(
+		join(SERVICES.dir, 'config', 'torrents.toml'),
+		declared('qbittorrent', `http://127.0.0.1:${ports.qbittorrent}`, 'QBITTORRENT_API_KEY'),
+	)
+}
+
 /**
  * An engine of its own for one spec file, on its own port, with the built app behind it. Every
  * run starts it on an empty database: the file's first step is the first-run setup.
  */
-function server(offset: number) {
+function server(offset: number, more: Record<string, string> = {}) {
 	const own = `${Number(port) + offset}`
 
 	const settings = {
@@ -54,7 +105,7 @@ function server(offset: number) {
 			url: `http://127.0.0.1:${own}/readyz`,
 			// The engine stops the app when it is asked to stop, not when it is killed
 			gracefulShutdown: { signal: 'SIGTERM', timeout: 30_000 },
-			env: { ...settings, OCTARR_WEB_PORT: `${Number(own) + 100}` },
+			env: { ...settings, ...more, OCTARR_WEB_PORT: `${Number(own) + 100}` },
 		} as const,
 	}
 }
@@ -70,6 +121,17 @@ const events = server(3)
 const tokens = server(4)
 
 const policy = server(5)
+
+const services = server(6, { OCTARR_CONFIG_DIR: join(SERVICES.dir, 'config'), ...SERVICES.keys })
+
+/** The mock apps, up before the engine that reads them. */
+const mocks = {
+	reuseExistingServer: false,
+	stdout: 'pipe',
+	stderr: 'pipe',
+	command: `"${mockBinary}" "${join(SERVICES.dir, 'mocks.json')}"`,
+	port: SERVICES.ports.qbittorrent,
+} as const
 
 export default defineConfig({
 	testDir: './tests/e2e',
@@ -110,6 +172,11 @@ export default defineConfig({
 			testMatch: 'policy.spec.ts',
 			use: { ...devices['Desktop Chrome'], baseURL: policy.origin },
 		},
+		{
+			name: 'services',
+			testMatch: 'services.spec.ts',
+			use: { ...devices['Desktop Chrome'], baseURL: services.origin },
+		},
 	],
 	webServer: [
 		accounts.webServer,
@@ -118,5 +185,7 @@ export default defineConfig({
 		events.webServer,
 		tokens.webServer,
 		policy.webServer,
+		mocks,
+		services.webServer,
 	],
 })

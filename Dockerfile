@@ -117,6 +117,9 @@ VOLUME /data
 ENV NODE_ENV=production
 ENV OCTARR_DATA_DIR=/data
 ENV OCTARR_HOST=0.0.0.0
+# The apps, declared in *.toml files. Mount a folder here read-only; without one octarr runs with
+# no apps and its pages say how to add them
+ENV OCTARR_CONFIG_DIR=/config
 # Where the engine runs `bun src/start.ts`, on 127.0.0.1:OCTARR_WEB_PORT (7576 unless it is set)
 ENV OCTARR_WEB_DIR=/app/packages/app
 # SQLite spills large sorts, index builds and VACUUM into temporary files. On a read-only root
