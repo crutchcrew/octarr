@@ -150,9 +150,11 @@ describe('oc-confirm-action', () => {
 			// The spec's page goes nowhere
 		})
 
-		const { host, button, dialog } = mountAction()
+		const { host, form, button, dialog } = mountAction()
 		const done = mock<(event: Event) => void>()
 
+		// An operation that sends the browser elsewhere stays taken, so this one is no other spec's
+		form.setAttribute('action', '/downloads/remove-and-leave')
 		spyOn(toast, 'success')
 		spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ redirect: '/downloads' }))
 		dialog.api.open.mockResolvedValue({ returnValue: 'confirm' })

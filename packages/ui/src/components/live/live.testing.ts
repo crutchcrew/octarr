@@ -1,61 +1,120 @@
-import { mock, type Mock } from 'bun:test'
+import { mock, spyOn, type Mock } from 'bun:test'
 
 import type { StreamListener } from './live.client'
 import './live.element'
 
-/** A stand-in for the browser's `EventSource`, which a spec drives by hand. */
-export class FakeEventSource extends EventTarget {
-	public readonly url: string
-
-	public closed = false
-
-	public constructor(url: string) {
-		super()
-		this.url = url
+/** The address a `fetch` was called with. */
+export function addressOf(input: RequestInfo | URL | undefined): string | undefined {
+	if (input === undefined) {
+		return undefined
 	}
 
-	public close(): void {
-		this.closed = true
+	return input instanceof Request ? input.url : new URL(input, location.href).href
+}
+
+/** What a fragment route answers: HTML, with a status of 200 unless `init` says otherwise. */
+export function fragment(html: string, init: ResponseInit = {}): Response {
+	return new Response(html, { headers: { 'Content-Type': 'text/html' }, ...init })
+}
+
+/** A stand-in for the server's side of one request for the stream, which a spec drives by hand. */
+export class FakeStream {
+	public readonly url: string
+
+	public readonly init: RequestInit
+
+	/* The page gave the request up. */
+	public closed = false
+
+	public readonly response: Promise<Response>
+
+	private readonly answer = Promise.withResolvers<Response>()
+
+	private controller: ReadableStreamDefaultController<Uint8Array> | undefined
+
+	public constructor(url: string, init: RequestInit) {
+		this.url = url
+		this.init = init
+		this.response = this.answer.promise
+		init.signal?.addEventListener('abort', () => {
+			this.closed = true
+			this.fail()
+		})
 	}
 
 	/** The server answered: the stream is open. */
-	public open(): void {
-		this.dispatchEvent(new Event('open'))
+	public open(type = 'text/event-stream'): void {
+		const body = new ReadableStream<Uint8Array>({
+			start: (controller) => {
+				this.controller = controller
+			},
+		})
+
+		this.answer.resolve(new Response(body, { headers: { 'Content-Type': type } }))
 	}
 
-	/** The connection broke, or the server refused it. */
+	/** The server answered with a status and no stream. */
+	public refuse(status: number): void {
+		this.answer.resolve(new Response('', { status }))
+	}
+
+	/** The connection broke, before the answer or after it. */
 	public fail(): void {
-		this.dispatchEvent(new Event('error'))
+		this.answer.reject(new TypeError('Failed to fetch'))
+		this.controller?.error(new TypeError('The connection was lost'))
+		this.controller = undefined
 	}
 
-	/** An event named `change` with this data, as it came off the wire. */
-	public send(data: string): void {
-		this.dispatchEvent(new MessageEvent('change', { data }))
+	/** The server ended the stream. */
+	public end(): void {
+		this.controller?.close()
+		this.controller = undefined
+	}
+
+	/** These characters come off the wire. */
+	public send(text: string): void {
+		this.controller?.enqueue(new TextEncoder().encode(text))
 	}
 
 	/** The server says these topics changed. */
 	public change(...topics: string[]): void {
-		this.send(JSON.stringify({ topics, version: 1 }))
+		this.send(`event: change\ndata: ${JSON.stringify({ topics, version: 1 })}\n\n`)
 	}
 }
 
-/**
- * Puts the stand-in where the page finds `EventSource` and returns every stream opened from then
- * on, oldest first. Call it in the test that drives the streams.
- */
-export function fakeEventSources(): FakeEventSource[] {
-	const sources: FakeEventSource[] = []
+/** The pretend server of a spec: its streams, and what it answers every other request with. */
+export interface FakeServer {
+	/* Every request for the stream, oldest first. */
+	streams: FakeStream[]
+	/* Every other request: a region fetching its fragment. Answers an empty fragment until told otherwise. */
+	fragments: Mock<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>
+}
 
-	class Recorded extends FakeEventSource {
-		public constructor(url: string) {
-			super(url)
-			sources.push(this)
+/**
+ * Puts a pretend server where the page finds `fetch`. A request for an event stream waits for the
+ * spec to answer it. Call it in the test that drives the server.
+ */
+export function fakeServer(): FakeServer {
+	const server: FakeServer = { streams: [], fragments: mock(async () => fragment('')) }
+
+	async function answer(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+		if (new Headers(init.headers).get('Accept') !== 'text/event-stream') {
+			return server.fragments(input, init)
 		}
+
+		const stream = new FakeStream(addressOf(input) ?? '', init)
+
+		server.streams.push(stream)
+
+		return stream.response
 	}
 
-	Object.assign(globalThis, { EventSource: Recorded })
+	// Bun's `fetch` carries a function of its own, which the stand-in has to carry too
+	spyOn(globalThis, 'fetch').mockImplementation(
+		Object.assign(answer, { preconnect: fetch.preconnect }),
+	)
 
-	return sources
+	return server
 }
 
 /** A listener of the stream whose every call a spec can read back. */
@@ -69,12 +128,9 @@ export function fakeListener(): FakeListener {
 	return { change: mock(), reopen: mock(), status: mock() }
 }
 
-/* Every spec has its own stream address, so no stream of one lives on into the next. */
-let streams = 0
-
 /**
- * Puts a region on the page as the server renders it: the topic `downloads`, a fragment route and
- * a stream of its own, unless `attributes` say otherwise.
+ * Puts a region on the page as the server renders it: the topic `downloads` and a fragment route,
+ * unless `attributes` say otherwise.
  */
 export function mountLive(
 	content: string,
@@ -82,10 +138,8 @@ export function mountLive(
 ): HTMLElementTagNameMap['oc-live'] {
 	const live = document.createElement('oc-live')
 
-	streams += 1
 	live.setAttribute('topic', 'downloads')
 	live.setAttribute('src', '/downloads/list-fragment')
-	live.setAttribute('stream', `/events/${streams}`)
 
 	for (const [name, value] of Object.entries(attributes)) {
 		live.setAttribute(name, value)
@@ -97,29 +151,18 @@ export function mountLive(
 	return live
 }
 
-/** What a fragment route answers: HTML, with a status of 200 unless `init` says otherwise. */
-export function fragment(html: string, init: ResponseInit = {}): Response {
-	return new Response(html, { headers: { 'Content-Type': 'text/html' }, ...init })
-}
-
 /** Shows or hides the page, as switching tabs does. */
 export function setVisibility(state: DocumentVisibilityState): void {
 	Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
 	document.dispatchEvent(new Event('visibilitychange'))
 }
 
-/** Lets a fetch that was answered run through to its swap. */
+/**
+ * Lets what was answered run through: a stream's chunk to its listeners, a fetch to its swap. It
+ * does not go by a timer, so it works while a spec holds the clock.
+ */
 export async function settle(): Promise<void> {
 	return new Promise((resolve) => {
-		setTimeout(resolve, 0)
+		globalThis.setImmediate(resolve)
 	})
-}
-
-/** The address a `fetch` was called with. */
-export function addressOf(input: RequestInfo | URL | undefined): string | undefined {
-	if (input === undefined) {
-		return undefined
-	}
-
-	return input instanceof Request ? input.url : new URL(input, location.href).href
 }

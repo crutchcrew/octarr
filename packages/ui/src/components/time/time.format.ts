@@ -8,6 +8,20 @@ export interface TimeView {
 	due: number | undefined
 }
 
+/** What stands where a time cannot be read and there is nothing else to show for it. */
+export const UNKNOWN_TIME = 'Unknown time'
+
+/** The moment as epoch milliseconds, or undefined for a value that is missing or no date. */
+export function toTime(value: Date | string | number | null | undefined): number | undefined {
+	if (value === null || value === undefined || value === '') {
+		return undefined
+	}
+
+	const time = new Date(value).getTime()
+
+	return Number.isNaN(time) ? undefined : time
+}
+
 const SECOND = 1000
 
 const MINUTE = 60 * SECOND

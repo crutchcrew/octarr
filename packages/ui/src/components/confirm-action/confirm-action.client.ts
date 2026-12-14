@@ -1,5 +1,7 @@
 import * as v from 'valibot'
 
+import { sameOrigin } from '../../lib/same-origin'
+
 /**
  * The field that tells the server whether the browser already asked. The form carries it as
  * `false`, so a plain post (scripts off, or the element not upgraded yet) is answered with a page
@@ -13,11 +15,12 @@ export const CONFIRMED_FIELD = 'confirmed'
  * The request is the form's own post, with `Accept: application/json`. The server answers:
  *
  * - success with any 2xx. A JSON body may carry `{"message": "…", "redirect": "/path"}`: the
- *   message to show, and where to send the browser. Both are optional. A redirect answer (303)
- *   works too, but its target is fetched once here and once more by the browser, so a message kept
- *   for the next page view would be spent on the first.
+ *   message to show, and where to send the browser, on this origin. Both are optional.
  * - failure with any other status. The message is `message` (or `error`) of a JSON body, or the
  *   text of a `text/plain` one.
+ * - never with a redirect. The browser would follow it before a script could look, to another
+ *   origin too, and a 307 or 308 would send the confirmed fields there again. A redirect fails
+ *   the request, and the reader is told the action failed, whatever the server did before it.
  */
 export interface ActionOutcome {
 	ok: boolean
@@ -30,15 +33,19 @@ const LONGEST_MESSAGE = 300
 
 const FAILED: ActionOutcome = { ok: false, message: undefined, redirect: undefined }
 
-function sameOrigin(address: string): URL | undefined {
-	try {
-		const url = new URL(address, document.baseURI)
-
-		return url.origin === location.origin ? url : undefined
-	} catch {
-		return undefined
-	}
+/**
+ * What the reader is asked to agree to, taken from the form at that moment: where it posts and
+ * every field, with the confirmation set. It is what gets sent, whatever the form says later.
+ */
+export interface Operation {
+	url: URL
+	body: FormData | URLSearchParams
+	/* The same for the same address and fields, whichever form they came from. */
+	key: string
 }
+
+/* The operations on their way to the server, from anywhere on the page. */
+const pending = new Set<string>()
 
 /** Where the form posts, or undefined when that is another origin, which is never fetched. */
 export function actionOf(form: HTMLFormElement): URL | undefined {
@@ -86,60 +93,85 @@ async function readOutcome(response: Response): Promise<ActionOutcome> {
 		return { ok: false, message: clip(answer.message ?? answer.error), redirect: undefined }
 	}
 
-	const target = answer.redirect ?? (response.redirected ? response.url : undefined)
-
 	return {
 		ok: true,
 		message: clip(answer.message),
 		// The browser is sent nowhere but this origin, whatever the answer says
-		redirect: target === undefined ? undefined : sameOrigin(target)?.href,
+		redirect: answer.redirect === undefined ? undefined : sameOrigin(answer.redirect)?.href,
 	}
-}
-
-/* The form's fields the way the browser would post them, with the confirmation set. */
-function bodyOf(form: HTMLFormElement, submitter: HTMLElement | null): FormData | URLSearchParams {
-	const data = new FormData(form, submitter)
-
-	data.set(CONFIRMED_FIELD, 'true')
-
-	if (form.enctype === 'multipart/form-data') {
-		return data
-	}
-
-	const fields = new URLSearchParams()
-
-	for (const [name, value] of data) {
-		// A file has no place in a form that is not multipart: the browser would send its name
-		fields.append(name, value instanceof File ? value.name : value)
-	}
-
-	return fields
 }
 
 /**
- * Posts the form after the reader agreed: its own fields, with the confirmation field set to
- * `true`. It never throws: a request that fails is an outcome that is not ok.
+ * Reads the operation off the form: its fields the way the browser would post them, with the
+ * confirmation set. Undefined for a form that posts to another origin, which is never fetched,
+ * and for a button that is no longer the form's.
  */
-export async function submitConfirmed(
+export function operationOf(
 	form: HTMLFormElement,
 	submitter: HTMLElement | null,
-): Promise<ActionOutcome> {
+): Operation | undefined {
 	const url = actionOf(form)
 
 	if (url === undefined) {
-		return FAILED
+		return undefined
 	}
 
 	try {
-		const response = await fetch(url, {
+		const data = new FormData(form, submitter)
+		const fields = new URLSearchParams()
+
+		data.set(CONFIRMED_FIELD, 'true')
+
+		for (const [name, value] of data) {
+			// A file has no place in a form that is not multipart: the browser would send its name
+			fields.append(name, value instanceof File ? value.name : value)
+		}
+
+		return {
+			url,
+			body: form.enctype === 'multipart/form-data' ? data : fields,
+			key: `${url.href}\n${fields.toString()}`,
+		}
+	} catch {
+		return undefined
+	}
+}
+
+async function send(operation: Operation): Promise<ActionOutcome> {
+	try {
+		const response = await fetch(operation.url, {
 			method: 'POST',
-			body: bodyOf(form, submitter),
+			body: operation.body,
 			headers: { Accept: 'application/json' },
 			credentials: 'same-origin',
+			redirect: 'error',
 		})
 
 		return await readOutcome(response)
 	} catch {
 		return FAILED
 	}
+}
+
+/**
+ * Posts an operation the reader agreed to. It never throws: a request that fails is an outcome
+ * that is not ok. Undefined says nothing was sent, because the same operation is on its way
+ * already, from this form or from another like it: a region that was fetched again while the
+ * first waited may hold a new copy of the form.
+ */
+export async function submitConfirmed(operation: Operation): Promise<ActionOutcome | undefined> {
+	if (pending.has(operation.key)) {
+		return undefined
+	}
+
+	pending.add(operation.key)
+
+	const outcome = await send(operation)
+
+	// On the way to another page it stays taken: nothing here is sent again
+	if (outcome.redirect === undefined) {
+		pending.delete(operation.key)
+	}
+
+	return outcome
 }

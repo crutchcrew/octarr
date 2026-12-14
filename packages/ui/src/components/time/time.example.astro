@@ -14,7 +14,8 @@ const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 
 // The times hang off the moment the page was rendered, so the story shows every age at once. The
-// server writes each as a date and time. The element turns it into what `format` asks for
+// server writes each as a date and time. The element turns it into what `format` asks for. The
+// last two have no time to show: one says so in its slot, the other shows what it was given
 const now = Date.now()
 
 const times = [
@@ -37,6 +38,16 @@ const times = [
 				</dd>
 			</Fragment>
 		))}
+		<dt class="text-muted-foreground">Imported</dt>
+		<dd class="text-end">
+			<Time datetime={undefined} {format}>
+				Not yet
+			</Time>
+		</dd>
+		<dt class="text-muted-foreground">Next backup</dt>
+		<dd class="text-end">
+			<Time datetime="when the queue is empty" {format} />
+		</dd>
 	</dl>
 	<Button variant="outline" data-time="grab">
 		Grab again

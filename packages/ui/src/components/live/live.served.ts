@@ -4,17 +4,23 @@
  * an element since, and write only the first.
  */
 
+import { isRefused } from './live.clean'
+
 type Attributes = Map<string, string>
 
 const served = new WeakMap<Element, Attributes>()
 
 const servedText = new WeakMap<Element, string>()
 
+/* The attributes a fragment may set. One it may not is no part of what the server sent: it is
+   neither written nor, when the page came with it, taken away. */
 function attributesOf(element: Element): Attributes {
 	const attributes: Attributes = new Map()
 
 	for (const { name, value } of element.attributes) {
-		attributes.set(name, value)
+		if (!isRefused(name, value)) {
+			attributes.set(name, value)
+		}
 	}
 
 	return attributes
@@ -27,14 +33,28 @@ function ownText(node: ParentNode): string {
 	).join('\n')
 }
 
+/* Whether this very element is its component already. One whose class is known but that has
+   not been made into it yet, as on its way into the page, is still as the server sent it. */
 function isUpgraded(element: Element): boolean {
-	return element.localName.includes('-') && customElements.get(element.localName) !== undefined
+	const definition = customElements.get(element.localName)
+
+	return definition !== undefined && element instanceof definition
 }
 
 /**
  * Notes an element and all below it as the server's. Unless they are `pristine`, with no script
  * run on them yet, an upgraded custom element and all it wraps are left out: it has written on
  * them, and what is there is no longer the server's alone.
+ *
+ * A region does this as it joins the page, which is before the elements inside it upgrade
+ * whenever its module ran before theirs: the wrapper puts its script first for that, and a region
+ * that a script adds to the page always joins before its content upgrades. The one order it
+ * cannot be done in is a page that used a component above its first region, so that the
+ * component's module ran first. The elements of that component inside the region then have no
+ * record until their first swap, which goes by `syncAttributes` without one: what differs from
+ * the fragment is written, the page's own state included, and an attribute the server dropped
+ * stays. From the second swap on they merge like the rest. A layout that loads the region's
+ * module before any other leaves no such element.
  */
 export function remember(element: Element, pristine: boolean): void {
 	served.set(element, attributesOf(element))

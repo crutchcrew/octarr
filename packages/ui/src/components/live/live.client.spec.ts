@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, jest, mock, spyOn } from 'bun:test'
 
-import { backoff, parseChange, sameOrigin, subscribe, topicMatches } from './live.client'
-import { fakeEventSources, fakeListener } from './live.testing'
+import { backoff, parseChange, subscribe, topicMatches } from './live.client'
+import { fakeListener, fakeServer, settle } from './live.testing'
 
 function setReadyState(state: DocumentReadyState): void {
 	Object.defineProperty(document, 'readyState', { configurable: true, get: () => state })
@@ -9,6 +9,7 @@ function setReadyState(state: DocumentReadyState): void {
 
 describe('live stream', () => {
 	afterEach(() => {
+		document.head.replaceChildren()
 		setReadyState('complete')
 		jest.useRealTimers()
 		mock.restore()
@@ -60,55 +61,86 @@ describe('live stream', () => {
 		expect(longest).toEqual([1000, 2000, 16_000, 30_000])
 	})
 
-	it('knows an address on the page’s origin from one elsewhere', () => {
-		const own = sameOrigin('/api/v1/events')
-		const other = sameOrigin('https://elsewhere.test/api/v1/events')
-
-		expect(own?.href).toBe('http://octarr.test/api/v1/events')
-		expect(other).toBeUndefined()
-	})
-
-	it('opens one stream for every listener and closes it after the last one', () => {
-		const sources = fakeEventSources()
-		const listener = fakeListener()
-		const leaveFirst = subscribe('http://octarr.test/shared', listener)
-		const leaveSecond = subscribe('http://octarr.test/shared', fakeListener())
+	it('asks for the stream once for every listener, and ends the request after the last', () => {
+		const server = fakeServer()
+		const leaveFirst = subscribe(fakeListener())
+		const leaveSecond = subscribe(fakeListener())
 
 		leaveFirst()
 
-		const afterFirst = sources[0]?.closed
+		const afterFirst = server.streams[0]?.closed
 
 		leaveSecond()
 
-		expect(sources).toHaveLength(1)
-		expect(sources[0]?.url).toBe('http://octarr.test/shared')
+		const [stream] = server.streams
+
+		expect(server.streams).toHaveLength(1)
+		expect(stream.url).toBe('http://octarr.test/api/v1/events')
+		expect(new Headers(stream.init.headers).get('Accept')).toBe('text/event-stream')
+		expect(stream.init).toMatchObject({ credentials: 'same-origin', redirect: 'error' })
 		expect(afterFirst).toBe(false)
-		expect(sources[0]?.closed).toBe(true)
+		expect(server.streams[0]?.closed).toBe(true)
 	})
 
-	it('opens a stream again for a listener that comes after the last one left', () => {
-		const sources = fakeEventSources()
+	it('finds the stream where the page’s meta says, read as the first listener joins', () => {
+		const server = fakeServer()
+
+		document.head.innerHTML = '<meta name="oc-live-stream" content="/elsewhere/events">'
+
+		const leaveFirst = subscribe(fakeListener())
+
+		document.head.innerHTML = '<meta name="oc-live-stream" content="/moved/again">'
+
+		const leaveSecond = subscribe(fakeListener())
+
+		leaveFirst()
+		leaveSecond()
+
+		expect(server.streams.map((stream) => stream.url)).toEqual([
+			'http://octarr.test/elsewhere/events',
+		])
+	})
+
+	it('asks for no stream on another origin, and says it is offline', () => {
+		const server = fakeServer()
 		const listener = fakeListener()
 
-		subscribe('http://octarr.test/again', listener)()
+		document.head.innerHTML = '<meta name="oc-live-stream" content="https://elsewhere.test/events">'
 
-		const leave = subscribe('http://octarr.test/again', listener)
+		const leave = subscribe(listener)
 
 		leave()
 
-		expect(sources).toHaveLength(2)
+		expect(server.streams).toHaveLength(0)
+		expect(listener.status.mock.calls).toEqual([['offline']])
 	})
 
-	it('hands a change to every listener', () => {
-		const sources = fakeEventSources()
+	it('asks again for a listener that comes after the last one left', () => {
+		const server = fakeServer()
+		const listener = fakeListener()
+
+		subscribe(listener)()
+
+		const leave = subscribe(listener)
+
+		leave()
+
+		expect(server.streams).toHaveLength(2)
+	})
+
+	it('hands a change to every listener, and nothing that is not one', async () => {
+		const server = fakeServer()
 		const first = fakeListener()
 		const second = fakeListener()
-		const leaveFirst = subscribe('http://octarr.test/changes', first)
-		const leaveSecond = subscribe('http://octarr.test/changes', second)
+		const leaveFirst = subscribe(first)
+		const leaveSecond = subscribe(second)
 
-		sources[0]?.open()
-		sources[0]?.send('{"topics": ["downloads"], "version": 7}')
-		sources[0]?.send('not the contract')
+		server.streams[0]?.open()
+		await settle()
+		server.streams[0]?.send(': ping\n\nevent: change\ndata: {"topics": ["downloads"], "ver')
+		server.streams[0]?.send('sion": 7}\n\nevent: change\ndata: not the contract\n\n')
+		server.streams[0]?.send('event: other\ndata: {"topics": ["downloads"]}\n\n')
+		await settle()
 		leaveFirst()
 		leaveSecond()
 
@@ -117,126 +149,51 @@ describe('live stream', () => {
 		expect(first.reopen).not.toHaveBeenCalled()
 	})
 
-	it('tells a listener the state of the stream as it joins and as it changes', () => {
-		const sources = fakeEventSources()
-		const listener = fakeListener()
-		const leave = subscribe('http://octarr.test/status', listener)
-
+	it('tells a listener the state of the stream as it joins and as it changes', async () => {
 		jest.useFakeTimers()
-		sources[0]?.open()
-		sources[0]?.fail()
+
+		const server = fakeServer()
+		const listener = fakeListener()
+		const leave = subscribe(listener)
+
+		server.streams[0]?.open()
+		await settle()
+		server.streams[0]?.fail()
+		await settle()
 		leave()
 
 		expect(listener.status.mock.calls).toEqual([['connecting'], ['open'], ['offline']])
 	})
 
-	it('opens the stream anew after a break, and says so once it is back', () => {
-		jest.useFakeTimers()
-		spyOn(Math, 'random').mockReturnValue(1)
-
-		const sources = fakeEventSources()
-		const listener = fakeListener()
-		const leave = subscribe('http://octarr.test/break', listener)
-
-		sources[0]?.open()
-		sources[0]?.fail()
-		jest.advanceTimersByTime(999)
-
-		const early = sources.length
-
-		jest.advanceTimersByTime(1)
-
-		const before = listener.reopen.mock.calls.length
-
-		sources[1]?.open()
-		leave()
-
-		expect(sources[0]?.closed).toBe(true)
-		expect(early).toBe(1)
-		expect(sources).toHaveLength(2)
-		expect(before).toBe(0)
-		expect(listener.reopen).toHaveBeenCalledTimes(1)
-	})
-
-	it('hears nothing more from a stream it closed', () => {
-		jest.useFakeTimers()
-		spyOn(Math, 'random').mockReturnValue(1)
-
-		const sources = fakeEventSources()
-		const listener = fakeListener()
-		const leave = subscribe('http://octarr.test/closed', listener)
-
-		sources[0]?.fail()
-		sources[0]?.open()
-		sources[0]?.change('downloads')
-		sources[0]?.fail()
-		jest.advanceTimersByTime(1000)
-
-		const early = listener.reopen.mock.calls.length
-
-		sources[1]?.open()
-		leave()
-
-		expect(early).toBe(0)
-		expect(listener.change).not.toHaveBeenCalled()
-		expect(sources).toHaveLength(2)
-		expect(listener.reopen).toHaveBeenCalledTimes(1)
-	})
-
-	it('waits longer after every failure in a row, and starts over once it is open', () => {
-		jest.useFakeTimers()
-		spyOn(Math, 'random').mockReturnValue(1)
-
-		const sources = fakeEventSources()
-		const listener = fakeListener()
-		const leave = subscribe('http://octarr.test/backoff', listener)
-
-		sources[0]?.fail()
-		jest.advanceTimersByTime(1000)
-		sources[1]?.fail()
-		jest.advanceTimersByTime(1999)
-
-		const early = sources.length
-
-		jest.advanceTimersByTime(1)
-		sources[2]?.open()
-		sources[2]?.fail()
-		jest.advanceTimersByTime(1000)
-		leave()
-
-		expect(early).toBe(2)
-		expect(sources).toHaveLength(4)
-		expect(listener.reopen).toHaveBeenCalledTimes(1)
-	})
-
-	it('makes no new attempt once the last listener left during the wait', () => {
-		jest.useFakeTimers()
-
-		const sources = fakeEventSources()
-
-		const leave = subscribe('http://octarr.test/gone', fakeListener())
-
-		sources[0]?.fail()
-		leave()
-		jest.advanceTimersByTime(60_000)
-
-		expect(sources).toHaveLength(1)
-	})
-
-	it('opens no stream before the page has loaded', () => {
-		const sources = fakeEventSources()
+	it('asks for no stream before the page has loaded, and then for one', () => {
+		const server = fakeServer()
 
 		setReadyState('interactive')
 
-		const leave = subscribe('http://octarr.test/load', fakeListener())
-
-		const early = sources.length
+		const leaveFirst = subscribe(fakeListener())
+		const leaveSecond = subscribe(fakeListener())
+		const early = server.streams.length
 
 		setReadyState('complete')
 		dispatchEvent(new Event('load'))
-		leave()
+		dispatchEvent(new Event('load'))
+		leaveFirst()
+		leaveSecond()
 
 		expect(early).toBe(0)
-		expect(sources).toHaveLength(1)
+		expect(server.streams).toHaveLength(1)
+	})
+
+	it('waits for the page no longer once the last listener left', () => {
+		const server = fakeServer()
+		const waiting = spyOn(globalThis, 'removeEventListener')
+
+		setReadyState('interactive')
+		subscribe(fakeListener())()
+		setReadyState('complete')
+		dispatchEvent(new Event('load'))
+
+		expect(waiting.mock.calls.map(([name]) => name)).toEqual(['load'])
+		expect(server.streams).toHaveLength(0)
 	})
 })

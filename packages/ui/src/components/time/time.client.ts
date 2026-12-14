@@ -13,34 +13,17 @@ const watched = new Set<Ticking>()
 
 let timer: ReturnType<typeof setTimeout> | undefined
 
+/* The moment the timer is set for. Without a timer, never. */
+let planned = Infinity
+
 function stop(): void {
 	clearTimeout(timer)
 	timer = undefined
+	planned = Infinity
 }
 
-/* Writes every text whose moment has passed. */
-function run(): void {
-	const now = Date.now()
-
-	for (const item of watched) {
-		if (item.due !== undefined && item.due <= now) {
-			item.tick(now)
-		}
-	}
-}
-
-/*
- * One timer for the page, set to the moment the next text changes. It is a timeout planned again
- * after every run from the clock, not an interval: a late run never moves the ones after it. A
- * hidden page keeps no timer.
- */
-function plan(): void {
-	stop()
-
-	if (document.visibilityState === 'hidden') {
-		return
-	}
-
+/* The moment the next text changes, looking at every one. */
+function soonest(): number {
 	let next = Infinity
 
 	for (const item of watched) {
@@ -49,16 +32,40 @@ function plan(): void {
 		}
 	}
 
-	if (next === Infinity) {
+	return next
+}
+
+/*
+ * One timer for the page, set to the moment the next text changes. It is a timeout set again
+ * after every run from the clock, not an interval: a late run never moves the ones after it. A
+ * hidden page keeps no timer. Every text is looked at only as the timer runs: an item that joins
+ * moves the timer if it is due sooner and costs nothing otherwise, so a page full of times does
+ * not look at all of them again for each one.
+ */
+function arm(moment: number): void {
+	stop()
+
+	if (moment === Infinity || document.visibilityState === 'hidden') {
 		return
 	}
 
-	const wait = Math.min(Math.max(next - Date.now(), 0), LONGEST_WAIT)
+	const wait = Math.max(moment - Date.now(), 0)
 
-	timer = setTimeout(() => {
-		run()
-		plan()
-	}, wait)
+	planned = moment
+	timer = setTimeout(
+		() => {
+			const now = Date.now()
+
+			for (const item of watched) {
+				if (item.due !== undefined && item.due <= now) {
+					item.tick(now)
+				}
+			}
+
+			arm(soonest())
+		},
+		Math.min(wait, LONGEST_WAIT),
+	)
 }
 
 /* A page that was hidden shows old text: every one is written again as it comes back. */
@@ -75,12 +82,12 @@ function onVisibilityChange(): void {
 		item.tick(now)
 	}
 
-	plan()
+	arm(soonest())
 }
 
 /**
  * Keeps an item's text true: it is ticked whenever its `due` passes. Call it again after the item
- * changed its own `due`, so the timer is planned again.
+ * changed its own `due`, so the timer is not set for too late.
  */
 export function watch(item: Ticking): void {
 	if (watched.size === 0) {
@@ -88,7 +95,10 @@ export function watch(item: Ticking): void {
 	}
 
 	watched.add(item)
-	plan()
+
+	if (item.due !== undefined && item.due < planned) {
+		arm(item.due)
+	}
 }
 
 /** Stops ticking an item. The timer goes with the last one. */
@@ -98,9 +108,5 @@ export function unwatch(item: Ticking): void {
 	if (watched.size === 0) {
 		document.removeEventListener('visibilitychange', onVisibilityChange)
 		stop()
-
-		return
 	}
-
-	plan()
 }

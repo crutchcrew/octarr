@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'bun:test'
 
-import { describeDuration, describeRelative, describers, formatAbsolute } from './time.format'
+import {
+	describeDuration,
+	describeRelative,
+	describers,
+	formatAbsolute,
+	toTime,
+} from './time.format'
 
 const SECOND = 1000
 
@@ -154,5 +160,28 @@ describe('time format', () => {
 
 		expect(view.text).toContain('11:57')
 		expect(view.due).toBeUndefined()
+	})
+
+	it.each([
+		['a date', new Date(NOW)],
+		['epoch milliseconds', NOW],
+		['an ISO string', '2026-12-14T12:00:00Z'],
+	])('reads %s as the moment it is', (_what, value) => {
+		const time = toTime(value)
+
+		expect(time).toBe(NOW)
+	})
+
+	it.each([
+		['nothing', undefined],
+		['null, which is no time and not the year 1970', null],
+		['an empty string', ''],
+		['words', 'when the queue is empty'],
+		['a date that is none', new Date('never')],
+		['a number past the end of time', 8.64e15 + 1],
+	])('reads %s as no time, without throwing', (_what, value) => {
+		const time = toTime(value)
+
+		expect(time).toBeUndefined()
 	})
 })

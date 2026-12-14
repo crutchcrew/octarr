@@ -12,6 +12,9 @@ export interface Answer {
  * is defined once, and each test tells its own dialog what to answer.
  */
 export class FakeAlertDialog extends HTMLElement {
+	/* The element closes its dialog by this property, as the SDK's is closed. */
+	public open = false
+
 	public api = { open: mock(async (): Promise<Answer> => ({})) }
 }
 

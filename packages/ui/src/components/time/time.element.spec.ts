@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, jest, setSystemTime } from 'bun:test'
+import { afterEach, describe, expect, it, jest, setSystemTime, spyOn } from 'bun:test'
 
 import './time.element'
 
@@ -209,6 +209,52 @@ describe('oc-time', () => {
 		await settle()
 
 		expect(time.textContent).toBe('2 hours ago')
+	})
+
+	it('shows the value itself once it is no date, in place of words made for the old one', async () => {
+		freeze()
+
+		const time = mount(180_000)
+
+		time.setAttribute('datetime', 'next Tuesday')
+		await settle()
+
+		expect(time.textContent).toBe('next Tuesday')
+		expect(time.hasAttribute('title')).toBe(false)
+	})
+
+	it('says the time is unknown once its value is gone, and reads a new one again', async () => {
+		freeze()
+
+		const time = mount(180_000)
+
+		time.removeAttribute('datetime')
+		await settle()
+
+		const gone = time.textContent
+
+		time.setAttribute('datetime', new Date(NOW - 7_200_000).toISOString())
+		await settle()
+
+		expect(gone).toBe('Unknown time')
+		expect(time.textContent).toBe('2 hours ago')
+	})
+
+	it('passes over the changes it made itself', async () => {
+		freeze()
+
+		const time = mount(3_570_000)
+		const host = time.closest('oc-time')
+
+		await settle()
+
+		const tick = host ? spyOn(host, 'tick') : undefined
+
+		jest.advanceTimersByTime(30_000)
+		await settle()
+
+		expect(time.textContent).toBe('1 hour ago')
+		expect(tick).toHaveBeenCalledTimes(1)
 	})
 
 	it('is defined once, however often its module is asked for', async () => {

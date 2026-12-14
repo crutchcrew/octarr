@@ -8,6 +8,7 @@
  * `live.served.ts` holds that memory.
  */
 import { busyIn, holdsBusy, insideBusy, keepFocus, type Busy } from './live.busy'
+import { clean } from './live.clean'
 import { remember, sentSameText, syncAttributes } from './live.served'
 
 /** What a swap did. */
@@ -69,10 +70,16 @@ function findMatch(slot: Slot, next: ChildNode, context: Context): ChildNode | '
 		return known
 	}
 
-	// An `id` on the page's node alone does not keep it out of line: the SDK gives its parts ids
-	return cursor === null || cursor.nodeName !== next.nodeName || isClaimed(cursor, context)
-		? undefined
-		: cursor
+	// An element is looked for among all that is left, not only next in line: one that moved past
+	// a row with an `id` is the same element still, with what was typed into it. Text is not worth
+	// the search. An `id` on the page's node alone keeps it in line: the SDK gives its parts ids
+	for (let node = cursor; node !== null; node = next instanceof Element ? node.nextSibling : null) {
+		if (node.nodeName === next.nodeName && !isClaimed(node, context)) {
+			return node
+		}
+	}
+
+	return undefined
 }
 
 function putBefore(slot: Slot, node: ChildNode): void {
@@ -200,37 +207,50 @@ function morphNode(live: ChildNode, next: ChildNode, context: Context): void {
 	morphChildren(live, next, context)
 }
 
+/* The elements with an `id` that are this region's to match: not those of a region inside it. */
+function keyed(root: ParentNode): Element[] {
+	return [...root.querySelectorAll('[id]')].filter((element) => {
+		const region = element.parentElement?.closest('oc-live')
+
+		return region === null || region === undefined || region === root || !root.contains(region)
+	})
+}
+
 /**
  * Makes the content of `root` that of `html`, node by node. Elements that stay are the same
  * elements after, so they keep their focus, their scroll offset, what was typed into them and
  * whatever state a script gave them. What the reader is using right now is left exactly as it is,
  * and `partial` says so: swap again once they are done.
  *
- * The HTML is parsed where nothing runs, and its `<script>` elements are dropped before any of it
- * reaches the page. That keeps a fragment from bringing code along. It does not make HTML from
- * a stranger safe: an attribute like `onclick` is kept as it is written.
+ * The HTML is parsed where nothing runs, and before any of it reaches the page it loses (see
+ * `live.clean.ts`):
+ *
+ * - `script`, `iframe`, `frame`, `object`, `embed`, `base`, `meta` and `link` elements, in HTML,
+ *   SVG and MathML, and inside a `<template>`;
+ * - every `on…` attribute;
+ * - a `javascript:`, `vbscript:` or `data:` address in `href`, `src`, `action`, `formaction` or
+ *   `xlink:href`.
+ *
+ * That is the second line. The first is the page's content security policy, and the fragment
+ * being this server's own escaped HTML: the morph is no sanitizer, and HTML from a stranger is
+ * not made safe by it.
+ *
+ * Known limit: a row with an `id` that the server moves to another parent while the reader types
+ * in it is moved all the same. The focus and the caret are put back, a character that was being
+ * composed is not. Within one parent the row stays where it is and the others move around it.
  */
 export function morph(root: Element, html: string): MorphResult {
 	const template = document.createElement('template')
 
 	template.innerHTML = html
-
-	for (const script of template.content.querySelectorAll('script')) {
-		script.remove()
-	}
-
-	const incoming = [...template.content.querySelectorAll('[id]')].map((element) => element.id)
+	clean(template.content)
 
 	const context: Context = {
 		changed: false,
 		partial: false,
-		ids: new Map(),
-		incoming: new Set(incoming),
+		ids: new Map(keyed(root).map((element) => [element.id, element])),
+		incoming: new Set(keyed(template.content).map((element) => element.id)),
 		busy: busyIn(root),
-	}
-
-	for (const element of root.querySelectorAll('[id]')) {
-		context.ids.set(element.id, element)
 	}
 
 	const restoreFocus = keepFocus(root)

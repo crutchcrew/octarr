@@ -1,7 +1,17 @@
 import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test'
 
-import { actionOf, submitConfirmed } from './confirm-action.client'
+import { actionOf, operationOf, submitConfirmed, type ActionOutcome } from './confirm-action.client'
 import { fieldsOf, mountAction } from './confirm-action.testing'
+
+/* Reads the operation off the form and posts it, as the element does once the reader agreed. */
+async function send(
+	form: HTMLFormElement,
+	button: HTMLElement,
+): Promise<ActionOutcome | undefined> {
+	const operation = operationOf(form, button)
+
+	return operation === undefined ? undefined : submitConfirmed(operation)
+}
 
 describe('confirmed action', () => {
 	afterEach(() => {
@@ -13,7 +23,7 @@ describe('confirmed action', () => {
 		const request = spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
 		const { form, button } = mountAction()
 
-		await submitConfirmed(form, button)
+		await send(form, button)
 
 		const [url, init] = request.mock.calls[0] ?? []
 
@@ -21,7 +31,7 @@ describe('confirmed action', () => {
 		expect(init?.method).toBe('POST')
 		expect(fieldsOf(init)).toEqual({ confirmed: 'true', download: 'dune' })
 		expect(new Headers(init?.headers).get('Accept')).toBe('application/json')
-		expect(init?.credentials).toBe('same-origin')
+		expect(init).toMatchObject({ credentials: 'same-origin', redirect: 'error' })
 	})
 
 	it('sends the pressed button’s own name and value, as the browser would', async () => {
@@ -30,7 +40,7 @@ describe('confirmed action', () => {
 
 		button.name = 'mode'
 		button.value = 'with-files'
-		await submitConfirmed(form, button)
+		await send(form, button)
 
 		expect(fieldsOf(request.mock.calls[0]?.[1])).toMatchObject({ mode: 'with-files' })
 	})
@@ -40,7 +50,7 @@ describe('confirmed action', () => {
 		const { form, button } = mountAction()
 
 		form.enctype = 'multipart/form-data'
-		await submitConfirmed(form, button)
+		await send(form, button)
 
 		const body = request.mock.calls[0]?.[1]?.body
 
@@ -62,10 +72,51 @@ describe('confirmed action', () => {
 
 		form.setAttribute('action', 'https://elsewhere.test/remove')
 
-		const outcome = await submitConfirmed(form, button)
+		const outcome = await send(form, button)
 
 		expect(request).not.toHaveBeenCalled()
-		expect(outcome).toEqual({ ok: false, message: undefined, redirect: undefined })
+		expect(outcome).toBeUndefined()
+	})
+
+	it('sends what the form said when it was read, whatever it says later', async () => {
+		const request = spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
+		const { form, button } = mountAction()
+		const operation = operationOf(form, button)
+
+		form.setAttribute('action', '/downloads/remove-all')
+		form.querySelector('[name="download"]')?.setAttribute('value', 'andor')
+
+		const outcome = operation && (await submitConfirmed(operation))
+		const [url, init] = request.mock.calls[0] ?? []
+
+		expect(outcome?.ok).toBe(true)
+		expect(url).toEqual(new URL('http://octarr.test/downloads/remove'))
+		expect(fieldsOf(init)).toEqual({ confirmed: 'true', download: 'dune' })
+	})
+
+	it('sends an operation once while it is on its way, whichever form it comes from', async () => {
+		const answer = Promise.withResolvers<Response>()
+		const request = spyOn(globalThis, 'fetch').mockReturnValueOnce(answer.promise)
+		const first = mountAction()
+		const copy = mountAction()
+		const other = mountAction()
+
+		other.form.querySelector('[name="download"]')?.setAttribute('value', 'andor')
+		request.mockResolvedValue(Response.json({}))
+
+		const sent = send(first.form, first.button)
+		const again = await send(copy.form, copy.button)
+		const another = await send(other.form, other.button)
+
+		answer.resolve(Response.json({}))
+		await sent
+
+		const afterwards = await send(copy.form, copy.button)
+
+		expect(again).toBeUndefined()
+		expect(another?.ok).toBe(true)
+		expect(afterwards?.ok).toBe(true)
+		expect(request).toHaveBeenCalledTimes(3)
 	})
 
 	it.each([
@@ -87,31 +138,29 @@ describe('confirmed action', () => {
 			() => new Response('{', { headers: { 'Content-Type': 'application/json' } }),
 			{},
 		],
-	])('reads a success with %s', async (_what, answer, carried) => {
+	])('reads a success with %s', async (what, answer, carried) => {
 		const { form, button } = mountAction()
 
+		// An operation that sends the browser elsewhere stays taken, so each case has its own
+		form.setAttribute('action', `/downloads/remove?case=${encodeURIComponent(what)}`)
 		spyOn(globalThis, 'fetch').mockResolvedValue(answer())
 
-		const outcome = await submitConfirmed(form, button)
+		const outcome = await send(form, button)
 
 		expect(outcome).toEqual({ ok: true, message: undefined, redirect: undefined, ...carried })
 	})
 
-	it('reads the page a redirect answer ended on as the place to go', async () => {
+	it('goes nowhere the answer does not name, wherever the request ended up', async () => {
 		const { form, button } = mountAction()
-		const landed = new Response('<h1>Downloads</h1>', { headers: { 'Content-Type': 'text/html' } })
+		const landed = Response.json({})
 
 		Object.defineProperty(landed, 'redirected', { value: true })
 		Object.defineProperty(landed, 'url', { value: 'http://octarr.test/downloads?removed=dune' })
 		spyOn(globalThis, 'fetch').mockResolvedValue(landed)
 
-		const outcome = await submitConfirmed(form, button)
+		const outcome = await send(form, button)
 
-		expect(outcome).toEqual({
-			ok: true,
-			message: undefined,
-			redirect: 'http://octarr.test/downloads?removed=dune',
-		})
+		expect(outcome).toEqual({ ok: true, message: undefined, redirect: undefined })
 	})
 
 	it.each([
@@ -153,7 +202,7 @@ describe('confirmed action', () => {
 
 		spyOn(globalThis, 'fetch').mockResolvedValue(answer())
 
-		const outcome = await submitConfirmed(form, button)
+		const outcome = await send(form, button)
 
 		expect(outcome).toEqual({ ok: false, message, redirect: undefined })
 	})
@@ -165,9 +214,9 @@ describe('confirmed action', () => {
 			Response.json({ message: 'x'.repeat(5000) }, { status: 500 }),
 		)
 
-		const outcome = await submitConfirmed(form, button)
+		const outcome = await send(form, button)
 
-		expect(outcome.message).toHaveLength(300)
+		expect(outcome?.message).toHaveLength(300)
 	})
 
 	it('answers a request that never reached the server as a failure, without throwing', async () => {
@@ -175,7 +224,7 @@ describe('confirmed action', () => {
 
 		spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'))
 
-		const outcome = await submitConfirmed(form, button)
+		const outcome = await send(form, button)
 
 		expect(outcome).toEqual({ ok: false, message: undefined, redirect: undefined })
 	})

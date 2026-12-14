@@ -9,15 +9,17 @@ export type Fragment = { html: string } | 'unauthorized' | 'failed'
 
 /**
  * Fetches a region's content from its own server, with the session's cookie. It never throws.
- * Only a 2xx answer that is HTML counts. A redirect does not, even one that ends well: a session
- * that ended often answers with a redirect to the sign-in page, which would arrive here as a page
- * that loaded fine.
+ * Only a 2xx answer that is HTML counts. A redirect is not followed and fails the fetch: the
+ * browser would follow it anywhere, another origin included, before a script could look, and a
+ * session that ended often answers with a redirect to the sign-in page, which would arrive here
+ * as a page that loaded fine.
  */
 export async function fetchFragment(url: URL, signal: AbortSignal): Promise<Fragment> {
 	try {
 		const response = await fetch(url, {
 			headers: { Accept: 'text/html', [FRAGMENT_HEADER]: '1' },
 			credentials: 'same-origin',
+			redirect: 'error',
 			signal,
 		})
 
@@ -25,11 +27,7 @@ export async function fetchFragment(url: URL, signal: AbortSignal): Promise<Frag
 			return 'unauthorized'
 		}
 
-		if (
-			!response.ok ||
-			response.redirected ||
-			response.headers.get('Content-Type')?.includes('text/html') !== true
-		) {
+		if (!response.ok || response.headers.get('Content-Type')?.includes('text/html') !== true) {
 			return 'failed'
 		}
 

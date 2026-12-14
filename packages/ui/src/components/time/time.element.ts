@@ -1,5 +1,5 @@
 import { unwatch, watch, type Ticking } from './time.client'
-import { describers, formatFull, type TimeFormat } from './time.format'
+import { describers, formatFull, UNKNOWN_TIME, type TimeFormat } from './time.format'
 
 const formats: readonly TimeFormat[] = ['relative', 'absolute', 'duration']
 
@@ -18,10 +18,18 @@ function localeOf(element: Element): string | undefined {
 	}
 }
 
+/* What the element last wrote, and the `datetime` it wrote it for. */
+interface Written {
+	datetime: string
+	text: string
+	title: string
+}
+
 /**
  * `<oc-time>` wraps a `<time datetime="…">` the server wrote with the date and time in words.
  * Upgraded, it reads "3 minutes ago" (or the reader's own date and time, or the time passed since,
- * by `format`), keeps the full date and time as the `title`, and stays true as time passes.
+ * by `format`), keeps the full date and time as the `title`, and stays true as time passes. A
+ * `datetime` that is no date is shown as it is written, in place of words made for another time.
  */
 class TimeElement extends HTMLElement implements Ticking {
 	public static readonly observedAttributes = ['format']
@@ -29,7 +37,7 @@ class TimeElement extends HTMLElement implements Ticking {
 	/*
 	 * One observer for every time on the page. A region that is fetched again writes the server's
 	 * text back into the `<time>`, or gives it another `datetime`: the element then writes its own
-	 * again.
+	 * again. It hears its own writes too, and passes over them.
 	 */
 	private static readonly foreign = new MutationObserver((records) => {
 		const hosts = new Set<TimeElement>()
@@ -38,7 +46,7 @@ class TimeElement extends HTMLElement implements Ticking {
 			const node = record.target instanceof Element ? record.target : record.target.parentElement
 			const host = node?.closest('oc-time')
 
-			if (host instanceof TimeElement && host.isConnected) {
+			if (host instanceof TimeElement && host.isConnected && !host.isAsWritten()) {
 				hosts.add(host)
 			}
 		}
@@ -49,6 +57,8 @@ class TimeElement extends HTMLElement implements Ticking {
 	})
 
 	public due: number | undefined
+
+	private written: Written | undefined
 
 	public connectedCallback(): void {
 		TimeElement.foreign.observe(this, {
@@ -79,11 +89,12 @@ class TimeElement extends HTMLElement implements Ticking {
 
 	public tick(now: number): void {
 		const time = this.querySelector('time')
-		const then = Date.parse(time?.getAttribute('datetime') ?? '')
+		const datetime = time?.getAttribute('datetime') ?? ''
+		const then = Date.parse(datetime)
 
-		// Without a time to read, the server's text stays as it is
 		if (time === null || Number.isNaN(then)) {
 			this.due = undefined
+			this.retract(time, datetime)
 
 			return
 		}
@@ -103,6 +114,42 @@ class TimeElement extends HTMLElement implements Ticking {
 		}
 
 		this.due = view.due
+		this.written = { datetime, text: view.text, title }
+	}
+
+	/* Whether the `<time>` still reads what this element wrote for the `datetime` it has. */
+	private isAsWritten(): boolean {
+		const time = this.querySelector('time')
+
+		return (
+			time !== null &&
+			time.getAttribute('datetime') === this.written?.datetime &&
+			time.textContent === this.written.text &&
+			time.getAttribute('title') === this.written.title
+		)
+	}
+
+	/*
+	 * Without a time to read, the server's own text stays as it is. Words this element made for
+	 * an earlier `datetime` do not: they would stand for a time that is gone. The value itself is
+	 * shown in their place.
+	 */
+	private retract(time: HTMLElement | null, datetime: string): void {
+		const { written } = this
+
+		this.written = undefined
+
+		if (time === null || written === undefined) {
+			return
+		}
+
+		if (time.textContent === written.text) {
+			time.textContent = datetime === '' ? UNKNOWN_TIME : datetime
+		}
+
+		if (time.getAttribute('title') === written.title) {
+			time.removeAttribute('title')
+		}
 	}
 }
 

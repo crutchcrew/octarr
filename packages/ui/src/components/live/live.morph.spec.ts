@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it, mock } from 'bun:test'
 
 import { morph, snapshot } from './live.morph'
+import { fakeServer } from './live.testing'
 
 /* An element that writes on itself and on the button it wraps as it upgrades, the way the SDK's do. */
 class Upgrading extends HTMLElement {
@@ -28,6 +29,7 @@ function region(html: string): HTMLElement {
 describe('live morph', () => {
 	afterEach(() => {
 		document.body.replaceChildren()
+		mock.restore()
 	})
 
 	it('changes text and attributes on the elements that are there', () => {
@@ -209,7 +211,56 @@ describe('live morph', () => {
 		expect(document.title).toBe('untouched')
 	})
 
+	it('writes no handler and no code address from a fragment, and takes none the page came with', () => {
+		const root = region(
+			'<a id="a" href="/one">One</a><img id="b" src="data:image/png;base64,AAAA">',
+		)
+
+		morph(
+			root,
+			`<a id="a" href="${['java', 'script:theirs()'].join('')}" onclick="theirs()">One</a><img id="b" src="data:image/png;base64,BBBB"><iframe src="/theirs"></iframe>`,
+		)
+
+		expect(root.innerHTML).toBe('<a id="a">One</a><img id="b" src="data:image/png;base64,AAAA">')
+	})
+
+	it('keeps an input without an id that moved past a row with one', () => {
+		const root = region('<ul><li id="a">A</li><input name="note"><p>Old</p></ul>')
+		const input = root.querySelector('input')
+		const paragraph = root.querySelector('p')
+
+		if (input) {
+			input.value = 'typed'
+		}
+
+		morph(root, '<ul><input name="note"><p>New</p><li id="a">A</li></ul>')
+
+		expect(root.querySelector('input')).toBe(input)
+		expect(root.querySelector('input')?.value).toBe('typed')
+		expect(root.querySelector('p')).toBe(paragraph)
+		expect(root.querySelector('ul')?.innerHTML).toBe(
+			'<input name="note"><p>New</p><li id="a">A</li>',
+		)
+	})
+
+	it('takes nothing out of a region inside the region, whatever ids the fragment names', () => {
+		// A region on the page asks for the stream, which no spec may ask the network for
+		fakeServer()
+
+		const root = region('<oc-live src="/inner"><p id="row">Inner</p></oc-live><p>Outer</p>')
+		const inner = root.querySelector('#row')
+
+		morph(root, '<oc-live src="/inner"><p id="theirs">Other</p></oc-live><p id="row">Outer</p>')
+
+		expect(root.querySelector('oc-live')?.firstElementChild).toBe(inner)
+		expect(inner?.textContent).toBe('Inner')
+		expect(root.lastElementChild?.textContent).toBe('Outer')
+		expect(root.lastElementChild).not.toBe(inner)
+	})
+
 	it('leaves the content of a region inside the region to that region', () => {
+		fakeServer()
+
 		const root = region('<oc-live src="/inner" class="old"><p>Inner, as it is</p></oc-live>')
 
 		morph(root, '<oc-live src="/inner" class="new"><p>Inner, from the outer fragment</p></oc-live>')

@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test'
+import { afterEach, describe, expect, it, mock } from 'bun:test'
 
-import { addressOf, fakeEventSources, fragment, mountLive, settle } from './live.testing'
+import { addressOf, fakeServer, fragment, mountLive, settle } from './live.testing'
 
 describe('oc-live swap', () => {
 	afterEach(() => {
@@ -9,26 +9,29 @@ describe('oc-live swap', () => {
 	})
 
 	it('fetches its fragment when its topic changes, and swaps it in', async () => {
-		const sources = fakeEventSources()
-		const request = spyOn(globalThis, 'fetch').mockResolvedValue(fragment('<p>New</p>'))
+		const server = fakeServer()
+		const answer = Promise.withResolvers<Response>()
 		const live = mountLive('<p>Old</p>')
 		const updated = mock<(event: Event) => void>()
 
+		server.fragments.mockReturnValue(answer.promise)
 		document.addEventListener('oc-live:updated', updated, { once: true })
-		sources[0]?.open()
-		sources[0]?.change('downloads')
+		server.streams[0]?.open()
+		server.streams[0]?.change('downloads')
+		await settle()
 
 		const during = [live.dataset.state, live.getAttribute('aria-busy')]
 
+		answer.resolve(fragment('<p>New</p>'))
 		await settle()
 
-		const [url, init] = request.mock.calls[0] ?? []
+		const [url, init] = server.fragments.mock.calls[0] ?? []
 		const headers = new Headers(init?.headers)
 
 		expect(addressOf(url)).toBe('http://octarr.test/downloads/list-fragment')
 		expect(headers.get('Accept')).toBe('text/html')
 		expect(headers.get('Oc-Fragment')).toBe('1')
-		expect(init?.credentials).toBe('same-origin')
+		expect(init).toMatchObject({ credentials: 'same-origin', redirect: 'error' })
 		expect(during).toEqual(['refreshing', 'true'])
 		expect(live.innerHTML).toBe('<p>New</p>')
 		expect(live.dataset.state).toBe('idle')
@@ -40,47 +43,43 @@ describe('oc-live swap', () => {
 	})
 
 	it('stops at a 401: the content stays, marked stale, and the stream is left', async () => {
-		const sources = fakeEventSources()
+		const server = fakeServer()
 
-		const request = spyOn(globalThis, 'fetch').mockResolvedValue(
-			fragment('<form>Sign in</form>', { status: 401 }),
-		)
+		server.fragments.mockResolvedValue(fragment('<form>Sign in</form>', { status: 401 }))
 
 		const live = mountLive('<p>Old</p>')
 
-		sources[0]?.open()
-		sources[0]?.change('downloads')
+		server.streams[0]?.open()
+		server.streams[0]?.change('downloads')
 		await settle()
-		sources[0]?.change('downloads')
+
+		const left = server.streams[0]?.closed
+
 		live.refresh()
 
 		expect(live.innerHTML).toBe('<p>Old</p>')
 		expect(live.dataset.state).toBe('stale')
-		expect(sources[0]?.closed).toBe(true)
-		expect(request).toHaveBeenCalledTimes(1)
+		expect(left).toBe(true)
+		expect(server.fragments).toHaveBeenCalledTimes(1)
 	})
 
 	it.each([
 		['the server fails', () => fragment('<h1>Server error</h1>', { status: 500 })],
 		['the route is gone', () => fragment('<h1>Not found</h1>', { status: 404 })],
 		['the answer is not HTML', () => Response.json({ html: '<p>New</p>' })],
-		[
-			'the answer came by a redirect',
-			() => Object.defineProperty(fragment('<form>Sign in</form>'), 'redirected', { value: true }),
-		],
 	])('keeps the old content when %s, marked stale until a fetch works', async (_what, answer) => {
-		const sources = fakeEventSources()
-		const request = spyOn(globalThis, 'fetch').mockResolvedValueOnce(answer())
+		const server = fakeServer()
+		server.fragments.mockResolvedValueOnce(answer())
 		const live = mountLive('<p>Old</p>')
 
-		sources[0]?.open()
-		sources[0]?.change('downloads')
+		server.streams[0]?.open()
+		server.streams[0]?.change('downloads')
 		await settle()
 
 		const failed = [live.innerHTML, live.dataset.state]
 
-		request.mockResolvedValueOnce(fragment('<p>New</p>'))
-		sources[0]?.change('downloads')
+		server.fragments.mockResolvedValueOnce(fragment('<p>New</p>'))
+		server.streams[0]?.change('downloads')
 		await settle()
 
 		expect(failed).toEqual(['<p>Old</p>', 'stale'])
@@ -89,14 +88,14 @@ describe('oc-live swap', () => {
 	})
 
 	it('keeps the old content when the request fails, marked stale', async () => {
-		const sources = fakeEventSources()
+		const server = fakeServer()
 
-		spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'))
+		server.fragments.mockRejectedValue(new TypeError('Failed to fetch'))
 
 		const live = mountLive('<p>Old</p>')
 
-		sources[0]?.open()
-		sources[0]?.change('downloads')
+		server.streams[0]?.open()
+		server.streams[0]?.change('downloads')
 		await settle()
 
 		expect(live.innerHTML).toBe('<p>Old</p>')
@@ -107,23 +106,24 @@ describe('oc-live swap', () => {
 		['on another origin', 'https://elsewhere.test/downloads'],
 		['that is no address of a server', 'data:text/html,<p>Theirs</p>'],
 		['that is empty', ''],
-	])('never fetches a src %s', (_what, src) => {
-		const sources = fakeEventSources()
-		const request = spyOn(globalThis, 'fetch').mockResolvedValue(fragment('<p>Theirs</p>'))
+	])('never fetches a src %s', async (_what, src) => {
+		const server = fakeServer()
+		server.fragments.mockResolvedValue(fragment('<p>Theirs</p>'))
 		const live = mountLive('<p>Old</p>', { src })
 
-		sources[0]?.open()
-		sources[0]?.change('downloads')
+		server.streams[0]?.open()
+		server.streams[0]?.change('downloads')
+		await settle()
 
-		expect(request).not.toHaveBeenCalled()
+		expect(server.fragments).not.toHaveBeenCalled()
 		expect(live.innerHTML).toBe('<p>Old</p>')
 		expect(live.dataset.state).toBe('stale')
 	})
 
 	it('keeps the focus, what was typed and an open details through a swap', async () => {
-		const sources = fakeEventSources()
+		const server = fakeServer()
 
-		spyOn(globalThis, 'fetch').mockResolvedValue(
+		server.fragments.mockResolvedValue(
 			fragment(
 				'<input id="note"><details id="more"><summary>More</summary>New</details><p>New</p>',
 			),
@@ -143,8 +143,8 @@ describe('oc-live swap', () => {
 			details.open = true
 		}
 
-		sources[0]?.open()
-		sources[0]?.change('downloads')
+		server.streams[0]?.open()
+		server.streams[0]?.change('downloads')
 		await settle()
 
 		expect(document.activeElement).toBe(input)
@@ -156,9 +156,9 @@ describe('oc-live swap', () => {
 	})
 
 	it('fetches again once the reader is done with what a swap left alone', async () => {
-		const sources = fakeEventSources()
+		const server = fakeServer()
 
-		const request = spyOn(globalThis, 'fetch')
+		server.fragments
 			.mockResolvedValueOnce(fragment('<input id="note" class="new">'))
 			.mockResolvedValueOnce(fragment('<input id="note" class="new">'))
 
@@ -170,8 +170,8 @@ describe('oc-live swap', () => {
 			updates.push(event instanceof CustomEvent ? event.detail : undefined)
 		})
 		input?.focus()
-		sources[0]?.open()
-		sources[0]?.change('downloads')
+		server.streams[0]?.open()
+		server.streams[0]?.change('downloads')
 		await settle()
 
 		const left = input?.className
@@ -180,7 +180,7 @@ describe('oc-live swap', () => {
 		await settle()
 
 		expect(left).toBe('')
-		expect(request).toHaveBeenCalledTimes(2)
+		expect(server.fragments).toHaveBeenCalledTimes(2)
 		expect(input?.className).toBe('new')
 		expect(updates).toEqual([
 			{ changed: false, partial: true },
@@ -189,17 +189,17 @@ describe('oc-live swap', () => {
 	})
 
 	it('runs no script that a fragment brings', async () => {
-		const sources = fakeEventSources()
+		const server = fakeServer()
 
-		spyOn(globalThis, 'fetch').mockResolvedValue(
+		server.fragments.mockResolvedValue(
 			fragment('<p>New</p><script>document.title = "ran"</script>'),
 		)
 
 		const live = mountLive('<p>Old</p>')
 
 		document.title = 'untouched'
-		sources[0]?.open()
-		sources[0]?.change('downloads')
+		server.streams[0]?.open()
+		server.streams[0]?.change('downloads')
 		await settle()
 
 		expect(live.innerHTML).toBe('<p>New</p>')
@@ -207,31 +207,31 @@ describe('oc-live swap', () => {
 	})
 
 	it('announces a change only when asked to, and only when something changed', async () => {
-		const sources = fakeEventSources()
+		const server = fakeServer()
 
-		spyOn(globalThis, 'fetch')
+		server.fragments
 			.mockResolvedValueOnce(fragment('<p>New</p>'))
 			.mockResolvedValueOnce(fragment('<p>New</p>'))
 			.mockResolvedValueOnce(fragment('<p>New</p>'))
 
 		const silent = mountLive('<p>Old</p>')
 
-		sources[0]?.open()
-		sources[0]?.change('downloads')
+		server.streams[0]?.open()
+		server.streams[0]?.change('downloads')
 		await settle()
 
 		const unasked = document.querySelector('[data-oc-live-announcer]')
 
 		silent.remove()
 		mountLive('<p>Old</p>', { announce: 'The downloads changed' })
-		sources[1]?.open()
-		sources[1]?.change('downloads')
+		server.streams[1]?.open()
+		server.streams[1]?.change('downloads')
 		await settle()
 
 		const region = document.querySelector('[data-oc-live-announcer]')
 		const said = region?.firstChild
 
-		sources[1]?.change('downloads')
+		server.streams[1]?.change('downloads')
 		await settle()
 
 		expect(unasked).toBeNull()

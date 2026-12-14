@@ -17,9 +17,10 @@ const downloads = [
 ]
 
 // The story site has no event stream and no routes of its own, so the script below stands in for
-// the server: its stream reports a change when a button asks, its fetch answers the region with
-// this page's own markup moved on by a step, and it takes the post of a confirmed removal. `src`
-// is the page itself: a real route would see the `Oc-Fragment` header and render the region alone
+// the server: it answers the request for the stream and reports a change when a button asks,
+// answers the region with this page's own markup moved on by a step, and takes the post of a
+// confirmed removal. `src` is the page itself: a real route would see the `Oc-Fragment` header
+// and render the region alone
 ---
 
 <div class="group flex w-full max-w-md flex-col gap-4">
@@ -107,7 +108,9 @@ const downloads = [
 	const STEP = 9
 
 	/* The pretend event streams that are open: one, or none while it is down. */
-	const streams: EventTarget[] = []
+	const streams: ReadableStreamDefaultController<Uint8Array>[] = []
+
+	const encoder = new TextEncoder()
 
 	/* How many changes the pretend server has seen. */
 	let version = 0
@@ -117,22 +120,31 @@ const downloads = [
 	/* The downloads a confirmed post removed. */
 	const removed = new Set<string>()
 
-	/* The pretend event stream: it opens at once and says only what the buttons make it say. */
-	class SimulatedEventSource extends EventTarget {
-		public constructor() {
-			super()
-			streams.push(this)
-			setTimeout(() => {
-				// Like the real one, it says nothing once it is closed
-				if (streams.includes(this)) {
-					this.dispatchEvent(new Event('open'))
-				}
-			}, 150)
+	/*
+	 * The pretend event stream: it answers after a moment, sends its heartbeat and then says only
+	 * what the buttons make it say. A session that ended is refused, which ends the stream for
+	 * the page.
+	 */
+	async function listen(signal?: AbortSignal | null): Promise<Response> {
+		await new Promise((resolve) => {
+			setTimeout(resolve, 150)
+		})
+
+		if (expired) {
+			return new Response('', { status: 401 })
 		}
 
-		public close(): void {
-			streams.splice(streams.indexOf(this), 1)
-		}
+		const body = new ReadableStream<Uint8Array>({
+			start: (controller) => {
+				streams.push(controller)
+				controller.enqueue(encoder.encode(': ping\n\n'))
+				signal?.addEventListener('abort', () => {
+					streams.splice(streams.indexOf(controller), 1)
+				})
+			},
+		})
+
+		return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
 	}
 
 	/* What the server would render after `version` changes: every download further along, the done ones gone. */
@@ -177,7 +189,13 @@ const downloads = [
 			return Response.json({})
 		}
 
-		if (!new Headers(init?.headers).has(FRAGMENT_HEADER)) {
+		const headers = new Headers(init?.headers)
+
+		if (headers.get('Accept') === 'text/event-stream') {
+			return listen(init?.signal)
+		}
+
+		if (!headers.has(FRAGMENT_HEADER)) {
 			return request(input, init)
 		}
 
@@ -190,24 +208,30 @@ const downloads = [
 		return new Response(render(await page.text()), { headers: { 'Content-Type': 'text/html' } })
 	}
 
-	Object.assign(globalThis, { EventSource: SimulatedEventSource, fetch: answer })
+	Object.assign(globalThis, { fetch: answer })
 
 	function report(): void {
 		const data = JSON.stringify({ topics: ['downloads'], version: (version += 1) })
 
-		streams.at(-1)?.dispatchEvent(new MessageEvent('change', { data }))
+		streams.at(-1)?.enqueue(encoder.encode(`event: change\ndata: ${data}\n\n`))
+	}
+
+	/* The connection breaks: the page waits and asks for the stream again. */
+	function drop(): void {
+		streams.pop()?.error(new TypeError('The connection was lost'))
 	}
 
 	function press(action: string | undefined): void {
 		switch (action) {
 			case 'drop': {
-				streams.at(-1)?.dispatchEvent(new Event('error'))
+				drop()
 				break
 			}
 
 			case 'expire': {
+				// The stream is refused as it is asked for again, and the fragment would be too
 				expired = true
-				report()
+				drop()
 				break
 			}
 
