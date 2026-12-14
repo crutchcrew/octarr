@@ -24,8 +24,11 @@ function localeOf(element: Element): string | undefined {
  */
 interface Written {
 	datetime: string
-	/* The very text node it wrote. Text the server sent is never the element's, whatever it says. */
-	node: Text
+	/*
+	 * The very text node it wrote, if it wrote one. Text the server sent is never the element's,
+	 * whatever it says: markup that already reads right is left as it is.
+	 */
+	node: Text | undefined
 	text: string
 	title: string | null
 }
@@ -112,11 +115,11 @@ class TimeElement extends HTMLElement implements Ticking {
 		// Written only when it differs: a write the observer hears as its own would never end
 		let node = this.owned(time)
 
-		if (node === undefined) {
+		if (node !== undefined && node.data !== view.text) {
+			node.data = view.text
+		} else if (node === undefined && time.textContent !== view.text) {
 			node = document.createTextNode(view.text)
 			time.replaceChildren(node)
-		} else if (node.data !== view.text) {
-			node.data = view.text
 		}
 
 		if (time.getAttribute('title') !== title) {
@@ -131,7 +134,7 @@ class TimeElement extends HTMLElement implements Ticking {
 	private owned(time: HTMLElement): Text | undefined {
 		const { written } = this
 
-		return written !== undefined &&
+		return written?.node !== undefined &&
 			time.childNodes.length === 1 &&
 			time.firstChild === written.node &&
 			written.node.data === written.text
@@ -146,7 +149,9 @@ class TimeElement extends HTMLElement implements Ticking {
 		return (
 			time !== null &&
 			time.getAttribute('datetime') === this.written?.datetime &&
-			this.owned(time) !== undefined &&
+			(this.written.node === undefined
+				? time.textContent === this.written.text
+				: this.owned(time) !== undefined) &&
 			time.getAttribute('title') === this.written.title
 		)
 	}

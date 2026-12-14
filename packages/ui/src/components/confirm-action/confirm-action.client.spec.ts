@@ -34,6 +34,21 @@ describe('confirmed action', () => {
 		expect(init).toMatchObject({ credentials: 'same-origin', redirect: 'error' })
 	})
 
+	it('labels a text/plain form as text/plain, with no charset, as the browser would', async () => {
+		const request = spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
+		const { form, button } = mountAction()
+
+		await send(form, button)
+		form.setAttribute('enctype', 'text/plain')
+		await send(form, button)
+
+		const [urlencoded, plain] = request.mock.calls.map(([, init]) => new Headers(init?.headers))
+
+		expect(urlencoded.has('Content-Type')).toBe(false)
+		expect(plain.get('Content-Type')).toBe('text/plain')
+		expect(plain.get('Accept')).toBe('application/json')
+	})
+
 	it('sends the pressed button’s own name and value, as the browser would', async () => {
 		const request = spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
 		const { form, button } = mountAction()

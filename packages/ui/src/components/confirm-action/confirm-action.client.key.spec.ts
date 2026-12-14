@@ -90,6 +90,22 @@ describe('confirmed action key', () => {
 		expect(operation?.body).toBe('confirmed=true\r\ndownload=dune\r\n')
 	})
 
+	it('writes every line break in a text/plain field as CR LF, as the browser would', () => {
+		const { form, button } = mountAction()
+		const note = document.createElement('textarea')
+
+		form.setAttribute('enctype', 'text/plain')
+		note.name = 'note\rto self'
+		note.value = 'one\ntwo\rthree\r\nfour'
+		form.prepend(note)
+
+		const operation = operationOf(form, button)
+
+		expect(operation?.body).toBe(
+			'note\r\nto self=one\r\ntwo\r\nthree\r\nfour\r\nconfirmed=true\r\ndownload=dune\r\n',
+		)
+	})
+
 	it('sends two files of one name side by side, and the same file once', async () => {
 		const answer = Promise.withResolvers<Response>()
 		const request = spyOn(globalThis, 'fetch').mockReturnValueOnce(answer.promise)

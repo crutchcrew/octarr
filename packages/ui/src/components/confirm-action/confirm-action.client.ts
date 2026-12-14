@@ -41,6 +41,8 @@ export interface Operation {
 	url: URL
 	/* The fields, encoded the way the form or the pressed button says. */
 	body: FormData | URLSearchParams | string
+	/* That encoding, once its spelling is settled. */
+	enctype: string
 	/*
 	 * The same for the same address, encoding and fields, whichever form they came from. A file
 	 * is known by the very `File` it is and what it says of itself: the same file read again
@@ -93,12 +95,17 @@ function encodingOf(form: HTMLFormElement, submitter: HTMLElement | null): strin
 	return ENCODINGS.has(type) ? type : 'application/x-www-form-urlencoded'
 }
 
+/* Every line break as CR LF, which is how the browser's `text/plain` encoding writes them. */
+function crlf(text: string): string {
+	return text.replaceAll(/\r\n|\r|\n/gu, '\r\n')
+}
+
 /* The browser's `text/plain` encoding: a `name=value` line for every field, a file by its name. */
 function plainText(data: FormData): string {
 	return Array.from(data, ([name, value]) => {
 		const text = value instanceof File ? value.name : value
 
-		return `${name}=${text}\r\n`
+		return `${crlf(name)}=${crlf(text)}\r\n`
 	}).join('')
 }
 
@@ -225,6 +232,7 @@ export function operationOf(
 		return {
 			url,
 			body: bodyOf(enctype, data, fields),
+			enctype,
 			key: JSON.stringify([url.href, enctype, entries]),
 		}
 	} catch {
@@ -237,7 +245,11 @@ async function send(operation: Operation): Promise<ActionOutcome> {
 		const response = await fetch(operation.url, {
 			method: 'POST',
 			body: operation.body,
-			headers: { Accept: 'application/json' },
+			// The browser labels a text/plain form without a charset; fetch would add one
+			headers:
+				operation.enctype === 'text/plain'
+					? { Accept: 'application/json', 'Content-Type': 'text/plain' }
+					: { Accept: 'application/json' },
 			credentials: 'same-origin',
 			redirect: 'error',
 		})

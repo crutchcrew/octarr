@@ -90,4 +90,57 @@ describe('oc-time without a time', () => {
 		expect(time.textContent).toBe('next Tuesday')
 		expect(time.firstChild).toBe(served)
 	})
+
+	it('keeps the server’s markup that already reads right, on upgrade and when put back', async () => {
+		freeze()
+
+		const host = document.createElement('oc-time')
+		const time = document.createElement('time')
+		const served = document.createElement('span')
+
+		served.textContent = '3 minutes ago'
+		time.setAttribute('datetime', new Date(NOW - 180_000).toISOString())
+		time.append(served)
+		host.append(time)
+
+		document.body.append(host)
+		await settle()
+
+		const upgraded = time.firstChild === served
+
+		host.remove()
+		document.body.append(host)
+		await settle()
+
+		const reconnected = time.firstChild === served
+
+		time.setAttribute('datetime', 'next Tuesday')
+		await settle()
+
+		expect([upgraded, reconnected]).toEqual([true, true])
+		expect(time.firstChild).toBe(served)
+		expect(time.innerHTML).toBe('<span>3 minutes ago</span>')
+	})
+
+	it('writes its own text once the server’s no longer reads right, and owns that', async () => {
+		freeze()
+
+		const host = document.createElement('oc-time')
+		const time = document.createElement('time')
+
+		time.setAttribute('datetime', new Date(NOW - 180_000).toISOString())
+		time.innerHTML = '<span>3 minutes ago</span>'
+		host.append(time)
+		document.body.append(host)
+		await settle()
+		jest.advanceTimersByTime(60_000)
+
+		const later = time.innerHTML
+
+		time.setAttribute('datetime', 'next Tuesday')
+		await settle()
+
+		expect(later).toBe('4 minutes ago')
+		expect(time.innerHTML).toBe('next Tuesday')
+	})
 })
