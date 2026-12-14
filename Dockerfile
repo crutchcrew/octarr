@@ -101,10 +101,12 @@ WORKDIR /app/packages/app
 
 # The built server holds the pages and the components. The start wrapper bridges OCTARR_HOST and
 # OCTARR_PORT to it and makes the first request, with the engine's secret. It imports one module
-# of the app's source, server/engine.ts, which imports none: add a file here when that changes.
+# of the app's source, server/engine.ts, and that one server/engine-answers.ts. A test
+# (src/start.spec.ts) holds this list to what start.ts imports.
 COPY --from=build /app/packages/app/dist ./dist
 COPY packages/app/src/start.ts ./src/start.ts
 COPY packages/app/src/server/engine.ts ./src/server/engine.ts
+COPY packages/app/src/server/engine-answers.ts ./src/server/engine-answers.ts
 COPY LICENSE /app/LICENSE
 # The front door, last: a change to the engine rebuilds only this layer
 COPY --from=engine /engine/target/release/octarr /usr/local/bin/octarr
