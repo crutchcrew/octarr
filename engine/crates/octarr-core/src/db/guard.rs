@@ -24,8 +24,11 @@
 //! `sqlite_sequence` and the statistics, a rename rewrites both. They are told apart from the
 //! same SQL written by a service by when they come: a service's migration may touch
 //! `sqlite_sequence` and the statistics only within a statement that already made a schema change
-//! of its own ([`Gate::next_statement`] marks where a statement starts), and only the columns that
-//! bookkeeping touches. The schema tables may be written in a migration because SQLite itself
+//! of its own ([`Gate::next_statement`] marks where a statement starts), only the columns that
+//! bookkeeping touches, and read them only in the `WHERE` of SQLite's own delete or update, which
+//! is asked about right before. A query of the service's own inside a schema change
+//! (`CREATE TABLE … AS SELECT`) would be compiled while that window is open, so a migration may not
+//! make a table from a query: it creates the table, then fills it. The schema tables may be written in a migration because SQLite itself
 //! refuses a write of them that is not its own while `writable_schema` is off, and no service may
 //! run a `PRAGMA`. A service's code at run time gets none of it: no schema change, no table of
 //! SQLite's.
@@ -69,9 +72,22 @@ struct State {
 	scope: Scope,
 	/// The first refusal since the scope was entered.
 	denied: Option<Denial>,
-	/// Whether the statement being compiled made a schema change of its service's own: SQLite's
-	/// bookkeeping for it may follow. Only a service's migration opens it.
-	bookkeeping: bool,
+	/// What the statement being compiled did so far that SQLite's bookkeeping may follow. Only a
+	/// service's migration opens it.
+	window: Window,
+}
+
+/// What a statement of a service's migration did so far, for telling SQLite's bookkeeping apart
+/// from SQL the service wrote.
+#[derive(Debug, Default)]
+struct Window {
+	/// It made a schema change of the service's own.
+	open: bool,
+	/// The table its `CREATE TABLE` makes: a query in it is the service's, not SQLite's.
+	made: Option<String>,
+	/// SQLite's table that its bookkeeping deleted from or updated last: the reads of that
+	/// statement's `WHERE` come next.
+	written: Option<String>,
 }
 
 /// The rule the writer's authorizer applies. Clones share it.
@@ -126,7 +142,7 @@ impl Gate {
 				self.1.flush_prepared_statement_cache();
 				let mut state = lock(&self.0.0);
 				state.scope = Scope::Engine;
-				state.bookkeeping = false;
+				state.window = Window::default();
 			}
 		}
 
@@ -134,7 +150,7 @@ impl Gate {
 		*lock(&self.0) = State {
 			scope,
 			denied: None,
-			bookkeeping: false,
+			window: Window::default(),
 		};
 		let leave = Leave(self, connection);
 		let value = work();
@@ -146,20 +162,18 @@ impl Gate {
 	/// Marks the start of the next statement of a migration: SQLite's bookkeeping that the last
 	/// one's schema change allowed is not allowed any more.
 	pub(crate) fn next_statement(&self) {
-		lock(&self.0).bookkeeping = false;
+		lock(&self.0).window = Window::default();
 	}
 }
 
 /// The authorizer's answer to `context`, with a refusal kept in `state`.
 fn authorize(state: &Mutex<State>, context: &AuthContext<'_>) -> Authorization {
 	let mut state = lock(state);
-	let State {
-		scope, bookkeeping, ..
-	} = &mut *state;
+	let State { scope, window, .. } = &mut *state;
 	let refused = match scope {
 		Scope::Engine => None,
 		Scope::Callback => transaction_control(context),
-		Scope::Service(prefix) => migration(prefix, bookkeeping, context),
+		Scope::Service(prefix) => migration(prefix, window, context),
 		Scope::Confined(prefix) => run_time(prefix, context),
 	};
 
@@ -239,22 +253,54 @@ fn is_own(prefix: &str, database: Option<&str>, table: &str) -> bool {
 	matches!(database, None | Some("main")) && table.starts_with(prefix)
 }
 
+/// Whether `context` is SQLite's bookkeeping of the schema change `window` saw: a write of its
+/// table's name or a delete of its rows, the read of that write's `WHERE` right after it, or the
+/// making of `sqlite_sequence`.
+fn bookkeeping(window: &mut Window, context: &AuthContext<'_>) -> bool {
+	// Kept only from one action to the next
+	let written = window.written.take();
+
+	if !window.open || !is_bookkeeping(&context.action) {
+		return false;
+	}
+
+	match context.action {
+		AuthAction::Delete { table_name } | AuthAction::Update { table_name, .. } => {
+			window.written = Some(table_name.to_owned());
+			true
+		}
+		AuthAction::Read { table_name, .. } => {
+			let follows = written.as_deref() == Some(table_name);
+			window.written = written;
+			follows
+		}
+		_ => true,
+	}
+}
+
 /// What a service's migration may not do: end the transaction, read or write any table but its
-/// own, change any schema object but its own, gather statistics, or touch SQLite's tables beyond
-/// the bookkeeping of a schema change of its own.
-fn migration(prefix: &str, bookkeeping: &mut bool, context: &AuthContext<'_>) -> Option<Denial> {
+/// own, change any schema object but its own, make a table from a query, gather statistics, or
+/// touch SQLite's tables beyond the bookkeeping of a schema change of its own.
+fn migration(prefix: &str, window: &mut Window, context: &AuthContext<'_>) -> Option<Denial> {
 	if let Some(denial) = transaction_control(context) {
 		return Some(denial);
+	}
+
+	if bookkeeping(window, context) {
+		return None;
 	}
 
 	let database = context.database_name;
 	let refused = |table: &str| Some(Denial::Outside(format!("table {table}")));
 
 	match context.action {
-		AuthAction::Select | AuthAction::Function { .. } | AuthAction::Recursive => None,
-		_ if *bookkeeping && is_bookkeeping(&context.action) => None,
+		AuthAction::Select => window
+			.made
+			.as_ref()
+			.map(|table| Denial::Outside(format!("table {table} made from a query"))),
+		AuthAction::Function { .. } | AuthAction::Recursive => None,
 		AuthAction::Read { table_name, .. } => {
-			let schema = *bookkeeping && is_schema_table(table_name);
+			let schema = window.open && is_schema_table(table_name);
 
 			(!schema && !is_own(prefix, database, table_name))
 				.then(|| Denial::Outside(format!("table {table_name}")))
@@ -277,7 +323,11 @@ fn migration(prefix: &str, bookkeeping: &mut bool, context: &AuthContext<'_>) ->
 			let denial = outside(prefix, context).map(Denial::Outside);
 
 			if denial.is_none() && is_schema_change(action) {
-				*bookkeeping = true;
+				window.open = true;
+
+				if let AuthAction::CreateTable { table_name } = action {
+					window.made = Some((*table_name).to_owned());
+				}
 			}
 
 			denial

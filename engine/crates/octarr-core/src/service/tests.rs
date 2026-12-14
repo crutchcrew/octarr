@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -41,15 +42,87 @@ enum Answer {
 	Fails,
 	Panics,
 	Late,
-	/// Holds its thread, not only its task, until [`BLOCKED`] lets it go.
+	/// Holds its thread, not only its task, until its [`Hold`] lets it go.
 	Blocks,
+	/// Waits on its [`Hold`] without holding its thread, then names the apps it has.
+	Holds,
 }
 
-/// How many blocking summaries started, and whether they may end.
-static BLOCKED: (Mutex<(usize, bool)>, Condvar) = (Mutex::new((0, false)), Condvar::new());
+/// Where a test service's code waits until the test lets it go: how many times it came, and
+/// whether it may go on.
+#[derive(Default)]
+struct Hold {
+	state: Mutex<(usize, bool)>,
+	changed: Condvar,
+}
 
-fn blocked() -> std::sync::MutexGuard<'static, (usize, bool)> {
-	BLOCKED.0.lock().unwrap_or_else(PoisonError::into_inner)
+impl Hold {
+	fn state(&self) -> std::sync::MutexGuard<'_, (usize, bool)> {
+		self.state.lock().unwrap_or_else(PoisonError::into_inner)
+	}
+
+	/// Comes in, and waits on this thread until let go.
+	fn enter(&self) {
+		let mut state = self.state();
+		state.0 += 1;
+		self.changed.notify_all();
+
+		while !state.1 {
+			state = self
+				.changed
+				.wait(state)
+				.unwrap_or_else(PoisonError::into_inner);
+		}
+	}
+
+	/// Waits on this thread until `times` came in.
+	fn entered(&self, times: usize) {
+		let mut state = self.state();
+
+		while state.0 < times {
+			state = self
+				.changed
+				.wait(state)
+				.unwrap_or_else(PoisonError::into_inner);
+		}
+	}
+
+	fn release(&self) {
+		self.state().1 = true;
+		self.changed.notify_all();
+	}
+}
+
+/// Each service's id and what Home shows for it.
+fn outcomes(summaries: Vec<ServiceSummary>) -> Vec<(&'static str, SummaryOutcome)> {
+	summaries
+		.into_iter()
+		.map(|summary| (summary.id, summary.outcome))
+		.collect()
+}
+
+/// `work`, or an error after 10 s: a guard for a test alone, which would wait for ever on a
+/// runtime whose threads are all held.
+async fn bounded<T>(work: impl Future<Output = T>) -> Result<T, tokio::time::error::Elapsed> {
+	tokio::time::timeout(Duration::from_secs(10), work).await
+}
+
+/// Waits off the runtime's threads until `hold` saw `times` come in.
+async fn entered(hold: &Arc<Hold>, times: usize) {
+	let hold = Arc::clone(hold);
+
+	ok(tokio::task::spawn_blocking(move || hold.entered(times)).await);
+}
+
+/// The names of the apps `context` has now.
+fn app_names(context: &Context) -> String {
+	context
+		.apps()
+		.names()
+		.into_iter()
+		.map(|(_, name)| name.to_string())
+		.collect::<Vec<_>>()
+		.join(",")
 }
 
 /// A service built from what a test needs: an id, its needs, and how its summary answers.
@@ -61,6 +134,8 @@ struct Probe {
 	answer: Answer,
 	/// What the service saw through its context, for the reach-around test.
 	seen: Arc<Mutex<Option<Context>>>,
+	/// Where `/hold` and the summaries that wait, wait.
+	hold: Arc<Hold>,
 }
 
 const MINE: MigrationSet = MigrationSet::new(
@@ -89,6 +164,7 @@ impl Probe {
 			migrations: MigrationSet::new(id, &[]),
 			answer: Answer::Fine,
 			seen: Arc::default(),
+			hold: Arc::default(),
 		}
 	}
 
@@ -141,7 +217,21 @@ impl Service for Probe {
 					async { "fine" }
 				}),
 			)
-			.route("/panic", get(|| async { bug() })))
+			.route("/panic", get(|| async { bug() }))
+			.route("/hold", {
+				let (hold, context) = (Arc::clone(&self.hold), context.clone());
+
+				get(move || {
+					let (hold, context) = (Arc::clone(&hold), context.clone());
+
+					async move {
+						let _ = tokio::task::spawn_blocking(move || hold.enter()).await;
+						let on = if context.is_on() { "on" } else { "off" };
+
+						format!("{} {on}", app_names(&context))
+					}
+				})
+			}))
 	}
 
 	fn jobs(&self, context: &Context) -> Result<Vec<Job>, MountError> {
@@ -154,10 +244,10 @@ impl Service for Probe {
 
 	fn summary<'a>(
 		&'a self,
-		_context: &'a Context,
+		context: &'a Context,
 		_deadline: Instant,
 	) -> BoxFuture<'a, Result<Summary, SummaryError>> {
-		let answer = self.answer;
+		let (answer, hold) = (self.answer, Arc::clone(&self.hold));
 
 		Box::pin(async move {
 			match answer {
@@ -169,18 +259,12 @@ impl Service for Probe {
 					Ok(Summary::new(SummaryStatus::Ok, "Too late"))
 				}
 				Answer::Blocks => {
-					let mut state = blocked();
-					state.0 += 1;
-					BLOCKED.1.notify_all();
-
-					while !state.1 {
-						state = BLOCKED
-							.1
-							.wait(state)
-							.unwrap_or_else(PoisonError::into_inner);
-					}
-
+					hold.enter();
 					Ok(Summary::new(SummaryStatus::Ok, "Let go"))
+				}
+				Answer::Holds => {
+					let _ = tokio::task::spawn_blocking(move || hold.enter()).await;
+					Ok(Summary::new(SummaryStatus::Ok, app_names(context)))
 				}
 			}
 		})
@@ -195,7 +279,12 @@ struct Bench {
 	jobs: Vec<Job>,
 }
 
+/// The services of `probes`, mounted, their summaries on the caller's runtime.
 async fn bench(probes: Vec<Probe>) -> Bench {
+	bench_on(probes, SummaryThreads::Caller).await
+}
+
+async fn bench_on(probes: Vec<Probe>, summaries: SummaryThreads) -> Bench {
 	let dir = TempDir::new();
 	let db = dir.empty_db().await;
 	let mut registrar = Registrar::new();
@@ -209,6 +298,7 @@ async fn bench(probes: Vec<Probe>) -> Bench {
 	let (services, jobs) = ok(registrar.mount(&Head {
 		db: db.clone(),
 		registry: registry.clone(),
+		summaries,
 	}));
 
 	Bench {
@@ -362,6 +452,7 @@ async fn a_job_of_a_service_must_be_its_own() {
 	let mounted = registrar.mount(&Head {
 		db: dir.db().await,
 		registry: Registry::new(),
+		summaries: SummaryThreads::Caller,
 	});
 
 	assert!(mounted.is_err_and(|error| error.0.contains("core/db-maintenance")));
@@ -664,11 +755,12 @@ async fn a_summary_that_fails_panics_or_is_late_is_unavailable_for_its_service_a
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_summary_that_holds_its_thread_holds_up_neither_home_nor_the_next_summary() {
-	let bench = bench(vec![Probe {
+	let stuck = Probe {
 		answer: Answer::Blocks,
 		..Probe::new("stuck", Needs::new())
-	}])
-	.await;
+	};
+	let hold = Arc::clone(&stuck.hold);
+	let bench = bench_on(vec![stuck], SummaryThreads::Own(1)).await;
 	bench.services.apply(&Apps::new(), &BTreeSet::new());
 	let timed_out = vec![(
 		"stuck",
@@ -676,12 +768,6 @@ async fn a_summary_that_holds_its_thread_holds_up_neither_home_nor_the_next_summ
 			reason: Unavailable::TimedOut,
 		},
 	)];
-	let outcomes = |summaries: Vec<ServiceSummary>| {
-		summaries
-			.into_iter()
-			.map(|summary| (summary.id, summary.outcome))
-			.collect::<Vec<_>>()
-	};
 	// A guard for the test alone: a collector that waited on the stuck summary would never end
 	let bounded = |deadline: Instant| {
 		tokio::time::timeout(Duration::from_secs(10), bench.services.summaries(deadline))
@@ -691,30 +777,19 @@ async fn a_summary_that_holds_its_thread_holds_up_neither_home_nor_the_next_summ
 	let first = ok(bounded(Instant::now())
 		.await
 		.map_err(|_| "the collector waited"));
-	ok(tokio::task::spawn_blocking(|| {
-		let mut state = blocked();
-
-		while state.0 == 0 {
-			state = BLOCKED
-				.1
-				.wait(state)
-				.unwrap_or_else(PoisonError::into_inner);
-		}
-	})
-	.await);
+	entered(&hold, 1).await;
 	// The one still running is not joined by another
 	let second = ok(bounded(Instant::now())
 		.await
 		.map_err(|_| "the collector waited"));
-	let started = blocked().0;
+	let started = hold.state().0;
 
 	assert_eq!(outcomes(first), timed_out);
 	assert_eq!(outcomes(second), timed_out);
 	assert_eq!(started, 1);
 
 	// Let go, it ends, and the next one starts and answers
-	blocked().1 = true;
-	BLOCKED.1.notify_all();
+	hold.release();
 	let mut answered = Vec::new();
 
 	// The task that was let go ends on its worker a moment later: until then it is still running
@@ -739,7 +814,109 @@ async fn a_summary_that_holds_its_thread_holds_up_neither_home_nor_the_next_summ
 			}
 		)]
 	);
-	assert_eq!(blocked().0, 2);
+	assert_eq!(hold.state().0, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn summaries_that_hold_every_summary_thread_hold_up_no_page() {
+	let stuck: Vec<Probe> = ["one", "two"]
+		.into_iter()
+		.map(|id| Probe {
+			answer: Answer::Blocks,
+			..Probe::new(id, Needs::new())
+		})
+		.collect();
+	let holds: Vec<Arc<Hold>> = stuck.iter().map(|probe| Arc::clone(&probe.hold)).collect();
+	let mut probes = stuck;
+	probes.push(Probe::new("open", Needs::new()));
+	let bench = bench_on(probes, SummaryThreads::Own(2)).await;
+	bench.services.apply(&Apps::new(), &BTreeSet::new());
+	let router = bench.services.router();
+
+	// Both summary threads held, and the one thread that serves requests free
+	let _ = bench.services.summaries(Instant::now()).await;
+	for hold in &holds {
+		ok(bounded(entered(hold, 1))
+			.await
+			.map_err(|_| "a summary never started"));
+	}
+	let home = ok(bounded(bench.services.summaries(Instant::now()))
+		.await
+		.map_err(|_| "Home waited"));
+	let (status, _, text) = ok(bounded(ask(&router, "/api/v1/open/status"))
+		.await
+		.map_err(|_| "the request waited"));
+
+	for hold in &holds {
+		hold.release();
+	}
+	assert_eq!(
+		outcomes(home)
+			.into_iter()
+			.map(|(id, _)| id)
+			.collect::<Vec<_>>(),
+		["one", "two", "open"]
+	);
+	assert_eq!((status, text.as_str()), (StatusCode::OK, "fine"));
+}
+
+// ---------- one configuration per request ----------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_is_served_with_the_apps_it_was_let_in_with() {
+	let mine = Probe::mine();
+	let hold = Arc::clone(&mine.hold);
+	let bench = bench(vec![mine]).await;
+	bench.services.apply(&both(), &BTreeSet::new());
+	let router = bench.services.router();
+
+	let asked = tokio::spawn({
+		let router = router.clone();
+		async move { ask(&router, "/api/v1/mine/hold").await }
+	});
+	entered(&hold, 1).await;
+	// A reload takes every app away, and with them the service, while the request is served
+	bench.services.apply(&Apps::new(), &BTreeSet::new());
+	hold.release();
+	let (status, _, text) = ok(asked.await);
+	let (after, _, _) = ask(&router, "/api/v1/mine/hold").await;
+
+	assert_eq!((status, text.as_str()), (StatusCode::OK, "tv on"));
+	assert_eq!(after, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_works_with_the_apps_its_service_was_found_on_with() {
+	let mine = Probe {
+		answer: Answer::Holds,
+		..Probe::mine()
+	};
+	let hold = Arc::clone(&mine.hold);
+	let bench = bench_on(vec![mine], SummaryThreads::Own(1)).await;
+	bench.services.apply(&both(), &BTreeSet::new());
+
+	let home = tokio::spawn({
+		let services = bench.services.clone();
+		async move {
+			services
+				.summaries(Instant::now() + Duration::from_secs(60))
+				.await
+		}
+	});
+	entered(&hold, 1).await;
+	bench.services.apply(&Apps::new(), &BTreeSet::new());
+	hold.release();
+	let home = outcomes(ok(home.await));
+
+	assert_eq!(
+		home,
+		[(
+			"mine",
+			SummaryOutcome::On {
+				summary: Summary::new(SummaryStatus::Ok, "tv")
+			}
+		)]
+	);
 }
 
 // ---------- no reach-around ----------

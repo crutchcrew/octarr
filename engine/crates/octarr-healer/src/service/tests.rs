@@ -11,7 +11,7 @@ use octarr_core::apps::Apps;
 use octarr_core::db::{Database, DbOptions};
 use octarr_core::jobs::JobContext;
 use octarr_core::metrics::Registry;
-use octarr_core::service::{Head, Registrar, Services, SummaryOutcome};
+use octarr_core::service::{Head, Registrar, Services, SummaryOutcome, SummaryThreads};
 use octarr_mocks::sonarr::{self as mock, MockSonarr, SonarrState};
 use octarr_tentacles::http::{Connector, Secret};
 use octarr_tentacles::sonarr::{Options, Sonarr};
@@ -70,6 +70,7 @@ impl Rig {
 		let (services, jobs) = registrar.mount(&Head {
 			db: db.clone(),
 			registry: registry.clone(),
+			summaries: SummaryThreads::Caller,
 		})?;
 		let router = services.router();
 

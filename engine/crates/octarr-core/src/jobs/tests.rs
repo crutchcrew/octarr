@@ -619,6 +619,8 @@ async fn a_job_task_that_is_dropped_takes_its_job_with_it() {
 
 #[tokio::test(start_paused = true)]
 async fn a_panic_is_recorded_and_the_runner_keeps_going() {
+	const SECRET: &str = "sonarr-key-in-a-panic";
+
 	let bench = Bench::new().await;
 	let calls = Arc::new(AtomicUsize::new(0));
 	let log = Starts::default();
@@ -627,15 +629,25 @@ async fn a_panic_is_recorded_and_the_runner_keeps_going() {
 		Job::new("svc", "shaky", 10 * SECOND, move |_| {
 			let call = calls.fetch_add(1, Ordering::SeqCst);
 			// Before the job's future even exists
-			assert!(call != 2, "the third run blew up early");
+			assert!(call != 2, "the third run blew up early on key {SECRET}");
 			async move {
-				assert!(call != 0, "the first run blew up");
+				assert!(call != 0, "the first run blew up on key {SECRET}");
 				Ok(())
 			}
 		})
 		.jitter(Duration::ZERO)
 	};
+	let events = Arc::new(Mutex::new(Vec::new()));
 	let mut runner = bench.runner();
+	{
+		let events = Arc::clone(&events);
+		runner.on_event(move |event| {
+			events
+				.lock()
+				.unwrap_or_else(|error| panic!("{error}"))
+				.push(format!("{:?}", event.kind));
+		});
+	}
 	ok(runner.register(job));
 	ok(runner.register(working("steady", 4 * SECOND, SECOND, &log)));
 	let handle = ok(runner.start().await);
@@ -663,10 +675,15 @@ async fn a_panic_is_recorded_and_the_runner_keeps_going() {
 			)?)
 		})
 		.await);
-	assert_eq!(
-		error,
-		"the job panicked: the first run blew up / the job panicked: the third run blew up early"
-	);
+	// That it panicked, and not what the panic said, which may quote what the job held
+	assert_eq!(error, "the job panicked / the job panicked");
+	let events = events
+		.lock()
+		.unwrap_or_else(|error| panic!("{error}"))
+		.join("\n");
+	assert!(events.contains("Panicked"), "{events}");
+	assert!(!events.contains(SECRET), "{events}");
+	assert!(!events.contains("blew up"), "{events}");
 	let job = snapshot(&handle, "shaky");
 	assert_eq!(
 		(job.runs, job.failures, job.consecutive_failures),

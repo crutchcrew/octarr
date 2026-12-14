@@ -34,13 +34,32 @@ impl Runtime {
 	}
 }
 
+tokio::task_local! {
+	/// The runtime a request or a summary was let in with, for the service's code that serves it:
+	/// it reads the same apps the decision to let it in was made with, whatever a reload does
+	/// meanwhile.
+	static PINNED: Arc<Runtime>;
+}
+
+/// Runs `work` with `runtime` as what [`Live::now`] gives inside it.
+pub(super) fn pinned<F: Future>(runtime: Arc<Runtime>, work: F) -> impl Future<Output = F::Output> {
+	PINNED.scope(runtime, work)
+}
+
 /// The running [`Runtime`], shared by the registry and every [`Context`]. Cheap to clone.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Live(Arc<RwLock<Arc<Runtime>>>);
 
 impl Live {
-	/// The runtime as it is now, whole.
+	/// The runtime as it is now, whole; inside a request or a summary, the one it was let in with.
 	pub(super) fn now(&self) -> Arc<Runtime> {
+		PINNED
+			.try_with(Arc::clone)
+			.unwrap_or_else(|_| self.latest())
+	}
+
+	/// The runtime as the last reload left it.
+	pub(super) fn latest(&self) -> Arc<Runtime> {
 		Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
 	}
 
@@ -117,7 +136,9 @@ impl Context {
 
 	/// The clients of the apps the service declared ([`Needs`](super::Needs)), as configured now.
 	/// Ask again for each piece of work: a reload of the configuration changes the set, and an
-	/// app whose settings stayed the same keeps its client.
+	/// app whose settings stayed the same keeps its client. Within a request or a summary, the
+	/// set it was let in with, also after a reload meanwhile; a task the service spawns itself
+	/// sees the latest.
 	#[must_use]
 	pub fn apps(&self) -> Apps {
 		self.inner.live.now().apps.only(&self.inner.kinds)

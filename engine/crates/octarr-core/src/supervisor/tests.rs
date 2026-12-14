@@ -201,17 +201,21 @@ fn the_web_process_gets_what_a_runtime_needs_and_nothing_else_of_the_engine() {
 	for passed in [
 		"PATH",
 		"HOME",
+		"TMPDIR",
 		"TZ",
 		"LANG",
 		"LC_ALL",
-		"BUN_INSTALL",
-		"ASTRO_TELEMETRY_DISABLED",
+		"LC_CTYPE",
+		"NODE_ENV",
+		"SSL_CERT_FILE",
+		"SSL_CERT_DIR",
 	] {
 		assert!(passes_to_web(passed), "{passed}");
 	}
 
 	// It keeps no state and decides nothing, so it gets neither the database nor a code to check,
-	// and no app's credential under whatever name a configuration gives it
+	// no app's credential under whatever name a configuration gives it, and no setting that makes
+	// the runtime load code or behave otherwise
 	for withheld in [
 		"OCTARR_METRICS_TOKEN",
 		"OCTARR_SETUP_TOKEN",
@@ -220,6 +224,13 @@ fn the_web_process_gets_what_a_runtime_needs_and_nothing_else_of_the_engine() {
 		"SONARR_API_KEY",
 		"TRANSMISSION_PASSWORD",
 		"LATER_API_KEY",
+		"NODE_OPTIONS",
+		"NODE_EXTRA_CA_CERTS",
+		"BUN_API_KEY",
+		"BUN_CONFIG_REGISTRY",
+		"ASTRO_SECRET",
+		"LC_SONARR_KEY",
+		"LC_MONETARY",
 		"path",
 		"",
 	] {

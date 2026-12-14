@@ -267,25 +267,22 @@ fn version(reported: &str) -> Option<String> {
 	plausible.then(|| reported.to_owned())
 }
 
-/// Text an app sent, as a page may show it: without control characters, and cut at [`SHOWN`]
-/// characters.
+/// Text an app sent, as a page may show it: without control characters, and at most [`SHOWN`]
+/// characters, the last of them `…` when it was cut.
 fn shown(text: &str) -> String {
-	let mut kept: String = text
+	let kept: Vec<char> = text
 		.chars()
 		.filter(|character| !character.is_control())
-		.take(SHOWN)
 		.collect();
 
-	if text
-		.chars()
-		.filter(|character| !character.is_control())
-		.count()
-		> SHOWN
-	{
-		kept.push('…');
+	if kept.len() <= SHOWN {
+		kept.into_iter().collect()
+	} else {
+		kept.into_iter()
+			.take(SHOWN - 1)
+			.chain(std::iter::once('…'))
+			.collect()
 	}
-
-	kept
 }
 
 /// A time on the tentacles' clock as a wall-clock time.

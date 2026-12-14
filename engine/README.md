@@ -219,11 +219,14 @@ registrar.register(octarr_downloads::Downloads)?;
   `/apps?service=<id>&…`, which says why. It turns on and off with each reload.
 - **Kept apart.** A panic in a route is a 500 for that request only
   (`octarr_service_panics_total`), a job's panic is that run's, and a summary that fails, panics or
-  misses its 3 s is shown as unavailable while the other cards are drawn. The collector stops
-  waiting at the deadline and cancels the summary; one that holds its thread and cannot be
-  cancelled is not started again until it ends. The log names the service, the route or the
-  summary, and a class of error (`SummaryError::new("database")`); what a panic said is never
-  logged, because it can quote what an app answered.
+  misses its 3 s is shown as unavailable while the other cards are drawn. Summaries run on two
+  threads of their own, apart from the ones that serve requests: a summary that holds its thread
+  holds up other summaries at most. The collector stops waiting at the deadline and cancels the
+  summary; one that cannot be cancelled is not started again until it ends. The log names the
+  service, the route or the summary, and a class of error (`SummaryError::new("database")`); what
+  a panic said is never logged, nor kept in `job_runs`, because it can quote what an app answered.
+- **One configuration per request.** A request to a service's API, and a summary, is let in and
+  served with the apps of one configuration: a reload meanwhile changes what the next one gets.
 - **No reach-around.** The `Context` gives the service its own apps by kind, its own database
   tables, its own jobs and metrics named `octarr_<id>_…`. Every tentacle call a service makes is a
   read.
@@ -231,9 +234,10 @@ registrar.register(octarr_downloads::Downloads)?;
   compiled statements is emptied whenever a connection passes from one owner to another. While
   the engine runs, a service reads and writes the rows of its own tables and nothing else: no
   schema change, no `ANALYZE`, no SQLite table (`sqlite_sequence`, `sqlite_stat1`). Its
-  migrations create, change and drop tables of its own, read nothing outside its prefix, and touch
-  SQLite's tables only as SQLite's own bookkeeping of those changes; the schema outside the prefix
-  is compared before and after, and a migration that changed it is rolled back.
+  migrations create, change and drop tables of its own, read nothing outside its prefix, make no
+  table from a query (`CREATE TABLE … AS SELECT`), and touch SQLite's tables only as SQLite's own
+  bookkeeping of those changes; the schema outside the prefix is compared before and after, and a
+  migration that changed it is rolled back.
 
 `healer` needs a Sonarr or a Radarr and uses Prowlarr, Seerr, Jellyfin and Bazarr. `downloads`
 needs a qBittorrent or a Transmission. Each has a heartbeat job every 5 min, a status route
@@ -262,12 +266,11 @@ its scheme, host and port. Its version is shown only when it reads like one (let
 The engine starts the web process in a process group of its own and signals the whole group. Its
 output passes through to the engine's.
 
-It gets only what a runtime needs of the engine's environment: `PATH`, `HOME`, `USER`,
-`LOGNAME`, `SHELL`, `TMPDIR`, `TZ`, `LANG`, `LANGUAGE`, `LC_*`, `TERM`, `COLORTERM`, `NO_COLOR`,
-`FORCE_COLOR`, `CI`, `NODE_ENV`, `NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`,
-`SSL_CERT_DIR`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`, `BUN_*` and `ASTRO_*`.
-No other variable reaches it, an app's credential included, whatever it is named and whenever a
-version starts to name it. And it gets these:
+It gets ten of the engine's variables, by exact name: `PATH`, `HOME`, `TMPDIR`, `TZ`, `LANG`,
+`LC_ALL`, `LC_CTYPE`, `NODE_ENV`, `SSL_CERT_FILE` and `SSL_CERT_DIR`. No other variable reaches
+it: not an app's credential, whatever it is named and whenever a version starts to name it, and
+no setting that makes the runtime load other code (`NODE_OPTIONS`) or act otherwise (`BUN_*`).
+And it gets these:
 
 | Variable               | Value                            |
 | ---------------------- | -------------------------------- |

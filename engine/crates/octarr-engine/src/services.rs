@@ -9,13 +9,17 @@ use octarr_core::db::Database;
 use octarr_core::jobs::{Job, JobsHandle};
 use octarr_core::metrics::Registry;
 use octarr_core::server::PageRedirect;
-use octarr_core::service::{Head, RegisterError, Registrar, Services};
+use octarr_core::service::{Head, RegisterError, Registrar, Services, SummaryThreads};
 use tokio::signal::unix::Signal;
 use tokio::task::JoinHandle;
 
 use crate::api;
 use crate::apps::{AppRegistry, HEALTH_JOB};
 use crate::reload::{Reason, Reloader};
+
+/// The threads the services' summaries run on, apart from those that serve requests: two, so one
+/// summary that keeps its thread busy leaves the others room.
+const SUMMARY_THREADS: usize = 2;
 
 /// Every service, in the order Home and the navigation show them when nothing else orders them.
 pub fn registrar() -> Result<Registrar, RegisterError> {
@@ -93,6 +97,7 @@ pub async fn mount(
 		.mount(&Head {
 			db: db.clone(),
 			registry: registry.clone(),
+			summaries: SummaryThreads::Own(SUMMARY_THREADS),
 		})
 		.map_err(|problem| format!("cannot mount the services: {problem}"))?;
 	let apps = Arc::new(AppRegistry::new(registry)?);

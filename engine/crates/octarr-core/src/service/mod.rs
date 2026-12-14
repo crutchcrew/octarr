@@ -136,7 +136,7 @@ use crate::metrics;
 pub use self::context::{Context, ServiceJobs, ServiceMetrics};
 pub use self::host::{
 	Head, RegisterError, Registrar, ServiceInfo, ServiceSummary, Services, SummaryOutcome,
-	Unavailable, json,
+	SummaryThreads, Unavailable, json,
 };
 
 /// A boxed future, so [`Service`] can be used as a `dyn` object.

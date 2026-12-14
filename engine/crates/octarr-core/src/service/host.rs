@@ -14,9 +14,10 @@ use axum::middleware::Next;
 use http::header::{self, HeaderValue};
 use http::{Response, StatusCode};
 use serde::Serialize;
+use tokio::runtime::Handle;
 use tokio::time::Instant;
 
-use super::context::{Context, Live, Runtime};
+use super::context::{Context, Live, Runtime, pinned};
 use super::isolate::{Failure, isolated};
 use super::{
 	API_PREFIX, APPS_PAGE, MountError, NavEntry, Needs, Off, Service, ServiceError,
@@ -190,6 +191,7 @@ impl Registrar {
 	/// When a service cannot be set up, or the head's own metrics cannot be registered.
 	pub fn mount(self, head: &Head) -> Result<(Services, Vec<Job>), MountError> {
 		let live = Live::default();
+		let pool = Pool::new(head.summaries)?;
 		let mut states = Vec::with_capacity(self.services.len());
 		let jobs_handle = Arc::new(OnceLock::new());
 		let enabled = head.registry.gauge(
@@ -264,6 +266,7 @@ impl Registrar {
 			shared: Arc::new(Shared {
 				slots,
 				live,
+				pool,
 				jobs: jobs_handle,
 				enabled,
 				panics,
@@ -281,6 +284,57 @@ pub struct Head {
 	pub db: Database,
 	/// The engine's metrics registry: each service gets it under its own prefix.
 	pub registry: Registry,
+	/// Where the summaries run.
+	pub summaries: SummaryThreads,
+}
+
+/// Where the services' summaries run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SummaryThreads {
+	/// On a runtime of their own with this many worker threads (at least one), apart from the
+	/// threads that serve requests: a summary that keeps its thread busy holds up other
+	/// summaries at most, never a page. The engine's.
+	Own(usize),
+	/// On the runtime of whoever asks. For tests on tokio's paused clock, which a runtime of their
+	/// own would not follow.
+	Caller,
+}
+
+/// The runtime the summaries run on, when they have one of their own.
+struct Pool(Option<tokio::runtime::Runtime>);
+
+impl Pool {
+	fn new(threads: SummaryThreads) -> Result<Self, MountError> {
+		let SummaryThreads::Own(threads) = threads else {
+			return Ok(Self(None));
+		};
+
+		tokio::runtime::Builder::new_multi_thread()
+			.worker_threads(threads.max(1))
+			.max_blocking_threads(threads.max(1))
+			.thread_name("octarr-summary")
+			.enable_all()
+			.build()
+			.map(|runtime| Self(Some(runtime)))
+			.map_err(|error| MountError(format!("cannot start the summaries' threads: {error}")))
+	}
+
+	/// Where a summary is started.
+	fn handle(&self) -> Handle {
+		self.0
+			.as_ref()
+			.map_or_else(Handle::current, |runtime| runtime.handle().clone())
+	}
+}
+
+impl Drop for Pool {
+	fn drop(&mut self) {
+		// Dropped where blocking is not allowed, in the engine's own runtime: a summary still
+		// running is left to end with the process
+		if let Some(runtime) = self.0.take() {
+			runtime.shutdown_background();
+		}
+	}
 }
 
 struct Slot {
@@ -314,13 +368,15 @@ impl Slot {
 	}
 
 	fn state(&self) -> State {
-		self.live.now().state(self.index)
+		self.live.latest().state(self.index)
 	}
 
-	/// Starts the service's summary on a task of its own, or `None` while the last one has not
-	/// ended yet.
+	/// Starts the service's summary on a task of its own on `on`, with the apps of `runtime`, or
+	/// `None` while the last one has not ended yet.
 	fn summarize(
 		&self,
+		on: &Handle,
+		runtime: Arc<Runtime>,
 		deadline: Instant,
 	) -> Option<impl Future<Output = Result<Result<Summary, SummaryError>, Failure>> + use<>> {
 		if self.summarizing.swap(true, Ordering::AcqRel) {
@@ -331,17 +387,21 @@ impl Slot {
 		let service = Arc::clone(&self.service);
 		let context = self.context.clone();
 
-		Some(isolated(async move {
-			let _running = running;
+		Some(isolated(
+			on,
+			pinned(runtime, async move {
+				let _running = running;
 
-			service.summary(&context, deadline).await
-		}))
+				service.summary(&context, deadline).await
+			}),
+		))
 	}
 }
 
 struct Shared {
 	slots: Vec<Arc<Slot>>,
 	live: Live,
+	pool: Pool,
 	jobs: Arc<OnceLock<JobsHandle>>,
 	enabled: Gauge<1>,
 	panics: Counter<2>,
@@ -487,7 +547,7 @@ impl Services {
 	/// Every service as it is now, in the order they were registered.
 	#[must_use]
 	pub fn info(&self) -> Vec<ServiceInfo> {
-		let runtime = self.shared.live.now();
+		let runtime = self.shared.live.latest();
 
 		self.shared
 			.slots
@@ -576,19 +636,24 @@ impl Services {
 		router
 	}
 
-	/// Every service's summary, worked out together, each on a task of its own. The deadline
-	/// is kept here, around the wait for each task, and a task still running then is aborted:
-	/// one that fails, panics, is late or keeps its thread busy is unavailable, and the others
-	/// are not held up. A service whose last summary has not ended yet is not asked again.
+	/// Every service's summary, worked out together, each on a task of its own on the
+	/// summaries' threads ([`SummaryThreads`]). The deadline is kept here, around the wait for
+	/// each task, and a task still running then is aborted: one that fails, panics, is late or
+	/// keeps its thread busy is unavailable, and the others are not held up. A service whose last
+	/// summary has not ended yet is not asked again. Each summary works with the apps its
+	/// service was found on with.
 	pub async fn summaries(&self, deadline: Instant) -> Vec<ServiceSummary> {
-		let runtime = self.shared.live.now();
+		let runtime = self.shared.live.latest();
+		let on = self.shared.pool.handle();
 		let started: Vec<_> = self
 			.shared
 			.slots
 			.iter()
 			.map(|slot| {
 				let state = runtime.state(slot.index);
-				let pending = state.is_on().then(|| slot.summarize(deadline));
+				let pending = state
+					.is_on()
+					.then(|| slot.summarize(&on, Arc::clone(&runtime), deadline));
 
 				(slot, state, pending)
 			})
@@ -683,8 +748,10 @@ async fn guard_service(
 ) -> Response<Body> {
 	let id = guard.slot.id();
 	let title = guard.slot.service.title();
+	// One look at the runtime: the request is let in, and served, with the same apps
+	let runtime = guard.slot.live.latest();
 
-	if let State::Off(off) = guard.slot.state() {
+	if let State::Off(off) = runtime.state(guard.slot.index) {
 		return error(
 			StatusCode::NOT_FOUND,
 			&ServiceError {
@@ -703,7 +770,7 @@ async fn guard_service(
 		request.uri().path()
 	);
 
-	if let Ok(response) = isolated(next.run(request)).await {
+	if let Ok(response) = isolated(&Handle::current(), pinned(runtime, next.run(request))).await {
 		if response.extensions().get::<RouteClass>().is_none() {
 			RouteClass::SERVICE.on(response)
 		} else {

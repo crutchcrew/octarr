@@ -43,7 +43,12 @@ fn text_an_app_sent_loses_its_control_characters_and_its_length() {
 	let long = "x".repeat(SHOWN + 10);
 	let cut = shown(&long);
 
-	assert_eq!(cut.chars().count(), SHOWN + 1);
-	assert!(cut.ends_with('…'));
+	// The mark of the cut counts: nothing shown is longer than the limit
+	assert_eq!(cut.chars().count(), SHOWN);
+	assert_eq!(cut, format!("{}…", "x".repeat(SHOWN - 1)));
 	assert_eq!(shown(&"y".repeat(SHOWN)), "y".repeat(SHOWN));
+	assert_eq!(
+		shown(&format!("{}\u{7}", "z".repeat(SHOWN))),
+		"z".repeat(SHOWN)
+	);
 }

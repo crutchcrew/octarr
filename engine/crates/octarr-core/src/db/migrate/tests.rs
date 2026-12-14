@@ -337,7 +337,7 @@ async fn line_endings_do_not_change_a_checksum() {
 
 /// Migrations of the "notes" service that reach outside its prefix, and the object each is
 /// turned down for.
-const OUTSIDE: [(&str, &str); 20] = [
+const OUTSIDE: [(&str, &str); 26] = [
 	// A table of its own, and one that isn't
 	(
 		"CREATE TABLE notes_tags (id INTEGER PRIMARY KEY); CREATE TABLE tags (id INTEGER PRIMARY KEY);",
@@ -411,6 +411,32 @@ const OUTSIDE: [(&str, &str); 20] = [
 		"table sqlite_stat1",
 	),
 	("ANALYZE notes_folders;", "table sqlite_stat1"),
+	// SQLite's tables read by a query inside a schema change, where its own bookkeeping reads
+	// the same columns, and a table made from a query at all
+	(
+		"CREATE TABLE notes_leak AS SELECT tbl, idx FROM sqlite_stat1;",
+		"table sqlite_stat1",
+	),
+	(
+		"CREATE TABLE notes_leak AS SELECT tbl, idx FROM sqlite_stat4;",
+		"table sqlite_stat4",
+	),
+	(
+		"CREATE TABLE notes_leak AS SELECT * FROM sqlite_stat4;",
+		"table sqlite_stat4",
+	),
+	(
+		"CREATE TABLE notes_leak AS SELECT name FROM sqlite_sequence;",
+		"table sqlite_sequence",
+	),
+	(
+		"CREATE TABLE notes_leak AS SELECT sql FROM sqlite_schema;",
+		"table notes_leak made from a query",
+	),
+	(
+		"CREATE TABLE notes_copy AS SELECT name FROM notes_folders;",
+		"table notes_copy made from a query",
+	),
 ];
 
 #[tokio::test]

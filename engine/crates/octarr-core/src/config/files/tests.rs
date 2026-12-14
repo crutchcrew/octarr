@@ -121,7 +121,7 @@ fn a_credential_cannot_come_from_a_variable_the_web_process_is_given() {
 kind = "sonarr"
 name = "series"
 url = "http://series.example"
-key_env = "BUN_API_KEY"
+key_env = "LC_ALL"
 
 [[apps]]
 kind = "radarr"
@@ -136,7 +136,7 @@ key_env = "HOME"
 	assert_eq!(
 		messages(&error),
 		[
-			"wrong.toml: app \"series\": key_env names BUN_API_KEY, which octarr hands to its web process: an app's credential has a variable of its own",
+			"wrong.toml: app \"series\": key_env names LC_ALL, which octarr hands to its web process: an app's credential has a variable of its own",
 			"wrong.toml: app \"films\": key_env names HOME, which octarr hands to its web process: an app's credential has a variable of its own",
 		]
 	);

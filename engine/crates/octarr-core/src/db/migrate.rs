@@ -44,7 +44,8 @@
 //!   and may insert, update and delete rows only in such tables. Nothing of it may be in `temp` or
 //!   in an attached database, and it runs no `PRAGMA` and no `ANALYZE`. It reads no table but its
 //!   own either, and SQLite's shared tables (`sqlite_sequence`, the statistics) only as the
-//!   bookkeeping of a schema change of its own. SQLite's authorizer refuses a statement that
+//!   bookkeeping of a schema change of its own. It makes no table from a query (`CREATE TABLE …
+//!   AS SELECT`): it creates the table, then fills it. SQLite's authorizer refuses a statement that
 //!   breaks the rule before it runs. The schema is also compared before and after, inside the
 //!   transaction, which catches what the authorizer isn't told: the new name of a renamed table.
 //!   Either way the migration is rolled back ([`MigrationError::OutsidePrefix`]). The head's own

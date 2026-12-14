@@ -1,6 +1,5 @@
 //! The scheduler.
 
-use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fmt::Write as _;
@@ -258,14 +257,6 @@ async fn settled(renewal: &mut Option<Renewal<'_>>) -> Result<Option<i64>, DbErr
 	}
 }
 
-fn panic_message(panic: &(dyn Any + Send)) -> &str {
-	panic
-		.downcast_ref::<&str>()
-		.copied()
-		.or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-		.unwrap_or("(no message)")
-}
-
 /// A holder id no other runner has: `engine-` and 16 random bytes.
 fn new_holder() -> String {
 	let mut bytes = [0_u8; 16];
@@ -371,7 +362,8 @@ enum Pass {
 ///   asked.
 /// - **Errors are on record.** A job returns `Result`. An error, a panic, a timeout: each ends the
 ///   run with that [`Outcome`] and its message in `job_runs`, and the schedule goes on. There is no
-///   retry before the next interval.
+///   retry before the next interval. A panic's message is not kept, only that it panicked: the
+///   place is in the log, from the panic hook.
 /// - **Timeout.** A run that passes its job's timeout is cut at its next `await`.
 /// - **Lease.** Before each run the runner takes the job's row in `job_leases`, with an expiry, and
 ///   renews it while the job runs; the row is deleted when the run is recorded. A second engine
@@ -741,13 +733,12 @@ impl Inner {
 					Ok(Ok(())) => (Outcome::Succeeded, None),
 					Ok(Err(error @ JobError::Stopped)) => (Outcome::Stopped, Some(error.to_string())),
 					Ok(Err(error)) => (Outcome::Failed, Some(error.to_string())),
-					Err(error) => match error.try_into_panic() {
-						Ok(panic) => (
-							Outcome::Panicked,
-							Some(format!("the job panicked: {}", panic_message(&*panic))),
-						),
-						Err(_) => (Outcome::Failed, Some("the job's task was cancelled".to_owned())),
-					},
+					// What the panic said is not kept: it can quote anything the job held, an app's
+					// answer or a credential, and `job_runs` and the log are read by others
+					Err(error) if error.is_panic() => {
+						(Outcome::Panicked, Some("the job panicked".to_owned()))
+					}
+					Err(_) => (Outcome::Failed, Some("the job's task was cancelled".to_owned())),
 				},
 				() = &mut timeout => {
 					cut(&mut task).await;

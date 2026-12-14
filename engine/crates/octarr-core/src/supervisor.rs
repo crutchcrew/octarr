@@ -47,46 +47,30 @@ pub const KILL_RESERVE: Duration = Duration::from_secs(2);
 /// Said of a child that is still there when the time for reaping it is over.
 const UNREAPED: &str = "the killed web process has not ended; leaving it behind";
 
-/// What of the engine's environment the child gets, by name: where programs and its home are,
-/// the user, the locale, the time zone and the terminal, and the settings of Bun, Node and Astro.
-/// Nothing else: not octarr's own settings (the setup code, the metrics token, the database's
-/// place), and not the apps' credentials, whatever they are named and whenever a configuration
-/// starts to name them. The configuration refuses a credential in a variable that would pass.
-const PASSED: [&str; 22] = [
-	"CI",
-	"COLORTERM",
-	"FORCE_COLOR",
+/// What of the engine's environment the child gets, each name on its own: where programs, its
+/// home and its scratch space are, the time zone, the locale, whether it runs for production, and
+/// which certificates it trusts. Nothing else: not octarr's own settings (the setup code, the
+/// metrics token, the database's place), not the apps' credentials, whatever they are named and
+/// whenever a configuration starts to name them, and no switch that makes the runtime load other
+/// code (`NODE_OPTIONS`) or follow settings of its own (`BUN_*`). The configuration refuses a
+/// credential in a variable that would pass.
+const PASSED: [&str; 10] = [
 	"HOME",
 	"LANG",
-	"LANGUAGE",
-	"LOGNAME",
+	"LC_ALL",
+	"LC_CTYPE",
 	"NODE_ENV",
-	"NODE_EXTRA_CA_CERTS",
-	"NODE_OPTIONS",
-	"NO_COLOR",
 	"PATH",
-	"SHELL",
 	"SSL_CERT_DIR",
 	"SSL_CERT_FILE",
-	"TERM",
 	"TMPDIR",
 	"TZ",
-	"USER",
-	"XDG_CACHE_HOME",
-	"XDG_CONFIG_HOME",
-	"XDG_RUNTIME_DIR",
 ];
-
-/// The same, by the start of the name: the locale's categories, Bun's and Astro's settings.
-const PASSED_PREFIXES: [&str; 3] = ["ASTRO_", "BUN_", "LC_"];
 
 /// Whether the child gets the engine's variable `name`.
 #[must_use]
 pub fn passes_to_web(name: &str) -> bool {
 	PASSED.contains(&name)
-		|| PASSED_PREFIXES
-			.iter()
-			.any(|prefix| name.starts_with(prefix))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

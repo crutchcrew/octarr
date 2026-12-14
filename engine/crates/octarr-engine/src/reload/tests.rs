@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use octarr_core::db::{Database, DbOptions};
-use octarr_core::service::{Head, Registrar};
+use octarr_core::service::{Head, Registrar, SummaryThreads};
 
 use super::*;
 
@@ -42,6 +42,7 @@ async fn reloader(
 	let (services, _) = Registrar::new().mount(&Head {
 		db,
 		registry: metrics.clone(),
+		summaries: SummaryThreads::Caller,
 	})?;
 	let registry = Arc::new(AppRegistry::new(&metrics)?);
 	let reloader = Arc::new(Reloader::new(
