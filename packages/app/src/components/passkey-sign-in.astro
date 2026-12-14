@@ -1,0 +1,81 @@
+---
+import { Alert } from '@octarr/ui/alert'
+import { Button } from '@octarr/ui/button'
+import { Separator } from '@octarr/ui/separator'
+
+// Hidden until its script finds a browser that can use passkeys. Without one, or without JavaScript,
+// the password form is the whole page.
+---
+
+<octarr-passkey-sign-in hidden class="flex flex-col gap-4">
+	<div class="flex items-center gap-3 text-xs text-muted-foreground">
+		<Separator class="flex-1" />
+		or
+		<Separator class="flex-1" />
+	</div>
+	<Alert variant="destructive" hidden>
+		<span data-message></span>
+	</Alert>
+	<Button type="button" variant="outline">
+		Sign in with a passkey
+	</Button>
+</octarr-passkey-sign-in>
+
+<script>
+	import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/browser'
+
+	import { RequestOptions, SignedIn } from '#/lib/passkey-json'
+	import { postJson, showMessage, wasDismissed } from '#/lib/passkey-page'
+
+	const FAILED = "That passkey can't sign you in."
+
+	/** Runs one sign-in. Leaves the page when it works; otherwise returns what to tell the visitor, if anything. */
+	async function signIn(): Promise<string | null> {
+		const options = await postJson('/api/passkeys/authentication/options', RequestOptions)
+
+		if (!options.ok) {
+			return options.message ?? FAILED
+		}
+
+		try {
+			const response = await startAuthentication({ optionsJSON: options.body })
+			const next = new URLSearchParams(location.search).get('next')
+
+			const signedIn = await postJson(
+				'/api/passkeys/authentication/verify',
+				SignedIn,
+				JSON.stringify({ response, next }),
+			)
+
+			if (!signedIn.ok) {
+				return signedIn.message ?? FAILED
+			}
+
+			location.assign(signedIn.body.location)
+
+			return null
+		} catch (error) {
+			return error instanceof Error && wasDismissed(error) ? null : FAILED
+		}
+	}
+
+	class PasskeySignIn extends HTMLElement {
+		public connectedCallback(): void {
+			const button = this.querySelector('button')
+
+			if (!button || !browserSupportsWebAuthn()) {
+				return
+			}
+
+			this.hidden = false
+			button.addEventListener('click', async () => {
+				button.disabled = true
+				showMessage(this, null)
+				showMessage(this, await signIn())
+				button.disabled = false
+			})
+		}
+	}
+
+	customElements.define('octarr-passkey-sign-in', PasskeySignIn)
+</script>

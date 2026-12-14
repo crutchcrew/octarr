@@ -81,6 +81,17 @@ export function resolveSession(db: Database, token: string): ResolvedSession | n
 	return { user: { id: row.id, username: row.username, role: row.role }, id, extended }
 }
 
+/** Whether the session is still the user's and has not ended: for a write that must not outlive it. */
+export function isOpenSession(db: Database, id: string, userId: string): boolean {
+	const row = db
+		.query<{ expires_at: number }, [string, string]>(
+			'SELECT expires_at FROM sessions WHERE token_hash = ? AND user_id = ?',
+		)
+		.get(id, userId)
+
+	return row !== null && row.expires_at > now()
+}
+
 export function revokeSession(db: Database, id: string): void {
 	db.query('DELETE FROM sessions WHERE token_hash = ?').run(id)
 }

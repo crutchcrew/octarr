@@ -1,12 +1,20 @@
+import type { APIContext } from 'astro'
 import { defineMiddleware } from 'astro:middleware'
 
+import { refused, SIGNED_OUT } from '#/lib/json'
 import { currentSession, hasAccount } from '#/server/auth'
 import { signInPath } from '#/server/auth/next-path'
 import { isSameOrigin, isSecure } from '#/server/auth/origin'
+import { MAX_BODY_BYTES } from '#/server/body-limit'
 import { config } from '#/server/config'
 
-/** Pages a signed-out visitor may open. */
-const PUBLIC = new Set(['/login', '/setup'])
+/** Pages a signed-out visitor may open, and the two endpoints the sign-in page's passkey button calls. */
+const PUBLIC = new Set([
+	'/login',
+	'/setup',
+	'/api/passkeys/authentication/options',
+	'/api/passkeys/authentication/verify',
+])
 
 function secured(response: Response): Response {
 	// Same-origin referrers keep `next` and other paths from leaking to sites we link to
@@ -19,6 +27,14 @@ function secured(response: Response): Response {
 	response.headers.set('Cache-Control', 'private, no-store')
 
 	return response
+}
+
+/**
+ * Turns a signed-out request away: to a page, or, for an endpoint a script calls, with a status the
+ * script can read. A redirect there would hand it the sign-in page as if that were the answer.
+ */
+function turnedAway(context: APIContext, to: string): Response {
+	return context.url.pathname.startsWith('/api/') ? refused(SIGNED_OUT) : context.redirect(to, 303)
 }
 
 export const onRequest = defineMiddleware(async (context, next) => {
@@ -34,6 +50,12 @@ export const onRequest = defineMiddleware(async (context, next) => {
 		return secured(new Response('Cross-site request refused\n', { status: 403 }))
 	}
 
+	// A body that says it is too large is turned away before it is read. One that doesn't say is cut
+	// off by the adapter at the same size while it streams in.
+	if (Number(request.headers.get('Content-Length') ?? 0) > MAX_BODY_BYTES) {
+		return secured(new Response('Request too large\n', { status: 413 }))
+	}
+
 	locals.secure = isSecure(request, config.publicOrigin)
 
 	const session = currentSession(cookies, locals.secure)
@@ -42,7 +64,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
 	locals.user = session?.user ?? null
 
 	if (!hasAccount()) {
-		return secured(url.pathname === '/setup' ? await next() : context.redirect('/setup', 303))
+		return secured(url.pathname === '/setup' ? await next() : turnedAway(context, '/setup'))
 	}
 
 	if (url.pathname === '/setup') {
@@ -50,7 +72,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
 	}
 
 	if (!session && !PUBLIC.has(url.pathname)) {
-		return secured(context.redirect(signInPath(url), 303))
+		return secured(turnedAway(context, signInPath(url)))
 	}
 
 	return secured(await next())

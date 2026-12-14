@@ -17,6 +17,8 @@
 		"@astrojs/node": "^11.2.0",
 		"@crutchcrew/invariant": "^1.1.1",
 		"@octarr/ui": "workspace:*",
+		"@simplewebauthn/browser": "^14.2.0",
+		"@simplewebauthn/server": "^14.2.0",
 		"astro": "^7.5.0",
 		"tailwindcss": "^4.3.5",
 		"valibot": "^1.6.0"

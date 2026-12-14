@@ -1,5 +1,6 @@
 ---
 import { Alert } from '@octarr/ui/alert'
+import { Badge } from '@octarr/ui/badge'
 import { Button } from '@octarr/ui/button'
 import { Card } from '@octarr/ui/card'
 import { Field, FieldDescription, FieldLabel } from '@octarr/ui/field'
@@ -8,7 +9,10 @@ import { PasswordInput } from '@octarr/ui/password-input'
 import App from '#/layouts/app.astro'
 import { field } from '#/lib/form'
 import { changePassword } from '#/server/auth'
+import { passkeysOf } from '#/server/auth/passkey-requests'
 import { PASSWORD_MIN_LENGTH } from '#/server/auth/password'
+
+import PasskeyAdd from '#/components/passkey-add.astro'
 
 const { session } = Astro.locals
 
@@ -36,6 +40,15 @@ if (Astro.request.method === 'POST') {
 		error = outcome.message
 		Astro.response.status = outcome.status
 	}
+}
+
+const passkeys = passkeysOf(session)
+
+// The server doesn't know the reader's time zone, so a day is all it says, and in UTC
+const dates = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' })
+
+function day(seconds: number): string {
+	return dates.format(seconds * 1000)
 }
 ---
 
@@ -68,5 +81,47 @@ if (Astro.request.method === 'POST') {
 				<Button type="submit">Change password</Button>
 			</div>
 		</form>
+	</Card>
+	<Card class="flex max-w-lg flex-col gap-5">
+		<div class="flex flex-col gap-1">
+			<h2 class="text-lg font-semibold">Passkeys</h2>
+			<p class="text-sm text-muted-foreground">
+				Sign in with your fingerprint, face, screen lock or a security key instead of your password.
+			</p>
+		</div>
+		{passkeys.length === 0 ? (
+			<p class="text-sm text-muted-foreground">No passkeys yet.</p>
+		) : (
+			<ul aria-label="Your passkeys" class="flex flex-col divide-y divide-border">
+				{passkeys.map((passkey) => (
+					<li class="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
+						<div class="flex min-w-0 flex-1 flex-col gap-0.5">
+							<p class="flex items-center gap-2 text-sm font-medium">
+								<span class="truncate">{passkey.name}</span>
+								{passkey.backedUp && <Badge>Synced</Badge>}
+							</p>
+							<p class="text-sm text-muted-foreground">
+								Added {day(passkey.createdAt)} ·{' '}
+								{passkey.lastUsedAt === null
+									? 'Never used'
+									: `Last used ${day(passkey.lastUsedAt)}`}
+							</p>
+						</div>
+						<form method="post" action="/api/passkeys/remove">
+							<input type="hidden" name="id" value={passkey.id} />
+							<Button
+								type="submit"
+								variant="outline"
+								size="sm"
+								aria-label={`Remove ${passkey.name}`}
+							>
+								Remove
+							</Button>
+						</form>
+					</li>
+				))}
+			</ul>
+		)}
+		<PasskeyAdd />
 	</Card>
 </App>

@@ -30,7 +30,7 @@ const COOKIE = 'octarr_session'
 
 const attempts = createAttemptLimiter()
 
-const trustedProxies = trustList(config.trustProxy)
+export const trustedProxies = trustList(config.trustProxy)
 
 const setupCode = createSetupCode(config.setupToken)
 
@@ -77,14 +77,14 @@ export function currentSession(cookies: AstroCookies, secure: boolean): Resolved
 	return session
 }
 
-interface Context {
+export interface Context {
 	cookies: AstroCookies
 	request: Request
 	/** Whether browsers reach the site over HTTPS, which decides the cookie's `Secure` flag. */
 	secure: boolean
 }
 
-function startSession(context: Context, userId: string): void {
+export function startSession(context: Context, userId: string): void {
 	const token = createSession(db, userId, context.request.headers.get('User-Agent'))
 
 	setCookie(context.cookies, token, context.secure)
@@ -98,7 +98,21 @@ export function signOut(cookies: AstroCookies, sessionId: string | null): void {
 	cookies.delete(COOKIE, { path: '/' })
 }
 
-export type Outcome = { ok: true } | { ok: false; status: number; message: string }
+export interface Failure {
+	ok: false
+	status: number
+	message: string
+}
+
+export type Outcome = { ok: true } | Failure
+
+export function tooManyAttempts(wait: number): Failure {
+	return {
+		ok: false,
+		status: 429,
+		message: `Too many attempts. Try again in ${Math.ceil(wait / 60)} min.`,
+	}
+}
 
 interface Credentials {
 	username: string
@@ -117,11 +131,7 @@ export async function signIn(
 	const wait = attempts.retryAfter(input.username, address)
 
 	if (wait > 0) {
-		return {
-			ok: false,
-			status: 429,
-			message: `Too many attempts. Try again in ${Math.ceil(wait / 60)} min.`,
-		}
+		return tooManyAttempts(wait)
 	}
 
 	// Counted before the slow password check, so attempts sent together can't all slip past the limit

@@ -2,9 +2,11 @@ import node from '@astrojs/node'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'astro/config'
 
+import { MAX_BODY_BYTES } from './src/server/body-limit'
+
 export default defineConfig({
 	output: 'server',
-	adapter: node({ mode: 'standalone' }),
+	adapter: node({ mode: 'standalone', bodySizeLimit: MAX_BODY_BYTES }),
 	server: { port: 7575 },
 	security: {
 		// The middleware checks the origin itself, against OCTARR_PUBLIC_ORIGIN when a proxy is in front

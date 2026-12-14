@@ -10,6 +10,8 @@ import { field } from '#/lib/form'
 import { signIn } from '#/server/auth'
 import { safeNextPath } from '#/server/auth/next-path'
 
+import PasskeySignIn from '#/components/passkey-sign-in.astro'
+
 const next = safeNextPath(Astro.url.searchParams.get('next'))
 
 if (Astro.locals.user) {
@@ -63,4 +65,5 @@ if (Astro.request.method === 'POST') {
 		</Field>
 		<Button type="submit">Sign in</Button>
 	</form>
+	<PasskeySignIn />
 </Auth>

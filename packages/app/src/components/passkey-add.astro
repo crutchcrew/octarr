@@ -1,0 +1,112 @@
+---
+import { Alert } from '@octarr/ui/alert'
+import { Button } from '@octarr/ui/button'
+import { Field, FieldDescription, FieldLabel } from '@octarr/ui/field'
+import { Input } from '@octarr/ui/input'
+
+import { PASSKEY_NAME_MAX_LENGTH } from '#/server/auth/passkeys'
+
+// The form stays hidden until its script finds a browser that can make passkeys. Until then, and
+// without JavaScript, the sentence above it says why there is nothing to press.
+---
+
+<octarr-passkey-add class="flex flex-col gap-4">
+	<p data-unsupported class="text-sm text-muted-foreground">
+		Adding a passkey needs JavaScript and a browser that supports passkeys.
+	</p>
+	<form hidden class="flex flex-col gap-4">
+		<Alert variant="destructive" hidden>
+			<span data-message></span>
+		</Alert>
+		<Field>
+			<FieldLabel for="passkey-name">Passkey name</FieldLabel>
+			<Input id="passkey-name" name="name" maxlength={PASSKEY_NAME_MAX_LENGTH} autocomplete="off" />
+			<FieldDescription>
+				Optional. Tells your passkeys apart, like “MacBook” or “Security key”.
+			</FieldDescription>
+		</Field>
+		<div>
+			<Button type="submit">Add a passkey</Button>
+		</div>
+	</form>
+</octarr-passkey-add>
+
+<script>
+	import {
+		browserSupportsWebAuthn,
+		startRegistration,
+		WebAuthnError,
+	} from '@simplewebauthn/browser'
+
+	import { CreationOptions, Done } from '#/lib/passkey-json'
+	import { postJson, showMessage, wasDismissed } from '#/lib/passkey-page'
+
+	const FAILED = "That passkey couldn't be added. Try again."
+
+	/** What to tell the user when the browser made no passkey, if anything. */
+	function problem(error: Error): string | null {
+		if (
+			error instanceof WebAuthnError &&
+			error.code === 'ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED'
+		) {
+			return 'This device already holds a passkey for your account.'
+		}
+
+		return wasDismissed(error) ? null : FAILED
+	}
+
+	/** Adds one passkey. Reloads the page when it works; otherwise returns what to tell the user, if anything. */
+	async function add(name: string): Promise<string | null> {
+		const options = await postJson('/api/passkeys/registration/options', CreationOptions)
+
+		if (!options.ok) {
+			return options.message ?? FAILED
+		}
+
+		try {
+			const response = await startRegistration({ optionsJSON: options.body })
+
+			const added = await postJson(
+				'/api/passkeys/registration/verify',
+				Done,
+				JSON.stringify({ response, name }),
+			)
+
+			if (!added.ok) {
+				return added.message ?? FAILED
+			}
+
+			// A fresh request for the page, so a password change that drew it isn't sent again
+			location.assign(location.pathname)
+
+			return null
+		} catch (error) {
+			return error instanceof Error ? problem(error) : FAILED
+		}
+	}
+
+	class PasskeyAdd extends HTMLElement {
+		public connectedCallback(): void {
+			const form = this.querySelector('form')
+			const button = this.querySelector('button')
+			const name = this.querySelector('input')
+			const unsupported = this.querySelector<HTMLElement>('[data-unsupported]')
+
+			if (!form || !button || !name || !unsupported || !browserSupportsWebAuthn()) {
+				return
+			}
+
+			unsupported.hidden = true
+			form.hidden = false
+			form.addEventListener('submit', async (event) => {
+				event.preventDefault()
+				button.disabled = true
+				showMessage(this, null)
+				showMessage(this, await add(name.value))
+				button.disabled = false
+			})
+		}
+	}
+
+	customElements.define('octarr-passkey-add', PasskeyAdd)
+</script>

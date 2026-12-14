@@ -11,7 +11,7 @@ const NEW_PASSWORD = 'staple battery horse'
 async function signIn(page: Page, password: string): Promise<void> {
 	await page.getByLabel('Username', { exact: true }).fill(USERNAME)
 	await page.getByLabel('Password', { exact: true }).fill(password)
-	await page.getByRole('button', { name: 'Sign in' }).click()
+	await page.getByRole('button', { name: 'Sign in', exact: true }).click()
 }
 
 /** Posts a wrong password for a username nobody has, as the sign-in form would. */
@@ -112,7 +112,7 @@ test.describe('accounts', () => {
 
 		await page.getByLabel('Username', { exact: true }).fill('nobody')
 		await page.getByLabel('Password', { exact: true }).fill('not the password')
-		await page.getByRole('button', { name: 'Sign in' }).click()
+		await page.getByRole('button', { name: 'Sign in', exact: true }).click()
 
 		await expect(page.getByRole('alert')).toHaveText("That username and password don't match.")
 	})
@@ -178,6 +178,17 @@ test.describe('accounts', () => {
 		await page.goto('/settings/account')
 
 		await expect(page.getByRole('heading', { name: 'Account' })).toBeVisible()
+	})
+
+	test('a body larger than any form here is refused before it is read', async ({ page }) => {
+		await page.goto('/login')
+
+		const response = await page.request.post('/login', {
+			form: { username: 'ghost', password: 'x'.repeat(300 * 1024) },
+			headers: { Origin: new URL(page.url()).origin },
+		})
+
+		expect(response.status()).toBe(413)
 	})
 
 	test('changing the password signs out the other devices', async ({ page, browser }) => {
