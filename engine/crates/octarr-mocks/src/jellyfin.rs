@@ -59,6 +59,9 @@ pub struct JellyfinState {
 	pub users: Vec<Value>,
 	/// The items, as `BaseItemDto` values with every field, whatever a request asks for.
 	pub items: Vec<Value>,
+	/// Leaves `TotalRecordCount` out of every page of items, as a server that does not count
+	/// them does.
+	pub no_total_record_count: bool,
 	/// How far the item list has been moved by [`Fault::ReorderPages`].
 	#[serde(skip)]
 	moved: usize,
@@ -784,12 +787,17 @@ async fn items(State(state): Shared, Query(params): Params, fault: Injected) -> 
 		})
 		.collect();
 
-	Json(json!({
+	let mut answer = json!({
 		"Items": page,
 		"TotalRecordCount": total,
 		"StartIndex": number("startIndex", 0),
-	}))
-	.into_response()
+	});
+
+	if state.no_total_record_count {
+		remove(&mut answer, "TotalRecordCount");
+	}
+
+	Json(answer).into_response()
 }
 
 #[cfg(test)]

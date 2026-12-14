@@ -477,19 +477,54 @@ async fn the_probe_of_a_gluetun_with_only_the_old_route_is_drift() -> TestResult
 
 	assert_eq!(
 		health.contract,
-		ContractStatus::Drift(vec![
-			Drift {
-				what: "version".to_owned(),
-				expected: "3.41 or later, below 4".to_owned(),
-				found: "v3.40.0".to_owned(),
-			},
-			route_drift(),
-		])
+		ContractStatus::Drift(vec![Drift {
+			what: "version".to_owned(),
+			expected: "3.41 or later, below 4".to_owned(),
+			found: "v3.40.0".to_owned(),
+		}])
 	);
+	// The version said it all: neither route is asked for
 	assert_eq!(rig.mock.requests_to("/v1/portforward"), []);
-	assert_eq!(rig.mock.requests_to("/v1/openvpn/portforwarded").len(), 1);
+	assert_eq!(rig.mock.requests_to("/v1/openvpn/portforwarded"), []);
 	assert_eq!(health.breaker.state, BreakerState::Closed);
 	assert_eq!(rig.mock.writes(), []);
+	Ok(())
+}
+
+/// A version outside the range is drift whatever its routes do: a route that fails or answers
+/// in another shape does not take the report with it.
+#[tokio::test]
+async fn a_version_out_of_range_is_drift_whatever_the_routes_answer() -> TestResult {
+	let drift = |found: &str| {
+		ContractStatus::Drift(vec![Drift {
+			what: "version".to_owned(),
+			expected: "3.41 or later, below 4".to_owned(),
+			found: found.to_owned(),
+		}])
+	};
+	let mut newer = GluetunState::example(KEY);
+	newer.version = "v4.0.0".to_owned();
+	let mut older = GluetunState::example(KEY);
+	older.version = "v3.40.0".to_owned();
+	let broken = Rig::serving(newer.clone()).await?;
+	let reshaped = Rig::serving(newer).await?;
+	let old = Rig::serving(older).await?;
+	broken
+		.mock
+		.inject("/v1/portforward", Fault::ServerError(500));
+	reshaped
+		.mock
+		.inject("/v1/portforward", Fault::MalformedJson);
+	old.mock
+		.inject("/v1/openvpn/portforwarded", Fault::ServerError(500));
+
+	let broken = broken.gluetun(no_cache())?.probe(far()).await;
+	let reshaped = reshaped.gluetun(no_cache())?.probe(far()).await;
+	let old = old.gluetun(no_cache())?.probe(far()).await;
+
+	assert_eq!(broken.contract, drift("v4.0.0"));
+	assert_eq!(reshaped.contract, drift("v4.0.0"));
+	assert_eq!(old.contract, drift("v3.40.0"));
 	Ok(())
 }
 

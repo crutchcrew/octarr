@@ -3,6 +3,7 @@
 //! Like the HTTP layer's tests, only the tests about time run on the paused clock.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::time::Duration;
 
 use octarr_mocks::Fault;
@@ -35,6 +36,24 @@ const MARKERS: [&str; 9] = [
 
 fn far() -> Instant {
 	Instant::now() + Duration::from_secs(30)
+}
+
+/// Runs `call` to its end on the paused clock, and lets no time pass before `arrived` says that
+/// its request reached the mock. The paused clock jumps to the next timer whenever the runtime
+/// is idle, which can be before a socket event arrives: the deadline would then fire on a
+/// message that never left. Yielding keeps the runtime busy until the message is there.
+async fn once_arrived<T>(call: impl Future<Output = T>, arrived: impl Fn() -> bool) -> T {
+	tokio::pin!(call);
+
+	while !arrived() {
+		tokio::select! {
+			biased;
+			ended = &mut call => return ended,
+			() = tokio::task::yield_now() => {}
+		}
+	}
+
+	call.await
 }
 
 fn topic() -> Result<Topic, Error> {
@@ -111,6 +130,17 @@ impl Rig {
 			.await
 	}
 
+	/// A tentacle that takes its address for ntfy's without asking, for a test on the paused
+	/// clock. That clock can jump to a deadline before a socket event arrives, and the health
+	/// check before the message would be one more exchange that can lose that race. The proof
+	/// has tests of its own.
+	fn proved(&self) -> Result<Ntfy, Error> {
+		let ntfy = self.ntfy()?;
+		ntfy.base.client().set_channel_proved(true);
+
+		Ok(ntfy)
+	}
+
 	/// Probes on a tentacle of its own and returns the class of the failure the health shows.
 	async fn probe(&self, deadline: Instant) -> Result<Option<ErrorClass>, Error> {
 		let health = self.ntfy()?.probe(deadline).await;
@@ -155,7 +185,8 @@ async fn publishes_a_message_with_all_it_can_hold() -> TestResult {
 
 	let published = ntfy.publish(&topic()?, &message, far()).await?;
 
-	let requests = rig.mock.requests();
+	// The health check that went first is not among them
+	let requests = rig.mock.requests_to("/");
 	let stored = rig.mock.state().messages.clone();
 	assert_eq!(requests.len(), 1);
 	assert_eq!(
@@ -378,14 +409,15 @@ async fn a_published_message_is_a_notification_and_not_a_write() -> TestResult {
 	let audit = rig.connector.audit().snapshot();
 	assert_eq!(audit.writes_sent(), 0);
 	assert_eq!(audit.notifications_sent(), 1);
-	assert_eq!(audit.requests_sent(), 1);
+	// The health check that proves the address is ntfy's, then the message
+	assert_eq!(audit.requests_sent(), 2);
 	assert_eq!(
 		audit
 			.rows
 			.iter()
 			.map(|row| (row.class, row.method.as_str(), row.requests))
 			.collect::<Vec<_>>(),
-		[(Class::Notify, "POST", 1)]
+		[(Class::Read, "GET", 1), (Class::Notify, "POST", 1)]
 	);
 	// The mock classes a published message as the audit does
 	assert_eq!(rig.mock.writes(), []);
@@ -567,12 +599,93 @@ async fn the_probe_of_another_app_at_the_address_shows_in_the_health() -> TestRe
 	Ok(())
 }
 
+/// A message needs no permit, so the kind of the tentacle cannot be all that lets one out: an
+/// address that is another app's would get a `POST`. Nothing is sent to an address that has
+/// not answered the health check as ntfy does.
+#[tokio::test]
+async fn an_address_that_is_not_ntfy_s_is_sent_no_message() -> TestResult {
+	// Another app, and one that answers the health check with a success that is not ntfy's
+	let other = flaresolverr_mock::start(flaresolverr_mock::FlareSolverrState::example()).await?;
+	let odd = Rig::start().await?;
+	odd.mock.inject("/v1/health", Fault::MalformedJson);
+	let connector = Connector::new()?;
+	let pointed_at = |url: &str| -> Result<Ntfy, Error> {
+		let settings = Ntfy::settings(url, Auth::None)?;
+
+		Ok(Ntfy::new(&connector, "main", settings, Options::default()))
+	};
+	let message = Message::new("Example Pilot is ready");
+
+	let to_other = pointed_at(&other.url())?
+		.publish(&topic()?, &message, far())
+		.await;
+	let to_odd = pointed_at(&odd.mock.url())?
+		.publish(&topic()?, &message, far())
+		.await;
+
+	let methods = |requests: Vec<octarr_mocks::Recorded>| -> Vec<(String, String)> {
+		requests
+			.into_iter()
+			.map(|request| (request.method, request.path))
+			.collect()
+	};
+	let asked = [("GET".to_owned(), "/v1/health".to_owned())];
+	let audit = connector.audit().snapshot();
+	assert_eq!(
+		to_other,
+		Err(Error::Status {
+			code: 404,
+			body: String::new(),
+		})
+	);
+	assert_eq!(
+		to_odd,
+		Err(Error::Decode(
+			"the answer was not the one ntfy gives".to_owned()
+		))
+	);
+	// The health check, and no `POST` after it
+	assert_eq!(methods(other.requests()), asked);
+	assert_eq!(methods(odd.mock.requests()), asked);
+	assert_eq!(other.writes(), []);
+	assert_eq!(odd.mock.notifications(), []);
+	assert_eq!(odd.mock.state().messages, Vec::<Value>::new());
+	assert_eq!(audit.notifications_sent(), 0);
+	assert_eq!(audit.count(|row| row.class == Class::Notify), 0);
+	Ok(())
+}
+
+/// The proof is kept while messages arrive, and thrown away by one that fails: another app may
+/// answer at the address by then.
+#[tokio::test]
+async fn the_proof_is_kept_until_a_message_fails_and_is_asked_for_again() -> TestResult {
+	let rig = Rig::start().await?;
+	let ntfy = rig.ntfy()?;
+	let message = Message::new("Example Pilot is ready");
+	let proofs = || rig.mock.requests_to("/v1/health").len();
+
+	ntfy.publish(&topic()?, &message, far()).await?;
+	ntfy.publish(&topic()?, &message, far()).await?;
+	let kept = proofs();
+	rig.mock.inject_times("/", Fault::ServerError(502), 1);
+	let failed = ntfy.publish(&topic()?, &message, far()).await;
+	let after_failure = proofs();
+	ntfy.publish(&topic()?, &message, far()).await?;
+	let asked_again = proofs();
+	ntfy.publish(&topic()?, &message, far()).await?;
+
+	assert!(failed.is_err(), "{failed:?}");
+	assert_eq!((kept, after_failure, asked_again, proofs()), (1, 1, 2, 2));
+	assert_eq!(rig.mock.state().messages.len(), 4);
+	Ok(())
+}
+
 #[tokio::test]
 async fn an_injected_401_is_auth() -> TestResult {
 	let rig = Rig::start().await?;
-	rig.mock.inject("*", Fault::Unauthorized);
-
+	rig.mock.inject("/", Fault::Unauthorized);
 	let published = rig.publish(far()).await;
+	rig.mock.inject("/v1/health", Fault::Unauthorized);
 	let probed = rig.probe(far()).await?;
 
 	assert_eq!(published, Err(Error::Auth { code: 401 }));
@@ -584,9 +697,9 @@ async fn an_injected_401_is_auth() -> TestResult {
 #[tokio::test]
 async fn an_injected_5xx_is_status_with_nothing_of_the_answer() -> TestResult {
 	let rig = Rig::start().await?;
-	rig.mock.inject("*", Fault::ServerError(503));
-
+	rig.mock.inject("/", Fault::ServerError(503));
 	let published = rig.publish(far()).await;
+	rig.mock.inject("/v1/health", Fault::ServerError(503));
 	let probed = rig.probe(far()).await?;
 
 	assert_eq!(
@@ -603,9 +716,9 @@ async fn an_injected_5xx_is_status_with_nothing_of_the_answer() -> TestResult {
 #[tokio::test]
 async fn an_injected_reset_is_reset() -> TestResult {
 	let rig = Rig::start().await?;
-	rig.mock.inject("*", Fault::Reset);
-
+	rig.mock.inject("/", Fault::Reset);
 	let published = rig.publish(far()).await;
+	rig.mock.inject("/v1/health", Fault::Reset);
 	let probed = rig.probe(far()).await?;
 
 	assert_eq!(
@@ -614,16 +727,17 @@ async fn an_injected_reset_is_reset() -> TestResult {
 	);
 	assert_eq!(probed, Some(ErrorClass::Reset));
 	// One request each: a message whose connection broke is not sent again
-	assert_eq!(rig.mock.requests().len(), 2);
+	assert_eq!(rig.mock.requests_to("/").len(), 1);
+	assert_eq!(rig.mock.requests_to("/v1/health").len(), 2);
 	Ok(())
 }
 
 #[tokio::test]
 async fn injected_malformed_json_is_decode_with_nothing_of_the_answer() -> TestResult {
 	let rig = Rig::start().await?;
-	rig.mock.inject("*", Fault::MalformedJson);
-
+	rig.mock.inject("/", Fault::MalformedJson);
 	let published = rig.publish(far()).await;
+	rig.mock.inject("/v1/health", Fault::MalformedJson);
 	let probed = rig.probe(far()).await?;
 
 	assert_eq!(
@@ -632,8 +746,9 @@ async fn injected_malformed_json_is_decode_with_nothing_of_the_answer() -> TestR
 			"the answer was not the one ntfy gives".to_owned()
 		))
 	);
-	// Any success status says ntfy is healthy, whatever the answer holds
-	assert_eq!(probed, None);
+	assert_eq!(rig.mock.requests_to("/").len(), 1);
+	// A success that does not say `healthy` is not ntfy's answer
+	assert_eq!(probed, Some(ErrorClass::Decode));
 	Ok(())
 }
 
@@ -641,14 +756,17 @@ async fn injected_malformed_json_is_decode_with_nothing_of_the_answer() -> TestR
 async fn an_injected_timeout_is_timeout_at_the_deadline_and_the_message_is_sent_once() -> TestResult
 {
 	let rig = Rig::start().await?;
-	rig.mock.inject("*", Fault::Timeout);
+	let ntfy = rig.proved()?;
+	rig.mock.inject("/", Fault::Timeout);
 	let (topic, message) = marked()?;
 	let started = Instant::now();
 
-	let published = rig
-		.ntfy()?
-		.publish(&topic, &message, Instant::now() + Duration::from_secs(5))
-		.await;
+	let published = once_arrived(
+		ntfy.publish(&topic, &message, Instant::now() + Duration::from_secs(5)),
+		|| !rig.mock.requests_to("/").is_empty(),
+	)
+	.await;
+	rig.mock.inject("/v1/health", Fault::Timeout);
 	let probed = rig.probe(Instant::now() + Duration::from_secs(5)).await?;
 
 	let error = published.err().ok_or("the message was published")?;
@@ -665,10 +783,16 @@ async fn an_injected_timeout_is_timeout_at_the_deadline_and_the_message_is_sent_
 #[tokio::test(start_paused = true)]
 async fn an_injected_slow_body_is_cut_off_at_the_deadline() -> TestResult {
 	let rig = Rig::start().await?;
+	let ntfy = rig.proved()?;
 	rig.mock
-		.inject("*", Fault::SlowBody(Duration::from_secs(60)));
+		.inject("/", Fault::SlowBody(Duration::from_secs(60)));
 
-	let published = rig.publish(Instant::now() + Duration::from_secs(5)).await;
+	let message = Message::new("Example Pilot is ready");
+	let published = once_arrived(
+		ntfy.publish(&topic()?, &message, Instant::now() + Duration::from_secs(5)),
+		|| !rig.mock.state().messages.is_empty(),
+	)
+	.await;
 
 	assert_eq!(
 		published.err().map(|error| error.class()),
@@ -760,7 +884,8 @@ async fn no_error_debug_output_or_audit_row_holds_a_message_or_the_token() -> Te
 		Fault::MalformedJson,
 	] {
 		rig.mock.clear_faults();
-		rig.mock.inject("*", fault);
+		// On the message's own route, so that the message leaves and meets the fault
+		rig.mock.inject("/", fault);
 
 		if let Err(error) = rig.ntfy()?.publish(&topic, &message, far()).await {
 			outputs.push(format!("{error} {error:?}"));

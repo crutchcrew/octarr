@@ -16,6 +16,8 @@ use crate::health::TentacleId;
 use crate::http::{Error, or_default};
 use crate::time::from_unix_seconds;
 
+use super::NO_CATEGORY;
+
 /// The fields of a torrent the list asks for. `torrent_get` answers only what it is asked.
 pub(super) const LIST_FIELDS: [&str; 25] = [
 	"added_date",
@@ -152,7 +154,7 @@ pub(super) struct Torrent {
 	percent_done: f64,
 	metadata_percent_complete: Option<f64>,
 	size_when_done: i64,
-	left_until_done: i64,
+	left_until_done: Option<i64>,
 	downloaded_ever: i64,
 	uploaded_ever: i64,
 	rate_download: i64,
@@ -193,7 +195,9 @@ impl Torrent {
 	/// - Stopped with a local error is [`TransferState::Error`], or
 	///   [`TransferState::MissingFiles`] when the message is the one for files that are gone. A
 	///   tracker's warning or error does not stop a torrent and does not change its state.
-	/// - Stopped with nothing left to download is [`TransferState::Completed`].
+	/// - Stopped with nothing left to download is [`TransferState::Completed`], when the daemon
+	///   says so itself: it sent `left_until_done` as zero and the metadata as whole, or it calls
+	///   the torrent finished. A torrent that leaves those out is not taken for complete.
 	/// - Downloading without metadata is [`TransferState::Metadata`].
 	/// - Downloading with nobody sending is [`TransferState::Stalled`]. `is_stalled` alone would
 	///   be late: it turns true only after the session's idle limit, thirty minutes by default,
@@ -209,7 +213,12 @@ impl Torrent {
 			return (TransferState::Unknown, "unknown".to_owned());
 		};
 		let local_error = self.error == fault::LOCAL_ERROR;
-		let done = self.has_metadata() && self.left_until_done == 0;
+		// Both have to be said. A field that is left out reads as nothing left and as metadata
+		// that is there, and a magnet link without its metadata has nothing left either
+		let done = self.left_until_done == Some(0)
+			&& self
+				.metadata_percent_complete
+				.is_some_and(|share| share >= 1.0);
 		let senders = self.peers_sending_to_us + self.webseeds_sending_to_us;
 		let (state, name) = match status {
 			activity::STOPPED if local_error && self.error_string.starts_with(NO_DATA_FOUND) => {
@@ -256,7 +265,8 @@ impl Torrent {
 
 	/// The torrent as a transfer of `client`.
 	///
-	/// - The category is the first label. Transmission has labels, not categories.
+	/// - The category is the first label, unless that label is [`NO_CATEGORY`]. Transmission has
+	///   labels, not categories.
 	/// - The seeds and peers connected are not in what the list asks for. They are counted from
 	///   the peers when the torrent was asked for with them.
 	/// - Whether it was started past the queue is not something the RPC tells.
@@ -307,7 +317,12 @@ impl Torrent {
 			ratio: self
 				.upload_ratio
 				.filter(|ratio| ratio.is_finite() && *ratio >= 0.0),
-			category: self.labels.into_iter().next().and_then(filled),
+			category: self
+				.labels
+				.into_iter()
+				.next()
+				.filter(|label| label != NO_CATEGORY)
+				.and_then(filled),
 			save_path: filled(self.download_dir),
 			added: from_unix_seconds(self.added_date),
 			completed: from_unix_seconds(self.done_date),
@@ -676,6 +691,29 @@ mod tests {
 	}
 
 	#[test]
+	fn a_stopped_torrent_is_complete_only_when_the_daemon_says_so() -> Result<(), serde_json::Error>
+	{
+		let said = json!({ "status": 0, "left_until_done": 0, "metadata_percent_complete": 1 });
+		let unsaid = [
+			json!({ "status": 0 }),
+			json!({ "status": 0, "left_until_done": null, "metadata_percent_complete": null }),
+			json!({ "status": 0, "left_until_done": 0 }),
+			json!({ "status": 0, "metadata_percent_complete": 1 }),
+			json!({ "status": 0, "percent_done": 1 }),
+		];
+
+		let complete = torrent(said)?.state().0;
+		let states = unsaid
+			.into_iter()
+			.map(|fields| Ok(torrent(fields)?.state().0))
+			.collect::<Result<Vec<_>, serde_json::Error>>()?;
+
+		assert_eq!(complete, TransferState::Completed);
+		assert_eq!(states, [TransferState::Paused; 5]);
+		Ok(())
+	}
+
+	#[test]
 	fn names_every_state() -> Result<(), serde_json::Error> {
 		let no_data = "No data found! Ensure your drives are connected or use \"Set Location\".";
 		let rows = [
@@ -685,7 +723,7 @@ mod tests {
 				"stopped",
 			),
 			(
-				json!({ "status": 0, "left_until_done": 0 }),
+				json!({ "status": 0, "left_until_done": 0, "metadata_percent_complete": 1.0 }),
 				TransferState::Completed,
 				"stopped",
 			),

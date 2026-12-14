@@ -550,8 +550,9 @@ fn present<'de, D: Deserializer<'de>>(
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(super) struct ItemsPage {
+	/// `None` when the server sends no count. That is not a library of nothing.
 	#[serde(default)]
-	pub total_record_count: u64,
+	pub total_record_count: Option<u64>,
 	#[serde(default, deserialize_with = "or_default")]
 	pub items: Vec<Item>,
 }

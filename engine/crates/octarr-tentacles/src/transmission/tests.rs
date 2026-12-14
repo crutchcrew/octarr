@@ -206,6 +206,10 @@ async fn abandon<T>(call: impl Future<Output = T>, sent: impl Fn() -> bool) -> R
 	Ok(())
 }
 
+fn labels(names: &[&str]) -> Vec<String> {
+	names.iter().map(|&name| name.to_owned()).collect()
+}
+
 fn find(list: &[Transfer], number: u32) -> Result<&Transfer, String> {
 	list.iter()
 		.find(|transfer| transfer.id == id(number))
@@ -486,6 +490,38 @@ async fn an_action_that_is_dropped_on_the_way_still_expires_the_list() -> TestRe
 	let after_add = rig.asked("torrent_get");
 
 	assert_eq!((kept, after_action, after_add), (1, 2, 3));
+	Ok(())
+}
+
+/// The status holds the speeds and the counts of the whole client, which a transfer that was
+/// stopped or removed changes. It is read again after a write, like the list.
+#[tokio::test]
+async fn an_action_expires_the_status_too_whether_it_ended_or_was_dropped() -> TestResult {
+	let rig = Rig::start().await?;
+	let client = rig.client(Options {
+		port_test_ttl: None,
+		..Options::default()
+	})?;
+	let permit = &rig.permit;
+	client.capabilities(far()).await?;
+	client.status(far()).await;
+	client.status(far()).await;
+	let kept = rig.asked("session_stats");
+
+	client.pause(permit, &id(1), far()).await?;
+	client.status(far()).await;
+	let after_action = rig.asked("session_stats");
+
+	rig.mock.inject(RPC_PATH, Fault::Timeout);
+	abandon(client.remove_with_data(permit, &id(2), far()), || {
+		rig.mock.writes().len() == 2
+	})
+	.await?;
+	rig.mock.clear_faults();
+	client.status(far()).await;
+	let after_dropped = rig.asked("session_stats");
+
+	assert_eq!((kept, after_action, after_dropped), (1, 2, 3));
 	Ok(())
 }
 
@@ -920,9 +956,6 @@ async fn a_category_is_the_first_label_and_the_other_labels_stay() -> TestResult
 	let replaced = rig.labels_of(1);
 	client.set_category(permit, &id(1), "third", far()).await?;
 	let moved = rig.labels_of(1);
-	client.set_category(permit, &id(1), "", far()).await?;
-	let cleared = rig.labels_of(1);
-	let list = client.list(far()).await?;
 	client.set_category(permit, &id(6), "", far()).await?;
 	let comma = client.set_category(permit, &id(6), "one,two", far()).await;
 	let spaced = client.set_category(permit, &id(6), " example", far()).await;
@@ -932,13 +965,78 @@ async fn a_category_is_the_first_label_and_the_other_labels_stay() -> TestResult
 
 	assert_eq!(replaced, ["example", "second", "third"]);
 	assert_eq!(moved, ["third", "second"]);
-	assert_eq!(cleared, ["second"]);
-	// Not the same as a category: what is left reads as the category
-	assert_eq!(find(&list, 1)?.category.as_deref(), Some("second"));
 	assert_eq!(rig.labels_of(6), Vec::<String>::new());
 	assert!(matches!(comma, Err(Error::Invalid(_))));
 	assert!(matches!(spaced, Err(Error::Invalid(_))));
 	assert!(matches!(absent, Err(Error::Status { code: 404, .. })));
+	assert_eq!(rig.mock.writes().len(), 3);
+	Ok(())
+}
+
+/// The trait promises no category after one is cleared. With other labels left, the first of
+/// them would read as the category, so a label that says "none" holds the first place.
+#[tokio::test]
+async fn a_cleared_category_reads_as_none_and_the_other_labels_stay() -> TestResult {
+	let rig = Rig::start().await?;
+	let client = rig.client(no_cache())?;
+	let permit = &rig.permit;
+	let category_of = |list: &[Transfer], number: u32| -> Result<Option<String>, String> {
+		Ok(find(list, number)?.category.clone())
+	};
+	{
+		let mut state = rig.mock.state();
+		let labelled = state.torrent(&mock::hash(1)).ok_or("no torrent 1")?;
+		labelled.labels = vec!["first".to_owned(), "second".to_owned(), "third".to_owned()];
+		// A torrent only another program labelled
+		let foreign = state.torrent(&mock::hash(2)).ok_or("no torrent 2")?;
+		foreign.labels = vec!["tv-example".to_owned()];
+	}
+
+	let foreign = category_of(&client.list(far()).await?, 2)?;
+	client.set_category(permit, &id(1), "", far()).await?;
+	let cleared = (
+		rig.labels_of(1),
+		category_of(&client.list(far()).await?, 1)?,
+	);
+	client.set_category(permit, &id(1), "", far()).await?;
+	let cleared_twice = rig.labels_of(1);
+	client
+		.set_category(permit, &id(1), "example", far())
+		.await?;
+	let set_again = (
+		rig.labels_of(1),
+		category_of(&client.list(far()).await?, 1)?,
+	);
+	client.set_category(permit, &id(2), "", far()).await?;
+	let alone = (
+		rig.labels_of(2),
+		category_of(&client.list(far()).await?, 2)?,
+	);
+	let reserved = client
+		.set_category(permit, &id(2), NO_CATEGORY, far())
+		.await;
+	let options = AddOptions {
+		category: Some(NO_CATEGORY.to_owned()),
+		..AddOptions::default()
+	};
+	let added = client
+		.add_magnet(permit, &magnet(900), &options, far())
+		.await;
+
+	assert_eq!(foreign.as_deref(), Some("tv-example"));
+	assert_eq!(cleared, (labels(&[NO_CATEGORY, "second", "third"]), None));
+	assert_eq!(cleared_twice, [NO_CATEGORY, "second", "third"]);
+	assert_eq!(
+		set_again,
+		(
+			labels(&["example", "second", "third"]),
+			Some("example".to_owned())
+		)
+	);
+	// With no other label there is nothing to keep apart, and no label is left behind
+	assert_eq!(alone, (Vec::new(), None));
+	assert!(matches!(reserved, Err(Error::Invalid(_))));
+	assert!(matches!(added, Err(Error::Invalid(_))));
 	assert_eq!(rig.mock.writes().len(), 4);
 	Ok(())
 }
@@ -1501,6 +1599,9 @@ impl<'a> MockFixture<'a> {
 	}
 }
 
+/// What the fixture puts on a transfer beside its category.
+const BESIDE_THE_CATEGORY: [&str; 2] = ["kept-one", "kept-two"];
+
 impl Fixture for MockFixture<'_> {
 	fn transfer_in(&self, state: TransferState) -> BoxFuture<'_, Option<TransferId>> {
 		let number = self.next.fetch_add(1, Ordering::Relaxed);
@@ -1551,6 +1652,33 @@ impl Fixture for MockFixture<'_> {
 		Some("example".to_owned())
 	}
 
+	fn transfer_with_labels<'a>(&'a self, category: &'a str) -> BoxFuture<'a, Option<TransferId>> {
+		let number = self.next.fetch_add(1, Ordering::Relaxed);
+		let hash = mock::hash(number);
+		// The category is the first label, and the others are what has to stay
+		let labels = [&[category][..], &BESIDE_THE_CATEGORY[..]].concat();
+		let torrent = Torrent::new(
+			&hash,
+			&format!("Example Torrent {number}"),
+			mock::status::STOPPED,
+		)
+		.labelled(&labels);
+
+		self.mock.state().add(torrent);
+
+		Box::pin(async move { Some(TransferId::new(hash)) })
+	}
+
+	fn labels_kept<'a>(&'a self, id: &'a TransferId) -> BoxFuture<'a, Option<bool>> {
+		let kept = self.mock.state().torrent(id.as_str()).map(|torrent| {
+			BESIDE_THE_CATEGORY
+				.iter()
+				.all(|kept| torrent.labels.iter().any(|label| label == kept))
+		});
+
+		Box::pin(async move { kept })
+	}
+
 	fn data_kept<'a>(&'a self, id: &'a TransferId) -> BoxFuture<'a, Option<bool>> {
 		let removed = self.mock.state().removed.clone();
 
@@ -1596,7 +1724,7 @@ async fn passes_the_conformance_suite() -> TestResult {
 		)],
 		"\n{report}"
 	);
-	assert_eq!(report.passed().len(), 27, "\n{report}");
+	assert_eq!(report.passed().len(), 28, "\n{report}");
 	// What the suite sent for the transfers it did not ask to change went nowhere: every write
 	// named one hash
 	assert!(rig.written().iter().all(|(method, params)| {
@@ -1630,6 +1758,7 @@ async fn a_run_for_a_real_client_names_the_checks_it_leaves_out() -> TestResult 
 			"a transfer being moved reads as moving",
 			"a transfer with an error reads as error",
 			"a transfer without its files reads as missing_files",
+			"clearing a category leaves none and keeps the other labels",
 		],
 		"\n{report}"
 	);

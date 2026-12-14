@@ -13,6 +13,12 @@
 //! which the audit counts apart from the writes. This tentacle is the only one that builds such
 //! a request, and the HTTP client sends one for no other kind of tentacle.
 //!
+//! The kind alone would leave a hole: the address in the settings could be any app's, and a
+//! message would then be a `POST` to that app with no permit. So no message leaves until the
+//! address has answered ntfy's health check with ntfy's own answer, a JSON object that says
+//! `healthy`. [`Ntfy::publish`] asks first when that is not known, the probe renews it, and a
+//! message that fails or is dropped on its way throws it away: the next one asks again.
+//!
 //! # What a message holds stays in it
 //!
 //! A message names what a user watches. Its text is in the request and nowhere else:
@@ -112,10 +118,14 @@ impl Ntfy {
 	/// not show at all. A message with a sequence id is safe to send again, where the server
 	/// and the apps know sequence ids: it replaces itself.
 	///
+	/// The message leaves only for an address that has answered the health check as ntfy does.
+	/// When that is not known, the health check is asked first, and its error is this call's.
+	///
 	/// # Errors
 	///
 	/// [`Error::Invalid`] for a message ntfy would refuse, before anything is sent, and any
-	/// [`Error`] of the request. No error holds any of the message.
+	/// [`Error`] of the request or of the health check before it. No error holds any of the
+	/// message.
 	pub async fn publish(
 		&self,
 		topic: &Topic,
@@ -125,22 +135,36 @@ impl Ntfy {
 		let client = self.base.client();
 		let request = Request::notify(Method::POST, "/").json(&message.wire(topic)?);
 
+		if !client.channel_proved() {
+			self.healthy(deadline).await?;
+		}
+
 		client
 			.json(request, deadline)
 			.await
 			.map_err(|error| quiet(client, error))
 	}
 
-	/// Asks ntfy whether it is healthy. Any success status is a yes: the answer's fields have
-	/// changed between versions.
+	/// Asks ntfy whether it is healthy, and takes its answer as the proof that the address is
+	/// ntfy's: a success whose body is a JSON object with `healthy` in it, which is all that
+	/// every version sends. Another app at the address answers with an error or with another
+	/// body, and is sent no message.
 	async fn healthy(&self, deadline: Instant) -> Result<(), Error> {
 		let client = self.base.client();
+		let answer = client
+			.run(
+				Request::get("/v1/health"),
+				deadline,
+				|response| match serde_json::from_slice::<models::Healthy>(&response.body) {
+					Ok(_) => Ok(()),
+					Err(_) => Err(Error::Decode(String::new())),
+				},
+			)
+			.await;
 
-		client
-			.send(Request::get("/v1/health"), deadline)
-			.await
-			.map(drop)
-			.map_err(|error| quiet(client, error))
+		client.set_channel_proved(answer.is_ok());
+
+		answer.map_err(|error| quiet(client, error))
 	}
 }
 

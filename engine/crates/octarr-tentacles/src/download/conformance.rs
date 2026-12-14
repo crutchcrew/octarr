@@ -11,8 +11,9 @@
 //! checks that need it as skipped.
 //!
 //! A run against a real client says so in its [`Options`]. The states no client reaches without
-//! peers are then left out by the suite itself, each by name and with the reason, so a fixture
-//! that fails to make one of the others cannot pass for one that was never meant to.
+//! peers, and the one check whose transfer cannot be made through the trait, are then left out
+//! by the suite itself, each by name and with the reason, so a fixture that fails to make one of
+//! the others cannot pass for one that was never meant to.
 
 use std::fmt;
 use std::time::Duration;
@@ -48,6 +49,16 @@ pub trait Fixture: Send + Sync {
 	/// A category that exists in the client, if it has categories.
 	fn category(&self) -> Option<String>;
 
+	/// Makes one new transfer in `category` that also carries what the client keeps on a
+	/// transfer beside its category: qBittorrent's tags, or the further labels of a client
+	/// where a label stands in for the category. Returns its id, or `None` when this fixture
+	/// cannot make one.
+	fn transfer_with_labels<'a>(&'a self, category: &'a str) -> BoxFuture<'a, Option<TransferId>>;
+
+	/// Whether everything [`Fixture::transfer_with_labels`] put on the transfer beside its
+	/// category is still on it, or `None` when this fixture cannot tell.
+	fn labels_kept<'a>(&'a self, id: &'a TransferId) -> BoxFuture<'a, Option<bool>>;
+
 	/// Whether the data of a removed transfer is still on disk, or `None` when this fixture
 	/// cannot tell.
 	fn data_kept<'a>(&'a self, id: &'a TransferId) -> BoxFuture<'a, Option<bool>>;
@@ -80,6 +91,7 @@ impl Scope {
 				.iter()
 				.filter(|(_, _, without_peers)| without_peers.is_err())
 				.map(|(_, name, _)| *name)
+				.chain([CLEAR_CATEGORY])
 				.collect(),
 		}
 	}
@@ -218,6 +230,12 @@ fn ensure(holds: bool, what: impl FnOnce() -> String) -> Outcome {
 	}
 }
 
+/// The name of the check that a cleared category leaves none.
+const CLEAR_CATEGORY: &str = "clearing a category leaves none and keeps the other labels";
+
+/// Why a run against a real client leaves [`CLEAR_CATEGORY`] out.
+const CLEAR_CATEGORY_NEEDS: &str = "a label beside a category is put on a transfer through the client's own interface, and the fixture of a real client has the trait alone";
+
 /// Every state of the trait's vocabulary, with the name of its check, and whether a real client
 /// can be brought to it with no peer to download from: if not, why not.
 const STATES: [(TransferState, &str, Result<(), &str>); 11] = [
@@ -347,6 +365,15 @@ pub async fn run(
 	add(
 		"set category follows the capability",
 		suite.set_category().await,
+	);
+	add(
+		CLEAR_CATEGORY,
+		match options.scope {
+			Scope::RealClient => Err(Stop::Skip(format!(
+				"left out of a run against a real client: {CLEAR_CATEGORY_NEEDS}"
+			))),
+			Scope::Everything => suite.clear_category().await,
+		},
 	);
 	add(
 		"add by magnet follows the capability",
@@ -770,6 +797,49 @@ impl Suite<'_> {
 		.await?;
 
 		Ok(())
+	}
+
+	/// Checks that a transfer taken out of its category has none afterwards, whatever else it
+	/// carries, and that what it carries beside the category stays through that and through
+	/// the next category it is given.
+	async fn clear_category(&self) -> Outcome {
+		if !self.caps().await?.categories {
+			return Err(Stop::Skip("the client has no categories".to_owned()));
+		}
+
+		let Some(category) = self.fixture.category() else {
+			return Err(Stop::Skip("the fixture has no category".to_owned()));
+		};
+		let Some(id) = self.fixture.transfer_with_labels(&category).await else {
+			return Err(Stop::Skip(
+				"the fixture has no transfer with labels beside its category".to_owned(),
+			));
+		};
+		let in_category = |found: Option<&Transfer>| {
+			found.is_some_and(|transfer| transfer.category.as_deref() == Some(&category))
+		};
+		let kept = async |after: &str| match self.fixture.labels_kept(&id).await {
+			Some(false) => fail(format!("{after} took the other labels with it")),
+			_ => Ok(()),
+		};
+
+		self.until(&id, "the category never showed", in_category)
+			.await?;
+		self.client
+			.set_category(self.permit, &id, "", self.deadline())
+			.await?;
+		self.until(&id, "the category was never cleared", |found| {
+			found.is_some_and(|transfer| transfer.category.is_none())
+		})
+		.await?;
+		kept("clearing the category").await?;
+		self.client
+			.set_category(self.permit, &id, &category, self.deadline())
+			.await?;
+		self.until(&id, "the category never came back", in_category)
+			.await?;
+
+		kept("setting the category again").await
 	}
 
 	/// Checks that a transfer that was added shows in the list.

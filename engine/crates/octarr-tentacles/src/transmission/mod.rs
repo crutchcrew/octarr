@@ -20,10 +20,16 @@
 //!
 //! Where Transmission differs from the trait's words:
 //!
-//! - It has labels, not categories. A transfer's category is its first label. Setting one
-//!   replaces the first label and keeps the others, and clearing it removes the first label, so
-//!   a torrent with more labels then reads as being in the next one. A label is not registered
-//!   anywhere and brings no save path.
+//! - It has labels, not categories. A transfer's category is its first label, written as it
+//!   is: that is the one label Sonarr and Radarr give a torrent for their category, so what they
+//!   wrote reads as a category here and what octarr writes is one to them. A label is not
+//!   registered anywhere and brings no save path.
+//! - Setting a category replaces the first label and keeps the others. Clearing it takes the
+//!   first label away, and the others stay. With others left, the first of them would then
+//!   read as the category, so the label [`NO_CATEGORY`] is put in the first place: it reads as
+//!   no category, and the next category that is set replaces it. A torrent that only another
+//!   program labelled is read by the same rule: its first label is its category, and the trait
+//!   does not show the others.
 //! - It starts a transfer past the queue once (`torrent_start_now`), and keeps no flag that could
 //!   be read back or cleared. So force start is a capability it does not have.
 //! - It does not say that a torrent is being moved, and it has no interface it is bound to.
@@ -67,6 +73,14 @@ const RPC_VERSIONS: VersionRange = VersionRange {
 	min: &[6],
 	below: &[7],
 };
+
+/// The label in the first place of a transfer that has no category and has other labels.
+///
+/// A category is the first label, so a transfer whose category was cleared while it had other
+/// labels would read as being in the first of those. This label holds the place: it reads as no
+/// category, a category that is set replaces it, and it is never put on a transfer without
+/// other labels. It cannot be set as a category.
+pub const NO_CATEGORY: &str = "octarr-no-category";
 
 /// The first RPC version, as the number that counted them, with `sequential_download`.
 const RPC_WITH_SEQUENTIAL: i64 = 18;
@@ -187,6 +201,14 @@ impl Transmission {
 		}
 	}
 
+	/// What a write arms before its request leaves.
+	fn expire(&self) -> Expire<'_> {
+		Expire {
+			transfers: &self.transfers,
+			overview: &self.overview,
+		}
+	}
+
 	/// Sends one method for the one transfer `id`, with `more` beside its id.
 	async fn act(
 		&self,
@@ -204,7 +226,7 @@ impl Transmission {
 		// Set last, so nothing in `more` can stand in the place of the one transfer
 		params.insert("ids".to_owned(), json!([hash_of(id)?]));
 
-		let _expire = Expire(&self.transfers);
+		let _expire = self.expire();
 
 		self.rpc
 			.write(permit, method, Value::Object(params), deadline)
@@ -233,7 +255,7 @@ impl Transmission {
 			params.insert("paused".to_owned(), json!(paused));
 		}
 
-		let _expire = Expire(&self.transfers);
+		let _expire = self.expire();
 		let answer = self
 			.rpc
 			.write(permit, "torrent_add", Value::Object(params), deadline)
@@ -535,16 +557,20 @@ impl DownloadClient for Transmission {
 					body: "no such transfer".to_owned(),
 				});
 			};
-			let others = torrent
+			// The first label is the category, or the mark of none, and goes either way
+			let others: Vec<String> = torrent
 				.labels
 				.into_iter()
 				.skip(1)
-				.filter(|label| Some(label.as_str()) != category);
-			let labels: Vec<String> = category
-				.map(str::to_owned)
-				.into_iter()
-				.chain(others)
+				.filter(|label| Some(label.as_str()) != category && label != NO_CATEGORY)
 				.collect();
+			// With no category and other labels left, the first of them would read as one
+			let first = match category {
+				None if others.is_empty() => None,
+				None => Some(NO_CATEGORY),
+				category => category,
+			};
+			let labels: Vec<String> = first.map(str::to_owned).into_iter().chain(others).collect();
 
 			self.act(
 				permit,
@@ -622,14 +648,21 @@ impl DownloadClient for Transmission {
 	}
 }
 
-/// Expires the transfers when it is dropped. An action arms one before its request leaves, so the
-/// transfers are read again whether the action ended, failed, or was dropped by a caller that
-/// stopped waiting: in each case the daemon may have done what it was asked.
-struct Expire<'a>(&'a Cache<(), Arc<Vec<Transfer>>>);
+/// Expires the transfers and the overview when it is dropped. An action arms one before its
+/// request leaves, so both are read again whether the action ended, failed, or was dropped by a
+/// caller that stopped waiting: in each case the daemon may have done what it was asked.
+///
+/// The overview goes with the transfers: its speeds, its counts and its free space are from
+/// before a transfer was stopped, started, added or removed.
+struct Expire<'a> {
+	transfers: &'a Cache<(), Arc<Vec<Transfer>>>,
+	overview: &'a Cache<(), Arc<Overview>>,
+}
 
 impl Drop for Expire<'_> {
 	fn drop(&mut self) {
-		self.0.invalidate(&());
+		self.transfers.invalidate(&());
+		self.overview.invalidate(&());
 	}
 }
 
@@ -651,11 +684,18 @@ fn hash_of(id: &TransferId) -> Result<String, Error> {
 }
 
 /// A category as a label the daemon keeps as it is written. It strips a label's ends and refuses
-/// one with a comma, so such a category would never read back.
+/// one with a comma, so such a category would never read back. Neither would the label that
+/// says a transfer has none.
 fn label_of(category: &str) -> Result<&str, Error> {
 	if category.is_empty() || category != category.trim() || category.contains(',') {
 		return Err(Error::Invalid(
 			"a Transmission label has no comma and no space at its ends",
+		));
+	}
+
+	if category == NO_CATEGORY {
+		return Err(Error::Invalid(
+			"this label is the one that says a transfer has no category",
 		));
 	}
 

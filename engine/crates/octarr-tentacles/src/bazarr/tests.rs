@@ -283,7 +283,7 @@ async fn reads_the_history_a_window_at_a_time_or_for_one_record() -> TestResult 
 	let of_episode = bazarr.episode_history_of(101, far()).await?;
 	let of_another = bazarr.episode_history_of(102, far()).await?;
 
-	assert_eq!(episodes.total, 1);
+	assert_eq!(episodes.total, Some(1));
 	assert_eq!(episodes.records.len(), 1);
 	assert_eq!(episodes.records[0].sonarr_episode_id, 101);
 	assert_eq!(episodes.records[0].action, HistoryAction::Downloaded);
@@ -308,7 +308,7 @@ async fn reads_the_history_a_window_at_a_time_or_for_one_record() -> TestResult 
 	assert_eq!(episodes.records[0].matches.len(), 4);
 	assert_eq!(episodes.records[0].dont_matches, ["hash"]);
 	// The total counts every event, whatever the window
-	assert_eq!((newest.total, newest.records.len()), (2, 1));
+	assert_eq!((newest.total, newest.records.len()), (Some(2), 1));
 	assert_eq!(newest.records[0].action, HistoryAction::Upgraded);
 	assert!(newest.records[0].upgradable);
 	assert_eq!(older.records[0].action, HistoryAction::Downloaded);

@@ -339,6 +339,16 @@ impl fmt::Debug for Message {
 	}
 }
 
+/// What ntfy answers to its health check. `apiHealthResponse` in ntfy's source: versions differ
+/// in what else they send, and every one sends `healthy`.
+#[derive(Debug, Deserialize)]
+pub(super) struct Healthy {
+	/// Read to be there and to be a yes or a no, which is what tells ntfy's answer from another
+	/// app's. A node that is not healthy says so with a 503, so the value itself adds nothing.
+	#[serde(rename = "healthy")]
+	_healthy: bool,
+}
+
 /// What ntfy answers to a published message: the message as it stored it. `Message` in ntfy's
 /// source. Only what names the message is kept. Its text, which ntfy sends back too, is not.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]

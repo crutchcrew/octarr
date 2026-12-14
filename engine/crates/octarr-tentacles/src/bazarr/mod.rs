@@ -337,7 +337,7 @@ impl Bazarr {
 		let listed: Listed<T> = self.base.client().json(request, deadline).await?;
 
 		Ok(Page {
-			total: listed.total,
+			total: Some(listed.total),
 			records: listed.data,
 		})
 	}
@@ -382,7 +382,7 @@ where
 					let listed: Listed<T> = client.json(request, deadline).await?;
 
 					Ok(Page {
-						total: listed.total,
+						total: Some(listed.total),
 						records: listed.data,
 					})
 				}

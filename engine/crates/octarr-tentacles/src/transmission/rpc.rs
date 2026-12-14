@@ -268,7 +268,10 @@ impl Rpc {
 		let mut retried = false;
 
 		loop {
-			let mut request = request().json(body).accept(StatusCode::CONFLICT);
+			let mut request = request()
+				.json(body)
+				.accept(StatusCode::CONFLICT)
+				.keep_header(SESSION_HEADER);
 
 			if let Some(id) = lock(&self.session).clone() {
 				request = request.header(SESSION_HEADER, id);

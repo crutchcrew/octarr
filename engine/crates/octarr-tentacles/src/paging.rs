@@ -6,7 +6,8 @@
 //!
 //! [`collect`] reads on a best effort. It notices three signs of a shift (a record seen twice, a
 //! total that changed between pages, a count that does not match the total) and then walks again
-//! from the first page. If the list keeps shifting, it returns what the last walk saw and says so
+//! from the first page. An app that sends no total is read until a page that is not full, and
+//! only a record seen twice shows a shift there. If the list keeps shifting, it returns what the last walk saw and says so
 //! in [`Paged::shift_seen`].
 //!
 //! It cannot notice every shift, and no reader of numbered pages can. When one record leaves and
@@ -25,8 +26,10 @@ use crate::http::Error;
 /// One page as an app returned it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page<T> {
-	/// How many records the whole list holds, as the app counted for this page.
-	pub total: u64,
+	/// How many records the whole list holds, as the app counted for this page, or `None` when
+	/// it sent no count. A count that is left out is not a count of zero: the list is then read
+	/// until a page that is not full.
+	pub total: Option<u64>,
 	/// The records of this page.
 	pub records: Vec<T>,
 }
@@ -116,12 +119,20 @@ where
 	for number in 1..=walk.max_pages.max(1) {
 		let page = fetch(number, page_size).await?;
 
-		if total.is_some_and(|before| before != page.total) {
+		if let (Some(before), Some(now)) = (total, page.total)
+			&& before != now
+		{
 			shift_seen = true;
 		}
 
-		total = Some(page.total);
+		total = page.total.or(total);
 		let empty = page.records.is_empty();
+		let full = u64::try_from(page.records.len()).is_ok_and(|held| held >= u64::from(page_size));
+		let last = match page.total {
+			Some(total) => u64::from(number) * u64::from(page_size) >= total,
+			// Without a count, the list ends at the first page that is not full
+			None => !full,
+		};
 
 		for record in page.records {
 			if seen.insert(key(&record)) {
@@ -131,15 +142,16 @@ where
 			}
 		}
 
-		if empty || u64::from(number) * u64::from(page_size) >= page.total {
+		if empty || last {
 			complete = true;
 			break;
 		}
 	}
 
 	let counted = u64::try_from(records.len()).ok();
+	let miscounted = total.is_some_and(|total| counted != Some(total));
 
-	Ok((records, shift_seen || !complete || counted != total))
+	Ok((records, shift_seen || !complete || miscounted))
 }
 
 #[cfg(test)]
@@ -161,7 +173,7 @@ mod tests {
 		let size = usize::try_from(size).unwrap_or(usize::MAX);
 
 		Page {
-			total: u64::try_from(list.len()).unwrap_or(u64::MAX),
+			total: Some(u64::try_from(list.len()).unwrap_or(u64::MAX)),
 			records: list.iter().skip(start).take(size).copied().collect(),
 		}
 	}
@@ -216,6 +228,62 @@ mod tests {
 				walks: 1
 			}
 		);
+		Ok(())
+	}
+
+	#[tokio::test]
+	async fn reads_a_list_without_a_total_until_a_page_that_is_not_full() -> Result<(), Error> {
+		let uncounted = |list: &'static [u32], number: u32, size: u32| Page {
+			total: None,
+			records: list
+				.chunks(usize::try_from(size).unwrap_or(usize::MAX))
+				.nth(usize::try_from(number - 1).unwrap_or(usize::MAX))
+				.unwrap_or_default()
+				.to_vec(),
+		};
+		let requests = RefCell::new(0);
+
+		let odd = collect(
+			SMALL,
+			|n| *n,
+			|number, size| {
+				*requests.borrow_mut() += 1;
+				let page = uncounted(&[1, 2, 3, 4, 5], number, size);
+				async move { Ok(page) }
+			},
+		)
+		.await?;
+		let after_odd = requests.replace(0);
+		// The last page is full, so only the empty one after it says that the list is over
+		let even = collect(
+			SMALL,
+			|n| *n,
+			|number, size| {
+				*requests.borrow_mut() += 1;
+				let page = uncounted(&[1, 2, 3, 4], number, size);
+				async move { Ok(page) }
+			},
+		)
+		.await?;
+
+		assert_eq!(
+			odd,
+			Paged {
+				records: vec![1, 2, 3, 4, 5],
+				shift_seen: false,
+				walks: 1
+			}
+		);
+		assert_eq!(after_odd, 3);
+		assert_eq!(
+			even,
+			Paged {
+				records: vec![1, 2, 3, 4],
+				shift_seen: false,
+				walks: 1
+			}
+		);
+		assert_eq!(*requests.borrow(), 3);
 		Ok(())
 	}
 
@@ -351,7 +419,7 @@ mod tests {
 				*requests.borrow_mut() += 1;
 				async move {
 					Ok(Page {
-						total: 1_000_000,
+						total: Some(1_000_000),
 						records: vec![number],
 					})
 				}

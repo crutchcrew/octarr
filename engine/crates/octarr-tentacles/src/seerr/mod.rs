@@ -312,7 +312,7 @@ where
 					let envelope: PageEnvelope<T> = client.json(request, deadline).await?;
 
 					Ok(Page {
-						total: envelope.page_info.results,
+						total: Some(envelope.page_info.results),
 						records: envelope.results,
 					})
 				}

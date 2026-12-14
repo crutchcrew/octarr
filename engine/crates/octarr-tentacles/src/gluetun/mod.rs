@@ -31,11 +31,12 @@
 //! only redirects and goes away with gluetun 4. The tentacle reads `/v1/portforward`, and its
 //! contract check reports a gluetun where only the old route answers as drift.
 //!
-//! The check asks the old route only of a gluetun that says it is older than 3.41, or of one
-//! that says it has no `/v1/portforward`. A current gluetun is never asked for it: its role need
-//! not open the old route, and the 401 for a route that is not open would open the breaker.
-//! For the same reason the check does not ask a gluetun older than 3.41 for the current route:
-//! 3.39 and 3.40 answer 401 for a route they do not know.
+//! The check asks the old route only of a gluetun that says it has no `/v1/portforward`. A
+//! current gluetun is never asked for it: its role need not open the old route, and the 401 for
+//! a route that is not open would open the breaker. A gluetun whose version is outside the
+//! range is reported by its version alone, and neither route is asked for: 3.39 and 3.40 answer
+//! 401 for the current route, which they do not know, and a route that fails would take the
+//! drift that is already known with it.
 
 mod models;
 #[cfg(test)]
@@ -251,7 +252,6 @@ impl Contract for Gluetun {
 		Box::pin(async move {
 			let client = self.base.client();
 			let numbers = version_numbers(version);
-			let mut drifts = Vec::new();
 			let route_drift = || Drift {
 				what: "port forward route".to_owned(),
 				expected: PORT_FORWARD.to_owned(),
@@ -260,19 +260,18 @@ impl Contract for Gluetun {
 
 			// An image built from the main branch calls itself `latest`, which no range can
 			// place. Such a build is checked by its routes alone
-			if !numbers.is_empty() {
-				drifts.extend(VERSIONS.drift("version", version));
-			}
+			let mut drifts = if numbers.is_empty() {
+				Vec::new()
+			} else {
+				VERSIONS.drift("version", version).into_iter().collect()
+			};
 
-			// A gluetun that says it is older than 3.41 has only the old route. It is not asked
-			// for the current one: 3.39 and 3.40 answer 401 for a route they do not know, and
-			// that would open the breaker as a refused credential does
-			if !numbers.is_empty() && numbers.as_slice() < VERSIONS.min {
-				client
-					.send(Request::get(OLD_PORT_FORWARD), deadline)
-					.await?;
-				drifts.push(route_drift());
-
+			// A version outside the range is the answer, and the routes are not asked for. They
+			// depend on the version: a route that fails, or answers in a shape this tentacle
+			// does not know, would take the drift that is known with it. And 3.39 and 3.40
+			// answer 401 for the current route, which they do not know, and that would open the
+			// breaker as a refused credential does
+			if !drifts.is_empty() {
 				return Ok(drifts);
 			}
 

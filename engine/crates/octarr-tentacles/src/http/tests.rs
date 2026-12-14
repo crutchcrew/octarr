@@ -740,6 +740,7 @@ async fn counts_a_notification_apart_from_the_writes() -> TestResult {
 	let server = Server::replying(OK_JSON).await?;
 	let connector = Connector::new()?;
 	let ntfy = connector.client(TentacleId::new(Kind::Ntfy, "main"), server.settings()?);
+	ntfy.set_channel_proved(true);
 
 	ntfy.send(Request::notify(Method::POST, "/"), far()).await?;
 
@@ -784,9 +785,12 @@ async fn only_a_notification_channel_sends_a_notification() -> TestResult {
 		Kind::Radarr,
 		Kind::Seerr,
 		Kind::Sonarr,
+		Kind::Transmission,
 	] {
 		let client = connector.client(TentacleId::new(kind, "main"), server.settings()?);
 		let request = Request::notify(Method::POST, "/api/v3/command");
+		// Proof that the address is a channel's does not make another kind one
+		client.set_channel_proved(true);
 
 		refused.push(client.send(request, far()).await);
 		// Refused before the breaker and the wire: the client learned nothing about the app
@@ -795,7 +799,7 @@ async fn only_a_notification_channel_sends_a_notification() -> TestResult {
 	}
 
 	let snapshot = connector.audit().snapshot();
-	assert_eq!(refused.len(), 9);
+	assert_eq!(refused.len(), 10);
 	assert!(
 		refused
 			.iter()
@@ -805,7 +809,7 @@ async fn only_a_notification_channel_sends_a_notification() -> TestResult {
 	assert_eq!(server.requests(), Vec::<String>::new());
 	assert_eq!(snapshot.requests_sent(), 0);
 	assert_eq!(snapshot.notifications_sent(), 0);
-	assert_eq!(snapshot.count(|row| row.outcome == Outcome::Blocked), 9);
+	assert_eq!(snapshot.count(|row| row.outcome == Outcome::Blocked), 10);
 	Ok(())
 }
 
@@ -1096,7 +1100,8 @@ async fn sends_a_basic_credential_a_header_and_json_and_reads_a_header_of_the_an
 	let request = Request::read(Method::POST, "/transmission/rpc")
 		.header("x-example-session", "old")
 		.json(&serde_json::json!({ "method": "example" }))
-		.accept(StatusCode::CONFLICT);
+		.accept(StatusCode::CONFLICT)
+		.keep_header("x-example-session");
 	let shown = format!("{request:?}");
 	let response = client.send(request, far()).await?;
 
@@ -1178,6 +1183,140 @@ async fn a_media_browser_credential_is_scrubbed_as_it_is_and_as_the_header_carri
 		redacted,
 		Error::Decode("unexpected [redacted] and [redacted]".to_owned())
 	);
+	Ok(())
+}
+
+/// An app that repeats a URL or a header in an error can write the credential percent-encoded,
+/// with the hex digits in either case. Every kind of credential comes out in each of those
+/// forms, and before the text is cut.
+#[tokio::test]
+async fn every_kind_of_credential_is_scrubbed_as_it_is_and_percent_encoded() -> TestResult {
+	// A secret with bytes that percent-encoding changes
+	let secret = "zq7/s3cret+key=&x y";
+	let forms = |raw: &str| -> Vec<String> {
+		let encoded = |upper: bool| -> String {
+			raw.bytes()
+				.map(|byte| match byte {
+					b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+						char::from(byte).to_string()
+					}
+					_ if upper => format!("%{byte:02X}"),
+					_ => format!("%{byte:02x}"),
+				})
+				.collect()
+		};
+
+		vec![raw.to_owned(), encoded(true), encoded(false)]
+	};
+	let token = {
+		use base64::Engine as _;
+
+		base64::engine::general_purpose::STANDARD.encode(format!("octarr:{secret}"))
+	};
+	let kinds = [
+		(
+			"bearer",
+			Credential::Bearer(Secret::new(secret)),
+			forms(secret),
+		),
+		(
+			"header",
+			Credential::Header {
+				name: "x-api-key",
+				value: Secret::new(secret),
+			},
+			forms(secret),
+		),
+		(
+			"media browser",
+			Credential::MediaBrowser(Secret::new(secret)),
+			forms(secret),
+		),
+		(
+			"basic",
+			Credential::Basic {
+				user: "octarr".to_owned(),
+				password: Secret::new(secret),
+			},
+			[forms(secret), forms(&token)].concat(),
+		),
+	];
+	// The lower-case form starts five characters before the place where the body is cut
+	let filler = "x".repeat(195);
+	let mut rows = Vec::new();
+
+	for (kind, credential, forms) in kinds {
+		let reply: &'static str = Box::leak(
+			format!(
+				"HTTP/1.1 500 Oops\r\nconnection: close\r\n\r\n{filler}{} and more",
+				forms[2]
+			)
+			.into_boxed_str(),
+		);
+		let server = Server::replying(reply.as_bytes()).await?;
+		let settings = Settings::new(&format!("http://{}", server.address), credential)?;
+		let client = Connector::new()?.client(TentacleId::new(Kind::Sonarr, "main"), settings);
+
+		let cut = client.send(Request::get("/"), far()).await;
+		let redacted = client.redact(Error::Decode(forms.join(" ")));
+
+		rows.push((kind, forms.len(), cut, redacted));
+	}
+
+	// The token of a user and a password has bytes that percent-encoding changes too
+	assert!(token.ends_with('='), "{token}");
+	for (kind, forms, cut, redacted) in rows {
+		assert_eq!(
+			redacted,
+			Error::Decode(vec!["[redacted]"; forms].join(" ")),
+			"{kind}"
+		);
+		assert_eq!(
+			cut,
+			Err(Error::Status {
+				code: 500,
+				body: format!("{filler}[reda"),
+			}),
+			"{kind}"
+		);
+	}
+	Ok(())
+}
+
+/// A response's headers and body are what an app sent, and an app can repeat a credential in
+/// either. Its `Debug` output says how the exchange ended and no more, and only a header the
+/// request asked for is kept at all.
+#[tokio::test]
+async fn a_response_prints_neither_its_headers_nor_its_body() -> TestResult {
+	let reply: &'static str = Box::leak(
+		format!(
+			"HTTP/1.1 200 OK\r\ncontent-type: application/json; echo={KEY}\r\nx-echo: {KEY}\r\n\
+			 set-cookie: session={KEY}\r\nx-wanted: abc123\r\nconnection: close\r\n\r\n\
+			 {{\"key\":\"{KEY}\"}}"
+		)
+		.into_boxed_str(),
+	);
+	let server = Server::replying(reply.as_bytes()).await?;
+	let client = server.client(&Connector::new()?)?;
+
+	let response = client
+		.send(Request::get("/").keep_header("x-wanted"), far())
+		.await?;
+
+	let length = response.body.len();
+	assert_eq!(
+		format!("{response:?}"),
+		format!(
+			"Response {{ status: 200, length: {length}, content_type: \
+			 Some(\"application/json; echo=[redacted]\"), .. }}"
+		)
+	);
+	assert_eq!(response.header("x-wanted"), Some("abc123"));
+	assert_eq!(response.header("X-Wanted"), Some("abc123"));
+	// Not asked for, so not kept
+	assert_eq!(response.header("x-echo"), None);
+	assert_eq!(response.header("set-cookie"), None);
+	assert_eq!(response.header("content-type"), None);
 	Ok(())
 }
 

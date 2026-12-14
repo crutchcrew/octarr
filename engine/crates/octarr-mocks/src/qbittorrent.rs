@@ -155,6 +155,8 @@ pub struct Torrent {
 	pub private: Option<bool>,
 	/// The place in the queue, from 1, or 0 when it has none.
 	pub priority: i64,
+	/// Its tags, which it keeps beside its category.
+	pub tags: Vec<String>,
 	/// Whether it was force started.
 	pub force_start: bool,
 	/// Whether it downloads in order.
@@ -211,6 +213,7 @@ impl Torrent {
 			completion_on: if done { 1_893_459_600 } else { -1 },
 			private: (!fetching).then_some(false),
 			priority: 0,
+			tags: Vec::new(),
 			force_start: state.starts_with("forced"),
 			seq_dl: false,
 			files: if fetching {
@@ -284,7 +287,7 @@ impl Torrent {
 			"seq_dl": self.seq_dl,
 			"f_l_piece_prio": false,
 			"category": self.category,
-			"tags": "",
+			"tags": self.tags.join(", "),
 			"super_seeding": false,
 			"force_start": self.force_start,
 			"save_path": self.save_path,

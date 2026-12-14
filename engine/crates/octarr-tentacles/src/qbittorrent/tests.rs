@@ -11,7 +11,7 @@ use octarr_mocks::qbittorrent::{self as mock, MockQBittorrent, QBittorrentState,
 use super::*;
 use crate::breaker::BreakerState;
 use crate::contract::ContractStatus;
-use crate::download::conformance::{self, Fixture};
+use crate::download::conformance::{self, Fixture, Verdict};
 use crate::download::{Connectability, FilePriority, TrackerStatus, TransferState};
 use crate::http::{Class, ErrorClass};
 
@@ -1120,6 +1120,9 @@ async fn no_error_or_debug_output_holds_the_key() -> TestResult {
 	Ok(())
 }
 
+/// What the fixture puts on a transfer beside its category.
+const BESIDE_THE_CATEGORY: [&str; 2] = ["kept-one", "kept-two"];
+
 /// Puts the mock into the states the conformance suite asks for.
 struct MockFixture<'a> {
 	mock: &'a MockQBittorrent,
@@ -1183,6 +1186,29 @@ impl Fixture for MockFixture<'_> {
 		self.mock.state().categories.first().cloned()
 	}
 
+	fn transfer_with_labels<'a>(&'a self, category: &'a str) -> BoxFuture<'a, Option<TransferId>> {
+		let number = self.next.fetch_add(1, Ordering::Relaxed);
+		let hash = mock::hash(number);
+		let mut torrent = Torrent::new(&hash, &format!("Example Torrent {number}"), "stoppedDL");
+		// qBittorrent keeps tags apart from the category, so nothing can take one for the other
+		torrent.category = category.to_owned();
+		torrent.tags = BESIDE_THE_CATEGORY.map(str::to_owned).to_vec();
+
+		self.mock.state().add(torrent);
+
+		Box::pin(async move { Some(TransferId::new(hash)) })
+	}
+
+	fn labels_kept<'a>(&'a self, id: &'a TransferId) -> BoxFuture<'a, Option<bool>> {
+		let kept = self
+			.mock
+			.state()
+			.torrent(id.as_str())
+			.map(|torrent| torrent.tags == BESIDE_THE_CATEGORY);
+
+		Box::pin(async move { kept })
+	}
+
 	fn data_kept<'a>(&'a self, id: &'a TransferId) -> BoxFuture<'a, Option<bool>> {
 		let removed = self.mock.state().removed.clone();
 
@@ -1218,7 +1244,7 @@ async fn passes_the_conformance_suite() -> TestResult {
 		0,
 		"\n{report}"
 	);
-	assert_eq!(report.passed().len(), 28, "\n{report}");
+	assert_eq!(report.passed().len(), 29, "\n{report}");
 	Ok(())
 }
 
@@ -1243,9 +1269,19 @@ async fn passes_the_conformance_suite_as_a_build_that_can_do_less() -> TestResul
 	)
 	.await;
 
+	let skipped: Vec<(&str, &Verdict)> = report
+		.skipped()
+		.iter()
+		.map(|check| (check.name, &check.verdict))
+		.collect();
+	assert_eq!(report.failures().len(), 0, "\n{report}");
+	// A build without categories has no category to clear, and the suite says so
 	assert_eq!(
-		report.failures().len() + report.skipped().len(),
-		0,
+		skipped,
+		[(
+			"clearing a category leaves none and keeps the other labels",
+			&Verdict::Skipped("the client has no categories".to_owned())
+		)],
 		"\n{report}"
 	);
 	assert_eq!(report.passed().len(), 28, "\n{report}");

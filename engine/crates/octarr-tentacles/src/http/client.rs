@@ -1,13 +1,14 @@
 //! The connector every tentacle shares and the client each one owns.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use octarr_core::actions::WritePermit;
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 use reqwest::{Method, StatusCode, Url, multipart};
 use serde::de::DeserializeOwned;
@@ -76,6 +77,7 @@ impl Connector {
 				breaker: Breaker::new(settings.breaker),
 				settings,
 				vitals: Mutex::new(Vitals::default()),
+				channel: AtomicBool::new(false),
 			}),
 		}
 	}
@@ -108,18 +110,43 @@ pub enum Credential {
 }
 
 impl Credential {
-	/// `text` with the credential taken out, in every form it is sent in.
+	/// `text` with the credential taken out: as it is, and percent-encoded with the hex digits in
+	/// either case, which is how an app that repeats a URL or a header in an error writes it.
+	/// For a user and a password that is the password and the base64 of the pair, which anyone
+	/// can decode.
 	fn scrub(&self, text: &str) -> String {
+		let mut forms: Vec<String> = self
+			.secrets()
+			.into_iter()
+			.flat_map(|secret| {
+				[
+					percent_encoded(&secret, Hex::Upper),
+					percent_encoded(&secret, Hex::Lower),
+					secret,
+				]
+			})
+			.filter(|form| !form.is_empty())
+			.collect();
+
+		// The longest first. An encoded form can hold a shorter one, and with the shorter one
+		// taken out first the rest of the longer one would stay
+		forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+		forms.dedup();
+
+		forms
+			.into_iter()
+			.fold(text.to_owned(), |text, form| Secret::new(form).scrub(&text))
+	}
+
+	/// Every text of this credential that must not show anywhere.
+	fn secrets(&self) -> Vec<String> {
 		match self {
-			Self::None => text.to_owned(),
-			Self::Bearer(secret) | Self::Header { value: secret, .. } => secret.scrub(text),
-			// An app that echoes the header echoes the encoded form, which decodes to the token
-			Self::MediaBrowser(secret) => {
-				Secret::new(percent_encoded(secret.expose())).scrub(&secret.scrub(text))
-			}
-			// An app that echoes the header echoes the encoded form, which anyone can decode
+			Self::None => Vec::new(),
+			Self::Bearer(secret)
+			| Self::MediaBrowser(secret)
+			| Self::Header { value: secret, .. } => vec![secret.expose().to_owned()],
 			Self::Basic { user, password } => {
-				Secret::new(basic_token(user, password)).scrub(&password.scrub(text))
+				vec![password.expose().to_owned(), basic_token(user, password)]
 			}
 		}
 	}
@@ -135,7 +162,7 @@ impl Credential {
 				AUTHORIZATION,
 				format!(
 					"MediaBrowser Token=\"{}\"",
-					percent_encoded(secret.expose())
+					percent_encoded(secret.expose(), Hex::Upper)
 				),
 			),
 			Self::Header { name, value } => {
@@ -158,16 +185,27 @@ impl Credential {
 
 /// `text` with every byte outside the unreserved set of RFC 3986 percent-encoded. Jellyfin
 /// URL-decodes each value of its `Authorization` header, and a quote or a comma would end one.
-fn percent_encoded(text: &str) -> String {
+fn percent_encoded(text: &str, hex: Hex) -> String {
 	text.bytes()
 		.map(|byte| {
 			if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
 				char::from(byte).to_string()
 			} else {
-				format!("%{byte:02X}")
+				match hex {
+					Hex::Upper => format!("%{byte:02X}"),
+					Hex::Lower => format!("%{byte:02x}"),
+				}
 			}
 		})
 		.collect()
+}
+
+/// The case of the hex digits of a percent-encoded byte. RFC 3986 asks for upper case and takes
+/// both, and apps write both.
+#[derive(Clone, Copy)]
+enum Hex {
+	Upper,
+	Lower,
 }
 
 /// What a Basic credential sends after the word `Basic`.
@@ -292,6 +330,7 @@ pub struct Request {
 	files: Vec<FilePart>,
 	json: Option<Vec<u8>>,
 	accepted: Vec<StatusCode>,
+	kept: Vec<&'static str>,
 }
 
 impl Request {
@@ -341,6 +380,7 @@ impl Request {
 			files: Vec::new(),
 			json: None,
 			accepted: Vec::new(),
+			kept: Vec::new(),
 		}
 	}
 
@@ -369,6 +409,14 @@ impl Request {
 	#[must_use]
 	pub(crate) fn header(mut self, name: &'static str, value: impl Into<String>) -> Self {
 		self.headers.push((name, value.into()));
+		self
+	}
+
+	/// Keeps the header `name` of the answer, for [`Response::header`]. No other header of an
+	/// answer is kept: an app can repeat a credential in one. `name` is in lower case.
+	#[must_use]
+	pub(crate) fn keep_header(mut self, name: &'static str) -> Self {
+		self.kept.push(name);
 		self
 	}
 
@@ -446,31 +494,52 @@ impl fmt::Debug for Request {
 			.field("files", &self.files.len())
 			.field("json", &self.json.is_some())
 			.field("accepted", &self.accepted)
+			.field("kept", &self.kept)
 			.finish()
 	}
 }
 
 /// A response with a success status, or one the request accepted, read whole.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Its `Debug` output is the status, the length of the body and the content type. The body and
+/// the headers are what an app sent, and an app can repeat a credential in either.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Response {
 	/// The status: a success, or one the request said it accepts. Anything else is an [`Error`].
 	pub status: StatusCode,
 	/// The body, no larger than the size cap.
 	pub body: Vec<u8>,
-	headers: HeaderMap,
+	/// The content type the app named, with the credential taken out.
+	content_type: Option<String>,
+	/// The headers the request asked to keep, by their names in lower case.
+	headers: Vec<(&'static str, String)>,
 }
 
 impl Response {
-	/// The value of the header `name`, when the app sent one that is text.
+	/// The value of the header `name`, when the request asked to keep it with
+	/// [`Request::keep_header`] and the app sent one that is text.
 	#[must_use]
 	pub(crate) fn header(&self, name: &str) -> Option<&str> {
-		self.headers.get(name)?.to_str().ok()
+		self.headers
+			.iter()
+			.find(|(kept, _)| kept.eq_ignore_ascii_case(name))
+			.map(|(_, value)| value.as_str())
 	}
 
 	/// The body as text. Bytes that are not UTF-8 are replaced.
 	#[must_use]
 	pub fn text(&self) -> String {
 		String::from_utf8_lossy(&self.body).into_owned()
+	}
+}
+
+impl fmt::Debug for Response {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.debug_struct("Response")
+			.field("status", &self.status)
+			.field("length", &self.body.len())
+			.field("content_type", &self.content_type)
+			.finish_non_exhaustive()
 	}
 }
 
@@ -490,6 +559,8 @@ struct Inner {
 	breaker: Breaker,
 	settings: Settings,
 	vitals: Mutex<Vitals>,
+	/// Whether the app at the base URL has proved to be the notification channel its kind names.
+	channel: AtomicBool,
 }
 
 /// One tentacle's HTTP client: the shared connector plus this tentacle's base URL, credential,
@@ -588,11 +659,19 @@ impl Client {
 		}
 
 		// Before the breaker: a request that must never be sent says nothing about the app
-		if request.class == Class::Notify && !notifies(inner.id.kind) {
-			flight.outcome = Outcome::Blocked;
-			return Err(Error::Invalid(
-				"only a notification channel sends a notification",
-			));
+		if request.class == Class::Notify {
+			let refusal = if !notifies(inner.id.kind) {
+				Some("only a notification channel sends a notification")
+			} else if inner.channel.load(Ordering::Relaxed) {
+				None
+			} else {
+				Some("the app at this address has not proved to be the notification channel")
+			};
+
+			if let Some(refusal) = refusal {
+				flight.outcome = Outcome::Blocked;
+				return Err(Error::Invalid(refusal));
+			}
 		}
 
 		let admission = match inner.breaker.admit() {
@@ -621,6 +700,7 @@ impl Client {
 		let settings = &self.inner.settings;
 		let url = settings.url(&request.path, &request.query);
 		let accepted = request.accepted;
+		let kept = request.kept;
 		let mut builder = self.inner.http.request(request.method, url);
 
 		if let Some((name, value)) = settings.credential.header()? {
@@ -682,7 +762,19 @@ impl Client {
 			return Err(too_large());
 		}
 
-		let headers = std::mem::take(response.headers_mut());
+		let content_type = response
+			.headers()
+			.get(CONTENT_TYPE)
+			.and_then(|value| value.to_str().ok())
+			.map(|value| settings.credential.scrub(value));
+		let headers = kept
+			.into_iter()
+			.filter_map(|name| {
+				let value = response.headers().get(name)?.to_str().ok()?;
+
+				Some((name, value.to_owned()))
+			})
+			.collect();
 		let mut body = Vec::new();
 
 		while let Some(chunk) = response.chunk().await.map_err(Error::from_transport)? {
@@ -697,6 +789,7 @@ impl Client {
 			return Ok(Response {
 				status,
 				body,
+				content_type,
 				headers,
 			});
 		}
@@ -727,6 +820,22 @@ impl Client {
 			},
 			other => other,
 		}
+	}
+
+	/// Says whether the app at the base URL has just proved to be the notification channel this
+	/// tentacle's kind names, by an answer only that app gives. A notification needs no permit,
+	/// so the kind of the tentacle is not enough: the address in its settings could be any app's,
+	/// and the request would be a `POST` to that app.
+	///
+	/// The proof is kept until a notification fails or is dropped on its way: either can mean
+	/// that another app answers at the address now, so the next one has to prove it again.
+	pub(crate) fn set_channel_proved(&self, proved: bool) {
+		self.inner.channel.store(proved, Ordering::Relaxed);
+	}
+
+	/// Whether a notification would be sent now: see [`Client::set_channel_proved`].
+	pub(crate) fn channel_proved(&self) -> bool {
+		self.inner.channel.load(Ordering::Relaxed)
 	}
 
 	fn remember<T>(&self, result: &Result<T, Error>) {
@@ -791,6 +900,11 @@ struct Flight<'a> {
 
 impl Drop for Flight<'_> {
 	fn drop(&mut self) {
+		// A notification that left and did not end well may have met another app
+		if self.class == Class::Notify && self.outcome != Outcome::Ok && self.outcome.sent() {
+			self.client.channel.store(false, Ordering::Relaxed);
+		}
+
 		self.client.audit.record(
 			&self.client.id,
 			self.class,

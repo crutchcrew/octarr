@@ -382,6 +382,15 @@ impl Fixture for RealFixture<'_> {
 		self.category.map(str::to_owned)
 	}
 
+	fn transfer_with_labels<'a>(&'a self, _category: &'a str) -> BoxFuture<'a, Option<TransferId>> {
+		// The trait is all this fixture has, and it puts nothing on a transfer but a category
+		Box::pin(async { None })
+	}
+
+	fn labels_kept<'a>(&'a self, _id: &'a TransferId) -> BoxFuture<'a, Option<bool>> {
+		Box::pin(async { None })
+	}
+
 	fn data_kept<'a>(&'a self, id: &'a TransferId) -> BoxFuture<'a, Option<bool>> {
 		Box::pin(async move {
 			// A transfer that was given no file has no data to keep or to lose

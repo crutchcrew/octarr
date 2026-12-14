@@ -847,6 +847,27 @@ async fn items_that_move_between_two_pages_are_read_again_and_are_whole() -> Tes
 	Ok(())
 }
 
+/// A count that is left out is not a count of zero: the walk goes on until a page that is not
+/// full, and what it kept is the whole library.
+#[tokio::test]
+async fn a_server_that_sends_no_count_is_read_to_the_last_page() -> TestResult {
+	let rig = Rig::start().await?;
+	rig.mock.state().no_total_record_count = true;
+	let jellyfin = rig.jellyfin(pages_of(2, 3, 10))?;
+
+	let library = jellyfin.items(&movies(), &[ItemKind::Movie], far()).await?;
+
+	assert_eq!(
+		ids(library.items()),
+		[mock::id(101), mock::id(102), mock::id(103)]
+	);
+	assert!(!library.shift_seen());
+	assert_eq!(library.walks(), 1);
+	// A full page, then the page that is not
+	assert_eq!(rig.mock.requests_to("/Items").len(), 2);
+	Ok(())
+}
+
 #[tokio::test]
 async fn a_library_that_never_holds_still_is_returned_and_flagged() -> TestResult {
 	let rig = Rig::start().await?;
