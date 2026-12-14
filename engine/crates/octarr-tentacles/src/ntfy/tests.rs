@@ -387,9 +387,9 @@ async fn a_published_message_is_a_notification_and_not_a_write() -> TestResult {
 			.collect::<Vec<_>>(),
 		[(Class::Notify, "POST", 1)]
 	);
-	// The mock calls every request that is not a GET a write. The audit is what tells a
-	// notification from one.
-	assert_eq!(rig.mock.writes().len(), 1);
+	// The mock classes a published message as the audit does
+	assert_eq!(rig.mock.writes(), []);
+	assert_eq!(rig.mock.notifications().len(), 1);
 	Ok(())
 }
 
@@ -446,30 +446,6 @@ async fn sends_the_token_a_user_and_a_password_or_nothing() -> TestResult {
 	assert!(!shown.contains("ex4mple-pass"), "{shown}");
 	assert!(!shown.contains("b2N0YXJy"), "{shown}");
 	Ok(())
-}
-
-/// The test vectors of RFC 4648, and bytes that reach the last two letters of the alphabet.
-#[test]
-fn writes_base64_as_the_rfc_does() {
-	let encoded = [
-		base64(b""),
-		base64(b"f"),
-		base64(b"fo"),
-		base64(b"foo"),
-		base64(b"foob"),
-		base64(b"fooba"),
-		base64(b"foobar"),
-		base64(&[0xfb, 0xff]),
-		base64(&[0xfb, 0xef, 0xbe]),
-		base64(&[0xff, 0xff, 0xff]),
-	];
-
-	assert_eq!(
-		encoded,
-		[
-			"", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy", "+/8=", "++++", "////"
-		]
-	);
 }
 
 #[test]
@@ -571,7 +547,7 @@ async fn the_probe_asks_whether_ntfy_is_healthy_and_leaves_the_contract_unknown(
 	Ok(())
 }
 
-/// `FlareSolverr` has no `/v1/health`, so an ntfy tentacle pointed at one shows the 404.
+/// FlareSolverr has no `/v1/health`, so an ntfy tentacle pointed at one shows the 404.
 #[tokio::test]
 async fn the_probe_of_another_app_at_the_address_shows_in_the_health() -> TestResult {
 	let other = flaresolverr_mock::start(flaresolverr_mock::FlareSolverrState::example()).await?;

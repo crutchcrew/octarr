@@ -1,4 +1,4 @@
-//! A mock qBittorrent: `WebUI` API v2 as qBittorrent 5.2 serves it.
+//! A mock qBittorrent: WebUI API v2 as qBittorrent 5.2 serves it.
 //!
 //! It follows the real app where a client can tell the difference:
 //!
@@ -379,7 +379,7 @@ impl Torrent {
 		Json(files).into_response()
 	}
 
-	/// The torrent's trackers as `torrents/trackers` writes them: DHT, `PeX` and LSD first, as
+	/// The torrent's trackers as `torrents/trackers` writes them: DHT, PeX and LSD first, as
 	/// trackers of tier -1, then its own.
 	fn tracker_list(&self) -> Response {
 		let sticky = ["** [DHT] **", "** [PeX] **", "** [LSD] **"].map(|name| {

@@ -212,7 +212,7 @@ type More = (
 	Option<MockNtfy>,
 );
 
-/// Starts the mocks of Bazarr, `FlareSolverr`, gluetun and ntfy that the file names, and adds
+/// Starts the mocks of Bazarr, FlareSolverr, gluetun and ntfy that the file names, and adds
 /// each one's line to `lines`.
 async fn more(
 	bazarr: Option<Entry<BazarrState>>,

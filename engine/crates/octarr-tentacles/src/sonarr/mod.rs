@@ -1,7 +1,7 @@
 //! The Sonarr tentacle: reads of the library, the queue and the commands, over API v3.
 //!
 //! Sonarr 3 and Sonarr 4 both serve API v3, and every path and field here was checked against
-//! the `OpenAPI` file in Sonarr's source. The tentacle only reads: it has no method that takes a
+//! the OpenAPI file in Sonarr's source. The tentacle only reads: it has no method that takes a
 //! `WritePermit`, so it cannot change anything in Sonarr.
 //!
 //! This is the tentacle to copy for a new app:

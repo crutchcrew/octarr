@@ -253,7 +253,7 @@ pub struct Movie {
 	/// The year it came out, as text.
 	#[serde(default)]
 	pub year: Option<String>,
-	/// Its id at `IMDb`.
+	/// Its id at IMDb.
 	#[serde(default, rename = "imdbId")]
 	pub imdb_id: Option<String>,
 	/// Whether Bazarr looks for subtitles for it.

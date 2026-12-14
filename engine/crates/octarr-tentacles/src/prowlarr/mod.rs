@@ -1,7 +1,7 @@
 //! The Prowlarr tentacle: reads of the indexers, their back-off and the health checks, over API
 //! v1.
 //!
-//! Every path and field here was checked against the `OpenAPI` file and the controllers in
+//! Every path and field here was checked against the OpenAPI file and the controllers in
 //! Prowlarr's source at the tag `v3.1.0.5799`. Each request is a `GET`, and each was read in the
 //! controller that serves it: none changes anything in Prowlarr, and none asks an indexer
 //! anything. The tentacle only reads: it has no method that takes a `WritePermit`.

@@ -1,6 +1,6 @@
 //! qBittorrent's own records, and how they turn into the download-client models.
 //!
-//! Checked against the source of qBittorrent 5.2.4 (`WebUI` API 2.15.1). Every field has a
+//! Checked against the source of qBittorrent 5.2.4 (WebUI API 2.15.1). Every field has a
 //! default, so a build that leaves one out still reads.
 
 use std::collections::BTreeMap;
@@ -373,7 +373,7 @@ impl FileEntry {
 	}
 }
 
-/// One entry of `torrents/trackers`. DHT, `PeX` and LSD are listed as trackers with tier -1.
+/// One entry of `torrents/trackers`. DHT, PeX and LSD are listed as trackers with tier -1.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct TrackerEntry {

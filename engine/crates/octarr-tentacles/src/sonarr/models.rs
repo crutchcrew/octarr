@@ -1,6 +1,6 @@
 //! Sonarr's records, as far as octarr reads them.
 //!
-//! Checked against the `OpenAPI` file of API v3 in Sonarr's `main` branch (Sonarr 4.0). A model
+//! Checked against the OpenAPI file of API v3 in Sonarr's `main` branch (Sonarr 4.0). A model
 //! holds the fields a state tracker needs and ignores the rest. Only an id is required: any other
 //! field that is missing or null reads as empty, so one odd record does not fail a whole list.
 //!

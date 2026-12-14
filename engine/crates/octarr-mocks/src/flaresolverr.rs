@@ -1,6 +1,6 @@
-//! A mock `FlareSolverr`: the index and the health check, which is all octarr's tentacle reads.
+//! A mock FlareSolverr: the index and the health check, which is all octarr's tentacle reads.
 //!
-//! The endpoint that solves a challenge is not here. A request for it gets `FlareSolverr`'s 404
+//! The endpoint that solves a challenge is not here. A request for it gets FlareSolverr's 404
 //! and shows in the request log as a write.
 
 use std::io;
@@ -31,7 +31,7 @@ pub struct FlareSolverrState {
 }
 
 impl FlareSolverrState {
-	/// A `FlareSolverr` 3 that is ready.
+	/// A FlareSolverr 3 that is ready.
 	#[must_use]
 	pub fn example() -> Self {
 		Self {
@@ -44,7 +44,7 @@ impl FlareSolverrState {
 	}
 }
 
-/// A running mock `FlareSolverr`. It is a [`Mock`], plus a way to change what it serves.
+/// A running mock FlareSolverr. It is a [`Mock`], plus a way to change what it serves.
 #[derive(Debug)]
 pub struct MockFlareSolverr {
 	mock: Mock,
@@ -66,12 +66,12 @@ impl Deref for MockFlareSolverr {
 	}
 }
 
-/// Starts a mock `FlareSolverr` on a free loopback port.
+/// Starts a mock FlareSolverr on a free loopback port.
 pub async fn start(state: FlareSolverrState) -> io::Result<MockFlareSolverr> {
 	start_on(SocketAddr::from(([127, 0, 0, 1], 0)), state).await
 }
 
-/// Starts a mock `FlareSolverr` on `listen`.
+/// Starts a mock FlareSolverr on `listen`.
 pub async fn start_on(
 	listen: SocketAddr,
 	state: FlareSolverrState,
@@ -111,7 +111,7 @@ async fn health() -> Json<Value> {
 	Json(json!({ "status": "ok" }))
 }
 
-/// `FlareSolverr`'s own 404: JSON, with the status repeated in the body.
+/// FlareSolverr's own 404: JSON, with the status repeated in the body.
 async fn not_found() -> Response {
 	(
 		StatusCode::NOT_FOUND,

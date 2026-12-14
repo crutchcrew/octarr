@@ -397,7 +397,7 @@ pub fn folder(id: &str, parent_id: &str, path: &str) -> Value {
 	folder
 }
 
-/// A movie with a file, known at TMDB and `IMDb`.
+/// A movie with a file, known at TMDB and IMDb.
 #[must_use]
 pub fn movie(id: &str, parent_id: &str, name: &str, tmdb_id: i64) -> Value {
 	let mut movie = with_file(

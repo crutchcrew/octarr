@@ -1,8 +1,8 @@
-//! The qBittorrent tentacle: the `WebUI` API v2 of qBittorrent 5.2, behind the download-client
+//! The qBittorrent tentacle: the WebUI API v2 of qBittorrent 5.2, behind the download-client
 //! trait.
 //!
 //! Every endpoint, parameter and state name here was checked against the source of qBittorrent
-//! 5.2.4 (`WebUI` API 2.15.1):
+//! 5.2.4 (WebUI API 2.15.1):
 //!
 //! - The credential is an API key, sent as `Authorization: Bearer <key>`. There is no login and
 //!   no cookie.
@@ -48,7 +48,7 @@ const VERSIONS: VersionRange = VersionRange {
 	below: &[6],
 };
 
-/// The versions of the `WebUI` API that take an API key as a bearer token and speak API v2.
+/// The versions of the WebUI API that take an API key as a bearer token and speak API v2.
 const API_VERSIONS: VersionRange = VersionRange {
 	min: &[2, 14, 1],
 	below: &[3],

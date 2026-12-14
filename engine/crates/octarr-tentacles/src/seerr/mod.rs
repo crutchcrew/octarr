@@ -3,7 +3,7 @@
 //!
 //! Seerr is the successor of Overseerr and Jellyseerr. Every path, parameter and field here was
 //! checked against the routes in its source (`seerr-team/seerr`) at the tag `v3.5.2`, and against
-//! the `OpenAPI` file at that tag, which Seerr validates every request with: a parameter the file
+//! the OpenAPI file at that tag, which Seerr validates every request with: a parameter the file
 //! does not list is refused, and a default the file gives is filled in. So each read sends every
 //! parameter it depends on.
 //!
@@ -56,7 +56,7 @@ const API_KEY_HEADER: &str = "X-Api-Key";
 
 /// Every request, whatever its status, oldest first. A new request then lands on the last page,
 /// so the pages before it hold still. Each parameter is sent because Seerr fills in the default
-/// its `OpenAPI` file gives, and the default direction is newest first.
+/// its OpenAPI file gives, and the default direction is newest first.
 const REQUESTS_QUERY: &[(&str, &str)] = &[
 	("filter", "all"),
 	("sort", "added"),

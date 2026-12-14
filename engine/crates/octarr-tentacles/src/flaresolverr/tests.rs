@@ -1,6 +1,6 @@
-//! The `FlareSolverr` tentacle against the mock `FlareSolverr`.
+//! The FlareSolverr tentacle against the mock FlareSolverr.
 //!
-//! Like the HTTP layer's tests, only the tests about time run on the paused clock. `FlareSolverr`
+//! Like the HTTP layer's tests, only the tests about time run on the paused clock. FlareSolverr
 //! takes no credential, so there is no refused key and no key to redact: the last test holds
 //! that no error and no snapshot carries the address the tentacle talks to.
 
@@ -276,7 +276,7 @@ async fn the_probe_of_an_app_that_greets_otherwise_is_drift() -> TestResult {
 	Ok(())
 }
 
-/// A Prowlarr refuses a request that carries no key, so a `FlareSolverr` tentacle pointed at one
+/// A Prowlarr refuses a request that carries no key, so a FlareSolverr tentacle pointed at one
 /// gets no version at all: the contract stays unknown and the health shows the refusal.
 #[tokio::test]
 async fn the_probe_of_a_prowlarr_at_the_address_finds_no_flaresolverr() -> TestResult {

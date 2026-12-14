@@ -16,7 +16,7 @@ use crate::{BoxFuture, Instant};
 pub enum Kind {
 	/// Bazarr
 	Bazarr,
-	/// `FlareSolverr`
+	/// FlareSolverr
 	FlareSolverr,
 	/// gluetun
 	Gluetun,

@@ -1,7 +1,7 @@
 //! The Radarr tentacle: reads of the library, the queue, the collections and the commands, over
 //! API v3.
 //!
-//! Every path and field here was checked against the `OpenAPI` file and the controllers in
+//! Every path and field here was checked against the OpenAPI file and the controllers in
 //! Radarr's source at the tag `v7.0.3.10918`. Each request is a `GET`, and each was read in the
 //! controller that serves it: none changes anything in Radarr. The tentacle only reads: it has no
 //! method that takes a `WritePermit`.

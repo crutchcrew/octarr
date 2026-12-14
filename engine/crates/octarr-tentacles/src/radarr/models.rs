@@ -1,6 +1,6 @@
 //! Radarr's records, as far as octarr reads them.
 //!
-//! Checked against the `OpenAPI` file of API v3 at Radarr's tag `v7.0.3.10918`, and compared
+//! Checked against the OpenAPI file of API v3 at Radarr's tag `v7.0.3.10918`, and compared
 //! with the files of 5.6, 5.28, 6.4 and 7.1. Of the fields read here, only a movie's
 //! `releaseDate` and `lastSearchTime` are newer than 5.6, and they read as `None` there. A model
 //! holds the fields a state tracker needs and ignores the rest. Only an id is required: any other
@@ -73,7 +73,7 @@ pub struct Movie {
 	/// Its id at TMDB.
 	#[serde(default)]
 	pub tmdb_id: i64,
-	/// Its id at `IMDb`, such as `tt0000000`.
+	/// Its id at IMDb, such as `tt0000000`.
 	#[serde(default)]
 	pub imdb_id: Option<String>,
 	/// Whether Radarr looks for it.
@@ -251,7 +251,7 @@ pub struct CollectionMovie {
 	/// Its id at TMDB.
 	#[serde(default)]
 	pub tmdb_id: i64,
-	/// Its id at `IMDb`.
+	/// Its id at IMDb.
 	#[serde(default)]
 	pub imdb_id: Option<String>,
 	/// The title.

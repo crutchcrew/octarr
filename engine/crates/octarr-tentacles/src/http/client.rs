@@ -249,7 +249,7 @@ struct FilePart {
 	bytes: Vec<u8>,
 }
 
-/// One request to an app, classed as a read or a write when it is built.
+/// One request to an app, classed as a read, a write or a notification when it is built.
 ///
 /// Only the tentacles in this crate build requests, so only they decide what is a read. Another
 /// crate gets a tentacle's typed operations and can name this type, which is all it can do with

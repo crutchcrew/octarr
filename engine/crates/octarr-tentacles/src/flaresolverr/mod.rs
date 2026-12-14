@@ -1,11 +1,11 @@
-//! The `FlareSolverr` tentacle: one read, of the index that says `FlareSolverr` is ready.
+//! The FlareSolverr tentacle: one read, of the index that says FlareSolverr is ready.
 //!
-//! Checked against `flaresolverr.py`, `flaresolverr_service.py` and `utils.py` in `FlareSolverr`'s
-//! source at the tag `v3.5.2`. `GET /` answers from two values `FlareSolverr` keeps since it
+//! Checked against `flaresolverr.py`, `flaresolverr_service.py` and `utils.py` in FlareSolverr's
+//! source at the tag `v3.5.2`. `GET /` answers from two values FlareSolverr keeps since it
 //! started, its version and the user agent of its browser: it starts no browser and changes
-//! nothing. `FlareSolverr` takes no credential.
+//! nothing. FlareSolverr takes no credential.
 //!
-//! The endpoint that solves a challenge is not modelled: octarr never asks `FlareSolverr` to fetch
+//! The endpoint that solves a challenge is not modelled: octarr never asks FlareSolverr to fetch
 //! a page. Prowlarr does that, and octarr only wants to know whether it can.
 
 mod models;
@@ -19,7 +19,7 @@ use crate::{BoxFuture, Instant};
 
 pub use models::{Index, READY_MESSAGE};
 
-/// The versions of `FlareSolverr` that serve the index this tentacle was written for. Version 3
+/// The versions of FlareSolverr that serve the index this tentacle was written for. Version 3
 /// is the rewrite in Python: the index has the same three fields at `v3.0.0` and at `v3.5.2`.
 const VERSIONS: VersionRange = VersionRange {
 	min: &[3],
@@ -31,14 +31,14 @@ const VERSIONS: VersionRange = VersionRange {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Options {}
 
-/// One `FlareSolverr`.
+/// One FlareSolverr.
 #[derive(Debug)]
 pub struct FlareSolverr {
 	base: Base,
 }
 
 impl FlareSolverr {
-	/// The connection settings of a `FlareSolverr` at `base_url`.
+	/// The connection settings of a FlareSolverr at `base_url`.
 	///
 	/// # Errors
 	///
@@ -47,7 +47,7 @@ impl FlareSolverr {
 		Settings::new(base_url, Credential::None)
 	}
 
-	/// The tentacle for the `FlareSolverr` the configuration calls `instance`.
+	/// The tentacle for the FlareSolverr the configuration calls `instance`.
 	#[must_use]
 	pub fn new(
 		connector: &Connector,
@@ -64,7 +64,7 @@ impl FlareSolverr {
 		}
 	}
 
-	/// What `FlareSolverr` says about itself: that it is ready, its version and the user agent of
+	/// What FlareSolverr says about itself: that it is ready, its version and the user agent of
 	/// its browser. Never cached: the probe reads the version from it.
 	///
 	/// # Errors

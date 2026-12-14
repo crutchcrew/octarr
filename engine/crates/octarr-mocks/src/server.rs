@@ -68,6 +68,9 @@ pub struct Recorded {
 	/// Whether the request could change the app's state. For most apps that is anything but a
 	/// `GET`. An app that reads over `POST` is classed by what each request asks for.
 	pub write: bool,
+	/// Whether the request hands the app a message to pass on, as a notification channel takes
+	/// them. Such a request is not a write.
+	pub notification: bool,
 	/// Whether it carried the right credential.
 	pub authorized: bool,
 }
@@ -134,19 +137,35 @@ pub(crate) struct App {
 	pub enum_keys: &'static [&'static str],
 }
 
-/// Says whether a request could change the app's state, from its method and its body. The body is
-/// empty for a request whose connection was reset before it was read.
-pub(crate) type Classify = fn(&Method, &[u8]) -> bool;
+/// What a request asks of an app, as the request log classes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asked {
+	/// Nothing the app keeps can change.
+	Read,
+	/// The app's state could change.
+	Write,
+	/// The app is handed a message to pass on. For octarr that is not a write: it changes nothing
+	/// in the media stack.
+	Notification,
+}
+
+/// Says what a request asks of the app, from its method, its path and its body. The body is empty
+/// for a request whose connection was reset before it was read.
+pub(crate) type Classify = fn(&Method, &str, &[u8]) -> Asked;
 
 /// How most apps tell: anything but a `GET` can change something.
-fn all_but_get(method: &Method, _body: &[u8]) -> bool {
-	method != Method::GET
+pub(crate) fn all_but_get(method: &Method, _path: &str, _body: &[u8]) -> Asked {
+	if method == Method::GET {
+		Asked::Read
+	} else {
+		Asked::Write
+	}
 }
 
 struct Gate {
 	shared: Arc<Shared>,
 	app: App,
-	writes: Classify,
+	classify: Classify,
 }
 
 /// A running mock: its address, its request log and its faults. Dropping it stops the server.
@@ -191,6 +210,15 @@ impl Mock {
 		self.requests()
 			.into_iter()
 			.filter(|request| request.write)
+			.collect()
+	}
+
+	/// The requests that handed the app a message to pass on. They are not in [`Mock::writes`].
+	#[must_use]
+	pub fn notifications(&self) -> Vec<Recorded> {
+		self.requests()
+			.into_iter()
+			.filter(|request| request.notification)
 			.collect()
 	}
 
@@ -245,13 +273,13 @@ pub(crate) async fn start(listen: SocketAddr, routes: Router, app: App) -> io::R
 	start_classed(listen, routes, app, all_but_get).await
 }
 
-/// [`start`] for an app that does not tell reads from writes by the HTTP method: `writes` says
-/// which requests the log marks as writes.
+/// [`start`] for an app that does not tell reads from writes by the HTTP method, or that takes
+/// notifications: `classify` says what the log marks each request as.
 pub(crate) async fn start_classed(
 	listen: SocketAddr,
 	routes: Router,
 	app: App,
-	writes: Classify,
+	classify: Classify,
 ) -> io::Result<Mock> {
 	let listener = TcpListener::bind(listen).await?;
 	let address = listener.local_addr()?;
@@ -259,13 +287,13 @@ pub(crate) async fn start_classed(
 	let gate = Arc::new(Gate {
 		shared: Arc::clone(&shared),
 		app,
-		writes,
+		classify,
 	});
 	let served = routes.layer(middleware::from_fn_with_state(gate, pass));
 	let door = Door {
 		listener,
 		shared: Arc::clone(&shared),
-		writes,
+		classify,
 	};
 
 	let task = tokio::spawn(async move {
@@ -285,7 +313,7 @@ pub(crate) async fn start_classed(
 struct Door {
 	listener: TcpListener,
 	shared: Arc<Shared>,
-	writes: Classify,
+	classify: Classify,
 }
 
 impl axum::serve::Listener for Door {
@@ -310,11 +338,12 @@ impl axum::serve::Listener for Door {
 					.is_some()
 				{
 					// A method that is not one counts as a write: the mock cannot tell
-					let write = Method::from_bytes(method.as_bytes())
-						.map_or(true, |method| (self.writes)(&method, &[]));
+					let asked = Method::from_bytes(method.as_bytes())
+						.map_or(Asked::Write, |method| (self.classify)(&method, path, &[]));
 
 					lock(&self.shared.log).push(Recorded {
-						write,
+						write: asked == Asked::Write,
+						notification: asked == Asked::Notification,
 						method,
 						path: path.to_owned(),
 						query: query.to_owned(),
@@ -353,13 +382,15 @@ async fn pass(State(gate): State<Arc<Gate>>, request: Request, next: Next) -> Re
 	let body = to_bytes(body, MAX_BODY).await.unwrap_or_default();
 	let path = parts.uri.path().to_owned();
 	let authorized = (gate.app.authorized)(&parts.headers);
+	let asked = (gate.classify)(&parts.method, &path, &body);
 
 	lock(&gate.shared.log).push(Recorded {
 		method: parts.method.to_string(),
 		path: path.clone(),
 		query: parts.uri.query().unwrap_or_default().to_owned(),
 		body: body.to_vec(),
-		write: (gate.writes)(&parts.method, &body),
+		write: asked == Asked::Write,
+		notification: asked == Asked::Notification,
 		authorized,
 	});
 

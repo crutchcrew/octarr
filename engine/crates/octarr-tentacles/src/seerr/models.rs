@@ -1,7 +1,7 @@
 //! Seerr's records, as far as octarr reads them.
 //!
 //! Checked against the entities, the settings types and the routes in Seerr's source
-//! (`seerr-team/seerr`) at the tag `v3.5.2`, and against its `OpenAPI` file, `seerr-api.yml`, at
+//! (`seerr-team/seerr`) at the tag `v3.5.2`, and against its OpenAPI file, `seerr-api.yml`, at
 //! the same tag. Where the two differ the source is followed: the file still lists six media
 //! statuses, and the source has seven.
 //!
@@ -441,7 +441,7 @@ pub struct Media {
 	/// Its id at the TVDB, for a show Seerr found there.
 	#[serde(default)]
 	pub tvdb_id: Option<i64>,
-	/// Its id at `IMDb`.
+	/// Its id at IMDb.
 	#[serde(default)]
 	pub imdb_id: Option<String>,
 	/// What Seerr knows of it in the standard resolution.

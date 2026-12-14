@@ -4,7 +4,7 @@
 //! `request["status"] = json!(99)`. The functions below build records that hold every field the
 //! real app sends for them, with invented content.
 //!
-//! Like the real app, the mock refuses a query parameter its `OpenAPI` file does not list, and
+//! Like the real app, the mock refuses a query parameter its OpenAPI file does not list, and
 //! fills in the defaults the file gives: an issue list without a `filter` is the open issues.
 //! Unlike the real app, it asks for the key on every route: the real `/status` answers without
 //! one.
@@ -404,7 +404,7 @@ fn error(status: StatusCode, message: &str) -> Response {
 	(status, Json(json!({ "message": message }))).into_response()
 }
 
-/// The refusal of a query parameter the `OpenAPI` file does not list for the route, which the
+/// The refusal of a query parameter the OpenAPI file does not list for the route, which the
 /// real app's request validator sends before the route runs.
 fn unlisted(params: &HashMap<String, String>, listed: &[&str]) -> Option<Response> {
 	let name = params
@@ -594,7 +594,7 @@ async fn issues(State(state): Shared, Query(params): Params, fault: Injected) ->
 	}
 
 	let mut state = lock(&state);
-	// The `OpenAPI` file's default, which the real app's validator fills in
+	// The OpenAPI file's default, which the real app's validator fills in
 	let statuses: &[i64] = match params.get("filter").map_or("open", String::as_str) {
 		"open" => &[1],
 		"resolved" => &[2],

@@ -1,6 +1,6 @@
 //! Prowlarr's records, as far as octarr reads them.
 //!
-//! Checked against the `OpenAPI` file of API v1 and the resource classes in Prowlarr's source at
+//! Checked against the OpenAPI file of API v1 and the resource classes in Prowlarr's source at
 //! the tag `v3.1.0.5799`. The same fields are in the files of 1.37, 2.7 and 3.2. A model holds
 //! the fields a search needs to know about an indexer and ignores the rest. An indexer's own
 //! settings, where its credentials are, are never read. Only an id is required: any other field

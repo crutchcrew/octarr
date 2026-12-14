@@ -5,9 +5,9 @@
 //! repeat what it was sent in its answers, as a server or a proxy in front of one might, for
 //! the tests that no error holds the text of a message.
 //!
-//! Publishing is a `POST`, so a published message shows in [`Mock::writes`]: that list holds
-//! every request that is not a `GET`. For octarr a notification is not a write to the media
-//! stack, and its audit counts it apart.
+//! For octarr a notification is not a write to the media stack, and its audit counts it apart.
+//! The request log does the same: a published message shows in [`Mock::notifications`] and not
+//! in [`Mock::writes`], which holds every other request that is not a `GET`.
 //!
 //! The answers follow `server/server.go` and `server/errors.go` in ntfy's source at the tag
 //! `v2.38.4`.
@@ -20,14 +20,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::header::AUTHORIZATION;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::server::{self, App, Mock, lock};
+use crate::server::{self, App, Asked, Mock, all_but_get, lock};
 
 /// The moment the mock says it took every message, in Unix seconds: the start of 2030.
 const NOW: i64 = 1_893_456_000;
@@ -143,9 +143,19 @@ pub async fn start_on(listen: SocketAddr, state: NtfyState) -> io::Result<MockNt
 	};
 
 	Ok(MockNtfy {
-		mock: server::start(listen, routes, app).await?,
+		mock: server::start_classed(listen, routes, app, asked).await?,
 		state,
 	})
+}
+
+/// What a request asks of ntfy. A message for the publishing route is a notification, taken or
+/// not. Anything else is classed as for any app.
+fn asked(method: &Method, path: &str, body: &[u8]) -> Asked {
+	if path == "/" && (method == Method::POST || method == Method::PUT) {
+		Asked::Notification
+	} else {
+		all_but_get(method, path, body)
+	}
 }
 
 type Shared = State<Arc<Mutex<NtfyState>>>;
@@ -275,4 +285,29 @@ async fn publish(State(state): Shared, body: Bytes) -> Response {
 	state.messages.push(message.clone());
 
 	Json(message).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn classes_a_published_message_apart_from_a_write() {
+		let published = [
+			asked(&Method::POST, "/", b"{}"),
+			asked(&Method::PUT, "/", b"{}"),
+			// A request whose connection was reset is classed without its body
+			asked(&Method::POST, "/", b""),
+		];
+		let read = asked(&Method::GET, "/v1/health", b"");
+		let written = [
+			asked(&Method::DELETE, "/", b""),
+			asked(&Method::POST, "/v1/account/token", b""),
+			asked(&Method::PUT, "/v1/users", b"{}"),
+		];
+
+		assert_eq!(published, [Asked::Notification; 3]);
+		assert_eq!(read, Asked::Read);
+		assert_eq!(written, [Asked::Write; 3]);
+	}
 }

@@ -85,14 +85,7 @@ impl Ntfy {
 					return Err(Error::Invalid("the user's name cannot hold a colon"));
 				}
 
-				// The password is read here to become another secret, the header's value,
-				// and is never formatted anywhere else
-				let pair = format!("{user}:{}", password.expose());
-
-				Credential::Header {
-					name: "authorization",
-					value: Secret::new(format!("Basic {}", base64(pair.as_bytes()))),
-				}
+				Credential::Basic { user, password }
 			}
 		};
 
@@ -177,34 +170,6 @@ fn error_number(body: &str) -> Option<u32> {
 	let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
 
 	digits.parse().ok()
-}
-
-/// `bytes` in base64, with the standard alphabet and padding (RFC 4648), as basic
-/// authentication writes a user and a password.
-fn base64(bytes: &[u8]) -> String {
-	const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-	let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
-
-	for chunk in bytes.chunks(3) {
-		let byte = |at: usize| chunk.get(at).copied().unwrap_or(0);
-		let sextets = [
-			byte(0) >> 2,
-			(byte(0) & 0x03) << 4 | byte(1) >> 4,
-			(byte(1) & 0x0f) << 2 | byte(2) >> 6,
-			byte(2) & 0x3f,
-		];
-
-		// Three bytes make four characters, and each missing byte makes one of them padding
-		for (at, sextet) in sextets.into_iter().enumerate() {
-			if at <= chunk.len() {
-				text.push(char::from(ALPHABET[usize::from(sextet)]));
-			} else {
-				text.push('=');
-			}
-		}
-	}
-
-	text
 }
 
 impl Tentacle for Ntfy {

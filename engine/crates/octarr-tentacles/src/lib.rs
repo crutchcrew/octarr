@@ -3,8 +3,10 @@
 //! Every tentacle has the same shape, and [`sonarr`] is the one to copy:
 //!
 //! - [`http`]: one [`http::Client`] per tentacle over a shared [`http::Connector`]. Every call takes
-//!   its deadline from the caller, every failure is one [`http::Error`], and a request is a read or
-//!   a write. A write needs a `WritePermit` from `octarr_core::actions`.
+//!   its deadline from the caller, every failure is one [`http::Error`], and a request is a read, a
+//!   write or a notification. A write needs a `WritePermit` from `octarr_core::actions`. A
+//!   notification is what a channel such as [`ntfy`] is handed: it changes nothing in the media
+//!   stack, needs no permit and is counted apart.
 //! - [`breaker`]: stops calling an app that keeps failing, and at once when it refuses the
 //!   credential.
 //! - [`cache`]: keyed, single-flight, with change notifications and a poller that runs only while

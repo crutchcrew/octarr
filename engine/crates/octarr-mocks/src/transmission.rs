@@ -37,7 +37,7 @@ use serde_json::{Map, Value, json};
 
 /// Invented torrent ids, the same ones as the other mock download client uses.
 pub use crate::qbittorrent::{hash, hash_of_file};
-use crate::server::{self, App, Fault, Mock, lock};
+use crate::server::{self, App, Asked, Fault, Mock, lock};
 
 /// The path of the RPC.
 pub const RPC_PATH: &str = "/transmission/rpc";
@@ -933,22 +933,20 @@ pub async fn start_on(
 	};
 
 	Ok(MockTransmission {
-		mock: server::start_classed(listen, routes, app, is_write).await?,
+		mock: server::start_classed(listen, routes, app, asked).await?,
 		state,
 	})
 }
 
-/// Whether a request changes something: every method but the ones without side effects. A body
+/// What a request asks for: a write for every method but the ones without side effects. A body
 /// that names no method counts as a write, because the mock cannot tell.
-fn is_write(_method: &Method, body: &[u8]) -> bool {
-	serde_json::from_slice::<Value>(body)
+fn asked(_method: &Method, _path: &str, body: &[u8]) -> Asked {
+	let reads = serde_json::from_slice::<Value>(body)
 		.ok()
-		.and_then(|body| {
-			let method = body.get("method")?.as_str()?;
+		.and_then(|body| Some(READS.contains(&body.get("method")?.as_str()?)))
+		.unwrap_or(false);
 
-			Some(!READS.contains(&method))
-		})
-		.unwrap_or(true)
+	if reads { Asked::Read } else { Asked::Write }
 }
 
 /// An error page as the daemon writes them.
@@ -1544,19 +1542,19 @@ mod tests {
 			"a_method_from_the_future",
 		];
 
-		let read: Vec<bool> = reads
+		let read: Vec<Asked> = reads
 			.iter()
-			.map(|method| is_write(&Method::POST, &body(method)))
+			.map(|method| asked(&Method::POST, RPC_PATH, &body(method)))
 			.collect();
-		let written: Vec<bool> = writes
+		let written: Vec<Asked> = writes
 			.iter()
-			.map(|method| is_write(&Method::POST, &body(method)))
+			.map(|method| asked(&Method::POST, RPC_PATH, &body(method)))
 			.collect();
-		let unreadable = is_write(&Method::POST, b"");
+		let unreadable = asked(&Method::POST, RPC_PATH, b"");
 
-		assert_eq!(read, [false; 6]);
-		assert_eq!(written, [true; 11]);
-		assert!(unreadable);
+		assert_eq!(read, [Asked::Read; 6]);
+		assert_eq!(written, [Asked::Write; 11]);
+		assert_eq!(unreadable, Asked::Write);
 	}
 
 	#[test]

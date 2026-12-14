@@ -2,7 +2,7 @@
 //!
 //! The three apps grew from one code base, and a few of their records are still the same. A type
 //! lives here only when every field it reads has the same name, type and values in each app that
-//! uses it, checked against the `OpenAPI` files of Sonarr 4.0.20 and Radarr 7.0.3 (API v3) and of
+//! uses it, checked against the OpenAPI files of Sonarr 4.0.20 and Radarr 7.0.3 (API v3) and of
 //! Prowlarr 3.1.0 (API v1). A record that differs between the apps, such as a queue item, stays
 //! with its app.
 //!

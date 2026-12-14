@@ -1160,6 +1160,28 @@ async fn a_basic_credential_is_scrubbed_as_it_is_and_as_the_header_carries_it() 
 }
 
 #[tokio::test]
+async fn a_media_browser_credential_is_scrubbed_as_it_is_and_as_the_header_carries_it() -> TestResult
+{
+	// A token with a space and a quote, which the header carries percent-encoded
+	let token = "zq7 media\"token";
+	let settings = Settings::new(
+		"http://jellyfin.example",
+		Credential::MediaBrowser(Secret::new(token)),
+	)?;
+	let client = Connector::new()?.client(TentacleId::new(Kind::Jellyfin, "main"), settings);
+
+	let redacted = client.redact(Error::Decode(format!(
+		"unexpected {token} and zq7%20media%22token"
+	)));
+
+	assert_eq!(
+		redacted,
+		Error::Decode("unexpected [redacted] and [redacted]".to_owned())
+	);
+	Ok(())
+}
+
+#[tokio::test]
 async fn a_user_name_with_a_colon_is_refused_before_anything_is_sent() -> TestResult {
 	let server = Server::replying(OK_JSON).await?;
 	let connector = Connector::new()?;
