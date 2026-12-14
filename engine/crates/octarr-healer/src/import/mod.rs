@@ -1,4 +1,4 @@
-//! The import mapper: which file of a finished download is which episode (FR-6).
+//! The import mapper: which file of a finished download is which episode.
 //!
 //! The arr imports a download only when it can read every file name and every file is wanted.
 //! When it cannot, this module works out a plan from what is known: the download's files, the

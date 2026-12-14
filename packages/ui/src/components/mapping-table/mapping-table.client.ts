@@ -1,7 +1,7 @@
 /** The value of the choice that leaves a file out of the import. */
 export const SKIP = 'skip'
 
-/** How the mapper found a file's episode, tried in this order (PRD FR-6). */
+/** How the mapper found a file's episode, tried in this order. */
 export type MappingTier = 1 | 2 | 3 | 4 | 5 | 6 | 7
 
 /** What each tier is called where the table shows it. */

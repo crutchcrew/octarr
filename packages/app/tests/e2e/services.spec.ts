@@ -1,3 +1,4 @@
+import { write } from 'bun'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -141,5 +142,23 @@ test.describe('services', () => {
 		await page.goto('/healer/')
 
 		await expect(page.locator('[data-status="healer"]')).toContainText('sonarr')
+	})
+
+	test('why a service is off goes away from the open page once it is back on', async ({ page }) => {
+		await signIn(page)
+		await page.goto('/downloads/')
+		await expect(page.locator('[data-off="downloads"]')).toContainText('Downloads is off')
+
+		const { ports, keys } = SERVICES
+
+		await write(
+			join(SERVICES.dir, 'config', 'torrents.toml'),
+			`[[apps]]\nkind = "qbittorrent"\nname = "qbittorrent"\nurl = "http://127.0.0.1:${ports.qbittorrent}"\nkey_env = "${Object.keys(keys).find((name) => name.startsWith('QBITTORRENT')) ?? ''}"\n`,
+		)
+
+		// The same page, not reloaded: the live region asks for the service it was opened with
+		await expect(page.locator('[data-app="qbittorrent"]')).toHaveCount(1, { timeout: 20_000 })
+		await expect(page.locator('[data-off="downloads"]')).toHaveCount(0)
+		await expect(page).toHaveURL(/\/apps\?service=downloads/u)
 	})
 })

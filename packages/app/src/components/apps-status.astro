@@ -8,21 +8,29 @@ import { Time } from '@octarr/ui/time'
 
 import type { AppsAnswer } from '#/server/engine/api/core-apps'
 import type { ConfigAnswer } from '#/server/engine/api/core-config'
+import type { ServiceView } from '#/server/engine/api/core-services'
 import type { Answer } from '#/server/engine/client'
 
 interface Props {
+	/* The service the reader came here from, when it is off: why it is. */
+	off?: ServiceView | undefined
 	/* Every configured app with its health, and what the services miss. */
 	apps: Answer<AppsAnswer>
 	/* The configuration that runs, and the last version that was turned down. */
 	config: Answer<ConfigAnswer>
 }
 
-const { apps, config } = Astro.props
+const { off, apps, config } = Astro.props
 
 const failure = [apps, config].find((answer) => !answer.ok)
 ---
 
 <div class="flex flex-col gap-6" data-apps-status>
+	{off && (
+		<Alert variant="warning" data-off={off.id}>
+			{off.message}
+		</Alert>
+	)}
 	{failure && !failure.ok && (
 		<Alert variant="destructive" title="octarr can't show the apps">
 			{failure.message}

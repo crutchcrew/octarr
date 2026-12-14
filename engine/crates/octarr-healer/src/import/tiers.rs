@@ -19,7 +19,7 @@ pub const RUNTIME_TOLERANCE_PERCENT: u64 = 3;
 /// The cells the fuzzy tier may spend on one download, across every file and episode.
 pub(super) const FUZZY_BUDGET: u64 = 20_000_000;
 
-/// How a file was placed, strongest first (FR-6).
+/// How a file was placed, strongest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Tier {
 	/// 1: the arr read it, by name, by id or through its grab history.
@@ -41,7 +41,7 @@ pub enum Tier {
 }
 
 impl Tier {
-	/// The tier's number in FR-6.
+	/// The tier's number, 1 the strongest.
 	#[must_use]
 	pub const fn number(self) -> u8 {
 		match self {

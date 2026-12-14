@@ -1,5 +1,4 @@
 ---
-import { Alert } from '@octarr/ui/alert'
 import { Live } from '@octarr/ui/live'
 
 import App from '#/layouts/app.astro'
@@ -23,12 +22,18 @@ if ([apps, config, services].some((answer) => !answer.ok && answer.status === 40
 	return signedOut(Astro.request)
 }
 
-// A service's page that is off leads here, naming the service, to say why it is off
-const asked = Astro.url.searchParams.get('service')
+// A service's page that is off leads here, naming the service, to say why it is off. Only a
+// name a service could have is kept, and the live region asks for the same one, so the reason
+// goes away with the next change once the service is back on.
+const named = Astro.url.searchParams.get('service')
+
+const asked = named !== null && /^[a-z][a-z0-9-]{0,63}$/u.test(named) ? named : undefined
 
 const off = services.ok
 	? services.data.services.find((service) => service.id === asked && !service.on)
 	: undefined
+
+const src = asked === undefined ? '/apps' : `/apps?${new URLSearchParams({ service: asked })}`
 ---
 
 <App title="Apps">
@@ -39,13 +44,8 @@ const off = services.ok
 			only reads them: change a file and octarr picks it up.
 		</p>
 	</div>
-	{off && (
-		<Alert variant="warning" data-off={off.id}>
-			{off.message}
-		</Alert>
-	)}
-	<Live topic="core.apps" src="/apps">
-		<AppsStatus apps={apps} config={config} />
+	<Live topic="core.apps" {src}>
+		<AppsStatus off={off} apps={apps} config={config} />
 	</Live>
-	<AppsStatus slot="fragment" apps={apps} config={config} />
+	<AppsStatus slot="fragment" off={off} apps={apps} config={config} />
 </App>
