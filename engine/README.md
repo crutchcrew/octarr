@@ -86,7 +86,7 @@ does anything else, reports every problem together under `Invalid configuration:
 | `OCTARR_WEB_PORT`                 | `7576`                   | Loopback port of the web process. Must differ from `OCTARR_PORT`           |
 | `OCTARR_WEB_DIR`                  | the app package, if near | Folder the web process runs in                                             |
 | `OCTARR_WEB_COMMAND`              | `bun src/start.ts`       | Command for the web process. One of your own runs through `/bin/sh -c`     |
-| `OCTARR_WEB_DEV`                  | `0`                      | `1` when the command is a development server. See the gate below           |
+| `OCTARR_WEB_DEV`                  | `0`                      | `1` when the command is a development server, on loopback. See the gate    |
 | `OCTARR_WEB_STARTUP_TIMEOUT_MS`   | `60000`                  | How long the web process has to answer for the first time after a start    |
 | `OCTARR_WEB_LIVENESS_INTERVAL_MS` | `10000`                  | How often the watchdog checks the web process; `0` turns it off            |
 | `OCTARR_WEB_LIVENESS_TIMEOUT_MS`  | `5000`                   | How long a check waits for an answer, and a hung process for SIGTERM       |
@@ -152,31 +152,51 @@ posted. Started without them it says to start the engine instead and exits 1.
 Accounts, sessions, passkeys and their challenges are tables of the engine's database
 (`crates/octarr-core/src/auth`, migration `0002`). Passwords are argon2id hashes, checked off the
 async threads. A session is a random token in the `octarr_session` cookie (`HttpOnly`,
-`SameSite=Lax`, `Secure` over https), of which only the SHA-256 is stored. It lasts 30 days from
-its last use, moved forward at most once an hour.
+`SameSite=Lax`), of which only the SHA-256 is stored. It lasts 30 days from its last use, moved
+forward at most once an hour. The cookie is `Secure` when browsers reach the site over https:
+that is what `OCTARR_PUBLIC_ORIGIN` says when it is set, and the scheme the request came over
+when it isn't. A form, a passkey and a renewal all set it by that one rule.
 
 ### The gate
 
 Every request but `/healthz`, `/readyz` and `/metrics` passes the gate before it reaches a route
 of the engine or the web process. In this order:
 
-1. A body that declares more than 256 KiB is refused with 413. One that doesn't say is cut off
+1. A path that could be read two ways is refused with 400, whoever asks (see below).
+2. A body that declares more than 256 KiB is refused with 413. One that doesn't say is cut off
    at the limit as it streams (see Requests).
-2. A write (anything but `GET`, `HEAD` and `OPTIONS`) from another site is refused with 403. The
+3. A write (anything but `GET`, `HEAD` and `OPTIONS`) from another site is refused with 403. The
    site is `OCTARR_PUBLIC_ORIGIN` when that is set, else the `Host` the request was sent to.
-3. The session cookie is looked up.
-4. With no account yet, every page goes to `/setup` (303). With one, `/setup` goes to `/`, or to
+4. The session cookie is looked up.
+5. With no account yet, every page goes to `/setup` (303). With one, `/setup` goes to `/`, or to
    `/login` for a signed-out visitor.
-5. A signed-out visitor gets `/login`, `/setup` and the two endpoints of the passkey button.
+6. A signed-out visitor gets `/login`, `/setup` and the two endpoints of the passkey button.
    Any other page answers 303 to `/login?next=<the page>`, and anything under `/api/` answers 401
    in JSON, never a redirect.
-6. A signed-in visitor of `/login` goes on to where `next` points, when that is a path of this
+7. A signed-in visitor of `/login` goes on to where `next` points, when that is a path of this
    site.
+
+The gate decides by the path, and the web process routes by the path too, after it has tidied
+it: Astro resolves `.` and `..` segments (written plainly or as `%2e`), turns a backslash into a
+slash, decodes escapes until none is left, and takes `//` for `/`. So `/_astro/../settings` is an
+asset to one and a page to the other. The gate takes only a path both read alike
+(`crates/octarr-core/src/auth/canonical.rs`): it starts with `/` and has no empty, `.` or `..`
+segment, no backslash, no control character, and no escape of a character that reads the same
+unescaped (a letter, a digit, one of `-._~!'()*`), of a slash, a backslash, a percent sign or a
+control character. What has to be escaped still may be: a space, `?`, `#`, anything outside
+ASCII. One slash at the end names the same page to both, so `/login/` is `/login` to the gate.
 
 Built assets (`/_astro/`) pass without a session: the sign-in page needs them, and they hold
 nothing private. With `OCTARR_WEB_DEV=1` the paths a development server serves its modules from
-(`/@vite/`, `/@id/`, `/@fs/`, `/@vite-plugin-`, `/src/`, `/node_modules/`) pass the same way,
-which opens the source tree to anyone who can reach the port: never set it outside development.
+(`/@vite/`, `/@id/`, `/@vite-plugin-`, `/src/`, `/node_modules/`) pass the same way. `/@fs/`,
+where it serves any file of the workspace by its place on the disk, passes only for a file in a
+`src` or `node_modules` directory below the workspace. Nothing named like a database (`.db`,
+`.db-wal`, `.db-shm`, a backup) passes under any of them: the database and its backups are in
+the development server's directory by default, and it would hand them over. That still opens
+the source tree to whoever reaches the port, so the engine refuses to start with the switch
+unless `OCTARR_HOST` is a loopback address, `OCTARR_TRUST_PROXY` is unset and
+`OCTARR_WEB_COMMAND` is a command of your own, not the built app's. The development server's own
+port has none of these rules: it is on loopback, for the engine.
 
 Everything else leaves with `Cache-Control: private, no-store`. For a signed-in request the engine
 adds `X-Octarr-User` on the way to the web process: the user's id, username and role as JSON, in
@@ -230,6 +250,8 @@ TLS is the job of a reverse proxy in front.
 - Every `X-Octarr-*`, `X-Forwarded-*` and `Forwarded` header a client sent is removed. The engine
   then adds `X-Octarr-Engine` (the secret), `X-Octarr-User` (when signed in), `X-Forwarded-For`
   (one address), `X-Forwarded-Proto` and `X-Forwarded-Host`.
+- No `X-Octarr-*` header leaves with a response of the web process: they are the engine's to
+  send it, and one that came back would carry the secret or the user out.
 - A request body over 256 KiB gets 413. The app's adapter has the same limit
   (`packages/app/src/server/body-limit.ts`), and a test fails when the two differ. One that
   declares its size is refused before the web process hears of it. For one that doesn't (chunked,

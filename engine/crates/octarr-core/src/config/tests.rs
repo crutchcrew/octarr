@@ -447,3 +447,99 @@ fn the_development_switch_is_one_or_zero() {
 		["OCTARR_WEB_DEV: \"true\" is not 1 or 0"]
 	);
 }
+
+#[test]
+fn the_development_switch_needs_a_loopback_listener() {
+	let read = |host: &str| {
+		Config::from_env(
+			&env(&[
+				("OCTARR_WEB_DEV", "1"),
+				("OCTARR_WEB_COMMAND", "bun --bun astro dev"),
+				("OCTARR_HOST", host),
+			]),
+			Path::new("/srv/octarr"),
+		)
+	};
+
+	for host in ["127.0.0.1", "127.0.0.2", "::1", "localhost", "LOCALHOST"] {
+		assert!(read(host).is_ok_and(|config| config.web.dev), "{host}");
+	}
+
+	for host in ["0.0.0.0", "::", "192.168.1.20", "octarr.example"] {
+		assert_eq!(
+			problems(read(host)),
+			[format!(
+				"OCTARR_WEB_DEV: needs OCTARR_HOST to be a loopback address, and it is \"{host}\": \
+				 a development server hands its source files to whoever reaches the port, signed \
+				 in or not"
+			)],
+			"{host}"
+		);
+	}
+}
+
+#[test]
+fn the_development_switch_is_refused_behind_a_proxy() {
+	let result = Config::from_env(
+		&env(&[
+			("OCTARR_WEB_DEV", "1"),
+			("OCTARR_WEB_COMMAND", "bun --bun astro dev"),
+			("OCTARR_TRUST_PROXY", "127.0.0.1"),
+		]),
+		Path::new("/srv/octarr"),
+	);
+
+	assert_eq!(
+		problems(result),
+		[
+			"OCTARR_WEB_DEV: can't be set together with OCTARR_TRUST_PROXY: a proxy in front opens \
+		  the port, and a development server's source files with it, to whoever reaches the proxy"
+		]
+	);
+}
+
+#[test]
+fn the_development_switch_is_refused_for_the_built_app() {
+	let scratch = Scratch::with_app("dev-release", ".");
+	let refusal = "OCTARR_WEB_DEV: is for a development server, and the web process is the built \
+	               app (bun src/start.ts), which has no modules to open: set OCTARR_WEB_COMMAND to \
+	               the development server's, as `bun run dev` does, or leave this unset";
+
+	// The default command, and the same one spelled out
+	let default = Config::from_env(&env(&[("OCTARR_WEB_DEV", "1")]), &scratch.0);
+	let spelled = Config::from_env(
+		&env(&[
+			("OCTARR_WEB_DEV", "1"),
+			("OCTARR_WEB_COMMAND", " bun   src/start.ts "),
+		]),
+		&scratch.0,
+	);
+	// Without the switch both are what a release runs
+	let release = Config::from_env(&env(&[("OCTARR_WEB_DEV", "0")]), &scratch.0);
+
+	assert_eq!(problems(default), [refusal]);
+	assert_eq!(problems(spelled), [refusal]);
+	assert!(release.is_ok_and(|config| !config.web.dev && config.web.command.is_release()));
+}
+
+#[test]
+fn every_problem_of_the_development_switch_is_reported_together() {
+	let scratch = Scratch::with_app("dev-all", ".");
+	let result = Config::from_env(
+		&env(&[
+			("OCTARR_WEB_DEV", "1"),
+			("OCTARR_HOST", "0.0.0.0"),
+			("OCTARR_TRUST_PROXY", "10.0.0.0/8"),
+		]),
+		&scratch.0,
+	);
+
+	let found = problems(result);
+
+	assert_eq!(found.len(), 3, "{found:?}");
+	assert!(
+		found
+			.iter()
+			.all(|line| line.starts_with("OCTARR_WEB_DEV: "))
+	);
+}

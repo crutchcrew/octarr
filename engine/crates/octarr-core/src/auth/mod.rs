@@ -38,6 +38,7 @@
 //! the `Set-Cookie` lines for the page to relay. Without the secret those routes don't exist.
 
 pub mod attempts;
+pub mod canonical;
 mod challenges;
 pub mod cookies;
 mod gate;
@@ -55,6 +56,7 @@ pub mod users;
 pub mod webauthn;
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -194,9 +196,10 @@ pub struct Options {
 	pub setup_code: SetupCode,
 	/// What a password hash costs.
 	pub cost: Cost,
-	/// `OCTARR_WEB_DEV`: the web process is a development server, whose own module paths are
-	/// open to anyone like the built assets are.
-	pub web_dev: bool,
+	/// `OCTARR_WEB_DEV`: the web process is a development server, whose modules are open to
+	/// anyone like the built assets are. This is the directory it runs in, as the file system
+	/// names it, which is how the server names its files.
+	pub web_dev: Option<PathBuf>,
 }
 
 struct Inner {

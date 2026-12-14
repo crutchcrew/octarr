@@ -116,7 +116,12 @@ pub async fn auth(config: &Config, db: &Database, secret: &Secret) -> Result<Aut
 			secret: secret.clone(),
 			setup_code,
 			cost: Cost::default(),
-			web_dev: config.web.dev,
+			// A development server names a file by its real path, whatever links lead to it
+			web_dev: config.web.dev.then(|| {
+				let dir = &config.web.dir;
+
+				dir.canonicalize().unwrap_or_else(|_| dir.clone())
+			}),
 		},
 	)
 	.await

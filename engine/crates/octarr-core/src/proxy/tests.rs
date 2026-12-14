@@ -163,6 +163,39 @@ fn replaces_what_only_the_engine_may_say() {
 }
 
 #[test]
+fn nothing_of_the_engines_own_leaves_with_a_response() {
+	let mut map = headers(&[
+		("content-type", "text/html; charset=utf-8"),
+		("x-octarr-engine", "the-secret"),
+		("X-Octarr-User", "eyJpZCI6IjEifQ"),
+		("x-octarr-anything", "else"),
+		("x-octarrr", "not the engine's"),
+		("set-cookie", "octarr_session=abc; Path=/; HttpOnly"),
+		("set-cookie", "theme=dark; Path=/"),
+		("connection", "keep-alive, x-private"),
+		("x-private", "1"),
+		("cache-control", "public, max-age=31536000, immutable"),
+	]);
+
+	relay_headers(&mut map);
+
+	let mut left: Vec<&str> = map.keys().map(HeaderName::as_str).collect();
+	left.sort_unstable();
+
+	assert_eq!(
+		left,
+		["cache-control", "content-type", "set-cookie", "x-octarrr"]
+	);
+	assert_eq!(
+		map.get_all("set-cookie")
+			.iter()
+			.filter_map(|value| value.to_str().ok())
+			.collect::<Vec<_>>(),
+		["octarr_session=abc; Path=/; HttpOnly", "theme=dark; Path=/"]
+	);
+}
+
+#[test]
 fn the_secret_stays_out_of_a_debug_print() {
 	let mut map = HeaderMap::new();
 

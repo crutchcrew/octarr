@@ -35,6 +35,10 @@ use crate::log;
 /// without it when it runs behind the engine (`packages/app/src/server/engine.ts`).
 pub const ENGINE_HEADER: &str = "x-octarr-engine";
 
+/// What every header of the engine's own starts with. No client's request reaches the web process
+/// with one, and no response of the web process reaches a client with one.
+const ENGINE_PREFIX: &str = "x-octarr-";
+
 /// The most a request body may hold, as `MAX_BODY_BYTES` in
 /// `packages/app/src/server/body-limit.ts`. A test below reads that file and fails when the two
 /// drift apart.
@@ -127,7 +131,7 @@ pub fn strip_hop_by_hop(headers: &mut HeaderMap) {
 fn engine_owned(name: &HeaderName) -> bool {
 	let name = name.as_str();
 
-	name.starts_with("x-octarr-") || name.starts_with("x-forwarded-") || name == "forwarded"
+	name.starts_with(ENGINE_PREFIX) || name.starts_with("x-forwarded-") || name == "forwarded"
 }
 
 /// What the engine tells the web process about a request it forwards.
@@ -483,15 +487,33 @@ impl Upstream {
 	}
 }
 
-/// The web process's response as the engine sends it on: same status and headers minus hop-by-hop
-/// ones, `Set-Cookie` lines included, body streamed.
+/// The web process's response as the engine sends it on: same status, its headers as
+/// [`relay_headers`] leaves them, body streamed.
 #[must_use]
 pub fn relay(response: Response<Incoming>) -> Response<Body> {
 	let (mut parts, body) = response.into_parts();
-	strip_hop_by_hop(&mut parts.headers);
+	relay_headers(&mut parts.headers);
 	parts.version = Version::HTTP_11;
 
 	Response::from_parts(parts, Body::new(body))
+}
+
+/// Rewrites the web process's response headers for the client: hop-by-hop headers out, and with
+/// them every `X-Octarr-*`. Those are the engine's words to the web process, the secret among
+/// them, and nothing the web process answers with may carry them back out. Everything else
+/// passes, each `Set-Cookie` line included.
+pub fn relay_headers(headers: &mut HeaderMap) {
+	strip_hop_by_hop(headers);
+
+	let owned: Vec<HeaderName> = headers
+		.keys()
+		.filter(|name| name.as_str().starts_with(ENGINE_PREFIX))
+		.cloned()
+		.collect();
+
+	for name in owned {
+		headers.remove(name);
+	}
 }
 
 /// A small plain-text answer of the engine's own, never cached.

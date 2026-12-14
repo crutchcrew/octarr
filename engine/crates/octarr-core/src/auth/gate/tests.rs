@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use super::*;
+use crate::auth::Options;
 use crate::auth::sessions::{SESSION_TTL_MS, TOUCH_AFTER_MS};
 use crate::auth::testing::{
 	Answer, ENGINE_SECRET, HOST, Site, WEB_CACHE, get, internal, ok, options, options_with, post,
@@ -53,6 +54,127 @@ fn sent_to(answer: &Answer, location: &str) {
 		"{answer:?}"
 	);
 	assert_eq!(answer.seen(), None);
+}
+
+// ── How the path is written ──
+
+/// Paths the web process would read as something else than they say.
+const NOT_CANONICAL: [&str; 14] = [
+	"/_astro/../",
+	"/_astro/..",
+	"/_astro/%2e%2e/",
+	"/_astro/.%2E/settings/account",
+	"/_astro/x/../../settings/account",
+	"/_astro/./x.js",
+	"/_astro/..%2fsettings/account",
+	"/_astro/..%5csettings/account",
+	"/_astro//x.js",
+	"//setup",
+	"/%73etup",
+	"/%2573etup",
+	"/login%00",
+	"/api/passkeys/authentication/%6fptions",
+];
+
+fn bad_request(answer: &Answer) {
+	assert_eq!(
+		(answer.status, answer.body.as_str()),
+		(StatusCode::BAD_REQUEST, "Bad request\n"),
+		"{answer:?}"
+	);
+	assert_eq!(answer.header("cache-control"), Some(NO_STORE));
+	assert_eq!(answer.location(), None);
+	assert_eq!(answer.cookies(), Vec::<&str>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_path_the_web_process_would_read_differently_is_refused_whoever_asks() {
+	let fresh = site().await;
+	let (site, token) = set_up().await;
+
+	for path in NOT_CANONICAL {
+		// Signed out, signed in, and while there is no account: never a page, never a redirect,
+		// and nothing behind the gate hears of it
+		bad_request(&site.send(get(path)).await);
+		bad_request(
+			&site
+				.send(get(path).header("cookie", session_cookie(&token)))
+				.await,
+		);
+		bad_request(&fresh.send(get(path)).await);
+		bad_request(&site.send(post(path)).await);
+	}
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_path_is_checked_before_anything_is_made_of_it() {
+	let (site, token) = set_up().await;
+	let too_large = (MAX_BODY_BYTES + 1).to_string();
+
+	// Before the body's size, the origin and the secret are looked at, and with a query on it
+	for request in [
+		post("/_astro/../login").header("content-length", &too_large),
+		Request::post("/_astro/../login")
+			.header("host", HOST)
+			.header("origin", "https://evil.example"),
+		internal("/internal/../internal/auth/sign-in"),
+		internal("/internal/auth/%73ign-in"),
+		get("/_astro/../?next=/settings/account").header("cookie", session_cookie(&token)),
+	] {
+		bad_request(&site.send(request).await);
+	}
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_path_written_plainly_passes_with_what_it_has_to_escape() {
+	let (site, token) = set_up().await;
+
+	for path in [
+		"/_astro/caf%C3%A9.js",
+		"/_astro/two%20words.css",
+		"/_astro/name(1).js",
+		"/_astro/a.b-c_d~e.js",
+	] {
+		let answer = site.send(get(path)).await;
+
+		assert_eq!(answer.status, StatusCode::OK, "{path}");
+		assert_eq!(
+			answer.seen().map(|seen| seen["path"].clone()),
+			Some(json!(path))
+		);
+	}
+
+	let page = site
+		.send(get("/what%3Fnow").header("cookie", session_cookie(&token)))
+		.await;
+	assert_eq!(user(&page).as_deref(), Some("alex"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_with_a_slash_after_it_is_the_same_page_to_the_gate() {
+	let fresh = site().await;
+	let (site, token) = set_up().await;
+	let cookie = session_cookie(&token);
+
+	// The web process answers `/setup/` with the setup page, so the rules for it are the same
+	assert_eq!(fresh.send(get("/setup/")).await.status, StatusCode::OK);
+	sent_to(&fresh.send(get("/login/")).await, "/setup");
+	sent_to(&site.send(get("/setup/")).await, "/login");
+	sent_to(
+		&site.send(get("/setup/").header("cookie", &cookie)).await,
+		"/",
+	);
+	assert_eq!(site.send(get("/login/")).await.status, StatusCode::OK);
+	sent_to(
+		&site
+			.send(get("/login/?next=/settings/account").header("cookie", &cookie))
+			.await,
+		"/settings/account",
+	);
+	sent_to(
+		&site.send(get("/settings/account/")).await,
+		"/login?next=%2Fsettings%2Faccount%2F",
+	);
 }
 
 // ── While there is no account ──
@@ -174,8 +296,9 @@ async fn the_public_set_is_the_sign_in_page_and_the_two_passkey_sign_in_endpoint
 	assert_eq!(verify.status, StatusCode::BAD_REQUEST, "{verify:?}");
 	assert_eq!(PUBLIC.len(), 4);
 
-	// Nothing near them is public by likeness
-	for path in ["/login/", "/login/x", "/loginx", "/setup/x", "/LOGIN"] {
+	// Nothing near them is public by likeness. `/login/` is the page itself, to the web process
+	// and so to the gate
+	for path in ["/login/x", "/loginx", "/setup/x", "/LOGIN", "/login.html"] {
 		let answer = site.send(get(path)).await;
 
 		assert_eq!(answer.status, StatusCode::SEE_OTHER, "{path}");
@@ -475,23 +598,123 @@ async fn an_asset_request_does_not_touch_the_session() {
 	assert_eq!(user(&asset), None);
 }
 
+/// A site whose web process is a development server that runs in `web_dir`.
+async fn dev_site(web_dir: &str) -> Site {
+	site_with(Options {
+		web_dev: Some(web_dir.into()),
+		..options()
+	})
+	.await
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_development_servers_modules_are_open_only_when_it_is_one() {
 	let built = site().await;
-	let dev = site_with(options_with(&[("OCTARR_WEB_DEV", "1")])).await;
+	let dev = dev_site("/srv/octarr/packages/app").await;
 
 	for path in [
 		"/@vite/client",
 		"/@id/astro:scripts/page.js",
-		"/@fs/repo/packages/ui/src/theme.css",
+		"/@vite-plugin-checker-runtime",
+		"/@fs/srv/octarr/packages/ui/src/theme.css",
+		"/@fs/srv/octarr/packages/app/src/main.css",
+		"/@fs/srv/octarr/node_modules/.bun/astro@7.5.1/node_modules/astro/dist/runtime/client/idle.js",
 		"/src/pages/login.astro?astro&type=script&index=0&lang.ts",
 		"/node_modules/.vite/deps/x.js",
 	] {
-		assert_eq!(dev.send(get(path)).await.status, StatusCode::OK, "{path}");
+		let answer = dev.send(get(path)).await;
+
+		assert_eq!(answer.status, StatusCode::OK, "{path}");
+		assert_eq!(answer.header("cache-control"), Some(WEB_CACHE), "{path}");
 		sent_to(&built.send(get(path)).await, "/setup");
 	}
 
 	sent_to(&dev.send(get("/settings/account")).await, "/setup");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_development_server_hands_a_signed_out_visitor_no_file_that_is_not_source() {
+	// A checkout under a folder named like a source directory: that makes nothing in it source
+	let dev = dev_site("/home/dev/src/octarr/packages/app").await;
+	let token = dev.bench.set_up().await.token;
+	let not_source = [
+		// The database, its write-ahead log and a backup, where `bun run dev` keeps them
+		"/@fs/home/dev/src/octarr/packages/app/data/octarr.db",
+		"/@fs/home/dev/src/octarr/packages/app/data/octarr.db-wal",
+		"/@fs/home/dev/src/octarr/packages/app/data/octarr.db-shm",
+		"/@fs/home/dev/src/octarr/packages/app/data/backups/octarr-20260101T000000Z.db",
+		// Asked for the way a module asks for a file's text
+		"/@fs/home/dev/src/octarr/packages/app/data/octarr.db?raw",
+		"/@fs/home/dev/src/octarr/packages/app/data/octarr.db?import&raw",
+		// By the names the server reads a file for besides: a module's, tried as a path under
+		// the directory it runs in, and the workspace's own package, linked where modules are
+		"/@id/data/octarr.db?import&raw",
+		"/@id/data/octarr.db-wal?import&raw",
+		"/@id/data/backups/octarr-20260101T000000Z.db?import&raw",
+		"/@id/@octarr/app/data/octarr.db?import&raw",
+		"/node_modules/@octarr/app/data/octarr.db",
+		"/@fs/home/dev/src/octarr/node_modules/@octarr/app/data/octarr.db",
+		"/@fs/home/dev/src/octarr/node_modules/@octarr/app/data/octarr.db-wal",
+		"/@fs/home/dev/src/octarr/node_modules/@octarr/app/data/backups/octarr-20260101T000000Z.db",
+		// A copy the backup job has not finished, one an operator kept, and a disk that reads
+		// the name in any case
+		"/src/.octarr-20260101T000000Z.db.0123456789abcdef.tmp",
+		"/src/before-upgrade.db.bak",
+		"/src/OCTARR.DB",
+		"/src/octarr.Db-WAL",
+		"/src/octarr.db/",
+		"/src/octarr.db%23x",
+		// Elsewhere in the workspace, and outside it
+		"/@fs/home/dev/src/octarr/.env",
+		"/@fs/home/dev/src/octarr/.git/config",
+		"/@fs/home/dev/src/octarr/packages/app/package.json",
+		"/@fs/home/dev/src/other/notes.txt",
+		"/@fs/home/dev/.ssh/id_ed25519",
+		"/@fs/etc/passwd",
+		// A file that is only named like a source directory
+		"/@fs/home/dev/src/octarr/packages/app/src",
+		"/@fs/home/dev/src/octarr/packages/app/data/node_modules",
+		"/@fs/",
+	];
+
+	for path in not_source {
+		let answer = dev.send(get(path)).await;
+
+		assert_eq!(answer.status, StatusCode::SEE_OTHER, "{path}: {answer:?}");
+		assert!(
+			answer
+				.location()
+				.is_some_and(|to| to.starts_with("/login?next=")),
+			"{path}: {answer:?}"
+		);
+		assert_eq!(answer.seen(), None, "{path}");
+	}
+
+	// What the sign-in page is made of still loads
+	for path in [
+		"/@fs/home/dev/src/octarr/packages/app/src/main.css",
+		"/@fs/home/dev/src/octarr/packages/ui/src/components/field/field.astro?astro&type=script&index=0&lang.ts",
+		"/@fs/home/dev/src/octarr/node_modules/.bun/astro@7.5.1/node_modules/astro/dist/runtime/client/idle.js",
+		"/@fs/home/dev/src/octarr/packages/app/node_modules/.vite/deps/x.js",
+		"/@id/astro/runtime/client/dev-toolbar/entrypoint.js",
+		"/@id/__x00__astro:toolbar:internal",
+		"/node_modules/.vite/deps/valibot.js?v=ea17c6d2",
+		// Named like a database only as far as a letter
+		"/node_modules/.vite/deps/client.dbus.js",
+		"/src/lib/passkey-json.ts",
+	] {
+		assert_eq!(dev.send(get(path)).await.status, StatusCode::OK, "{path}");
+	}
+
+	// Signed in, the request goes on like any page's: the development server's own rules decide
+	let own = dev
+		.send(
+			get("/@fs/home/dev/src/octarr/packages/app/data/octarr.db")
+				.header("cookie", session_cookie(&token)),
+		)
+		.await;
+	assert_eq!(user(&own).as_deref(), Some("alex"));
+	assert_eq!(own.header("cache-control"), Some(NO_STORE));
 }
 
 // ── The session cookie's expiry ──

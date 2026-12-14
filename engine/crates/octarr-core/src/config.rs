@@ -197,6 +197,22 @@ pub enum WebCommand {
 	Shell(String),
 }
 
+/// The command a release runs: the built app.
+const RELEASE_COMMAND: &str = "bun src/start.ts";
+
+impl WebCommand {
+	/// Whether this runs the built app: the default, or the same command spelled out.
+	#[must_use]
+	pub fn is_release(&self) -> bool {
+		match self {
+			Self::Bun => true,
+			Self::Shell(line) => {
+				line.split_whitespace().collect::<Vec<_>>().join(" ") == RELEASE_COMMAND
+			}
+		}
+	}
+}
+
 /// The watchdog of the web process: once it has answered, the engine asks it for `/healthz` every
 /// `interval` on a connection of its own. `failures` checks in a row without an answer within
 /// `timeout` stop the process (SIGTERM, then SIGKILL after `timeout` again) and it is started anew.
@@ -246,8 +262,9 @@ pub struct Web {
 	pub liveness: Liveness,
 	/// `OCTARR_WEB_DEV`: the command is a development server (`astro dev`), which serves its
 	/// modules straight from the source tree. Their paths are then open to a signed-out visitor
-	/// the way the built assets are, so the sign-in page can load. Never set it where strangers
-	/// can reach octarr.
+	/// the way the built assets are, so the sign-in page can load. Only with a command of one's
+	/// own, a loopback `OCTARR_HOST` and no `OCTARR_TRUST_PROXY`: where strangers can reach
+	/// octarr, they would reach the source too.
 	pub dev: bool,
 }
 
@@ -287,6 +304,10 @@ impl Config {
 		let metrics = metrics(env, &mut issues);
 		let accounts = accounts(env, &mut issues);
 		let web = web(env, base, http.port, &mut issues);
+
+		if web.dev {
+			development(&http, &web, &mut issues);
+		}
 
 		if issues.is_empty() {
 			Ok(Self {
@@ -519,6 +540,51 @@ fn web(env: &Env, base: &Path, public_port: u16, issues: &mut Vec<Issue>) -> Web
 			}),
 		},
 		dev: switch(env, "OCTARR_WEB_DEV", issues),
+	}
+}
+
+/// What `OCTARR_WEB_DEV` asks of the rest. A development server hands its modules, which are the
+/// source files, to a visitor who is not signed in: the sign-in page is made of them. That is
+/// only right where the one visitor is the developer.
+fn development(http: &Http, web: &Web, issues: &mut Vec<Issue>) {
+	const DEV: &str = "OCTARR_WEB_DEV";
+
+	let loopback = http.host.parse::<IpAddr>().map_or_else(
+		|_| http.host.eq_ignore_ascii_case("localhost"),
+		|address| address.is_loopback(),
+	);
+
+	if !loopback {
+		issue(
+			issues,
+			DEV,
+			format!(
+				"needs OCTARR_HOST to be a loopback address, and it is \"{}\": a development \
+				 server hands its source files to whoever reaches the port, signed in or not",
+				http.host
+			),
+		);
+	}
+
+	if !http.trust_proxy.is_empty() {
+		issue(
+			issues,
+			DEV,
+			"can't be set together with OCTARR_TRUST_PROXY: a proxy in front opens the port, \
+			 and a development server's source files with it, to whoever reaches the proxy",
+		);
+	}
+
+	if web.command.is_release() {
+		issue(
+			issues,
+			DEV,
+			format!(
+				"is for a development server, and the web process is the built app \
+				 ({RELEASE_COMMAND}), which has no modules to open: set OCTARR_WEB_COMMAND to \
+				 the development server's, as `bun run dev` does, or leave this unset"
+			),
+		);
 	}
 }
 

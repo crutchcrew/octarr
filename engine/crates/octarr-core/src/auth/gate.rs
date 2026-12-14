@@ -1,16 +1,19 @@
 //! The gate: what every request passes before a route of the engine, of a service or the web
-//! process sees it. In order: the size of the body, where a write came from, who is asking, and
-//! whether they may open what they asked for.
+//! process sees it. In order: how the path is written, the size of the body, where a write came
+//! from, who is asking, and whether they may open what they asked for.
 //!
 //! # The rules
 //!
+//! - A path the web process would read differently from the gate is refused (400): the rules
+//!   below go by the path, so it has one spelling ([`super::canonical`]).
 //! - A body that says it is larger than the engine forwards is refused (413).
 //! - `/internal/…` exists only for a request that carries the per-boot secret: anything else gets
 //!   404. With the secret, what the web process passes along is believed (the client's address,
 //!   its user agent, the scheme, its cookies), because the engine is who told it.
 //! - A request that changes something and did not come from octarr's own pages is refused (403).
 //! - The built assets (`/_astro/…`) are open to anyone, as they were when the web process served
-//!   them itself.
+//!   them itself. So are a development server's modules, when the web process is one, and of the
+//!   files it serves by their place on the disk only those of a source directory.
 //! - While no account exists, every page leads to `/setup`. Once one does, `/setup` leads away.
 //! - A signed-out visitor is sent to the sign-in page, which returns them to where they were
 //!   headed. A signed-in one has no business on the sign-in page.
@@ -24,6 +27,7 @@
 use std::convert::Infallible;
 use std::future::{Future, ready};
 use std::net::{IpAddr, Ipv4Addr};
+use std::path::{Component, Path};
 
 use axum::body::Body;
 use axum::extract::{FromRequestParts, OptionalFromRequestParts, Request, State};
@@ -37,6 +41,7 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 
+use super::canonical::{is_canonical, page_of};
 use super::cookies::{self, SESSION_COOKIE};
 use super::next_path::{safe_next_path, sign_in_path};
 use super::origin::{host_of, is_same_origin};
@@ -65,15 +70,26 @@ const PUBLIC: [&str; 4] = [
 /// Where the web process keeps what it built: scripts, styles and fonts with hashed names.
 const ASSETS: &str = "/_astro/";
 
-/// What a development server serves besides: its modules, straight from the source tree.
-const DEV_ASSETS: [&str; 6] = [
+/// What a development server serves besides: its modules, by a name of its own or by their place
+/// under the directory it runs in.
+const DEV_ASSETS: [&str; 5] = [
 	"/@vite/",
 	"/@id/",
-	"/@fs/",
 	"/@vite-plugin-",
 	"/src/",
 	"/node_modules/",
 ];
+
+/// Where a development server serves any file it may read, by its absolute path: the modules of
+/// the workspace's other packages, and everything else the workspace holds, the database with it.
+const DEV_FILES: &str = "/@fs/";
+
+/// The directories whose files are modules: a package's source, and what it depends on.
+const SOURCE_DIRECTORIES: [&str; 2] = ["src", "node_modules"];
+
+/// What the name of a database ends in, and what the files SQLite keeps beside it (`-wal`,
+/// `-shm`) and the copies the backup job writes carry inside theirs.
+const DATABASE_SUFFIX: &str = ".db";
 
 pub(crate) const SIGNED_OUT: &str = "You are signed out. Sign in and try again.";
 
@@ -275,10 +291,7 @@ impl Auth {
 	/// Who a request from outside is from.
 	fn client_of(&self, peer: Peer, headers: &HeaderMap) -> Client {
 		let options = self.options();
-		let origin_is_https = options
-			.public_origin
-			.as_ref()
-			.map(crate::config::PublicOrigin::is_https);
+		let origin_is_https = self.origin_is_https();
 		let proto = forwarded_proto(
 			&options.trust_proxy,
 			peer,
@@ -297,24 +310,38 @@ impl Auth {
 
 	/// Who the web process says its own request is for. Believed because the request carries the
 	/// secret: these are the values the engine handed it.
-	fn forwarded_client(peer: Peer, headers: &HeaderMap) -> Client {
-		let secure = headers
+	fn forwarded_client(&self, peer: Peer, headers: &HeaderMap) -> Client {
+		let https = headers
 			.get("x-forwarded-proto")
 			.is_some_and(|proto| proto.as_bytes() == b"https");
 
 		Client {
 			address: text(headers, "x-forwarded-for").unwrap_or_else(|| peer.to_string()),
-			proto: if secure { "https" } else { "http" },
-			secure,
+			proto: if https { "https" } else { "http" },
+			// The same rule as for a request from outside: a cookie set by a page's form and one
+			// set by a passkey or a renewal must not differ
+			secure: self.origin_is_https().unwrap_or(https),
 			user_agent: text(headers, "user-agent"),
 		}
+	}
+
+	/// The scheme of the configured origin, which settles whether a cookie is `Secure`. Without
+	/// one it is the scheme the request came over.
+	fn origin_is_https(&self) -> Option<bool> {
+		self.options()
+			.public_origin
+			.as_ref()
+			.map(crate::config::PublicOrigin::is_https)
 	}
 
 	fn is_asset(&self, method: &Method, path: &str) -> bool {
 		matches!(*method, Method::GET | Method::HEAD)
 			&& (path.starts_with(ASSETS)
-				|| (self.options().web_dev
-					&& DEV_ASSETS.iter().any(|prefix| path.starts_with(prefix))))
+				|| self
+					.options()
+					.web_dev
+					.as_deref()
+					.is_some_and(|web_dir| is_dev_module(web_dir, path)))
 	}
 
 	/// The session of the request's cookie, if it opens one.
@@ -324,6 +351,69 @@ impl Auth {
 			None => Ok(None),
 		}
 	}
+}
+
+/// Whether a development server answers `path` with a module, which a signed-out visitor's
+/// sign-in page needs, and not with some other file of the machine.
+///
+/// The server reads a file for more names than its place on the disk: a module's name is tried
+/// as a path under the directory it runs in, and a package of the workspace is linked into
+/// `node_modules`. The database and its backups are in that directory by default, so nothing
+/// named like one passes, under any prefix. Under [`DEV_FILES`] the path is a file's place on the
+/// disk, and the server hands out whatever its workspace holds. So such a file passes only from a
+/// source directory, counted from where it leaves the web directory's own path: a checkout under
+/// `~/src` doesn't make everything in it source.
+fn is_dev_module(web_dir: &Path, path: &str) -> bool {
+	if is_database_file(path) {
+		return false;
+	}
+
+	let Some(file) = path.strip_prefix(DEV_FILES) else {
+		return DEV_ASSETS.iter().any(|prefix| path.starts_with(prefix));
+	};
+
+	let mut own = web_dir
+		.components()
+		.filter_map(|component| match component {
+			Component::Normal(name) => name.to_str(),
+			_ => None,
+		})
+		.peekable();
+	let mut segments = file.split('/').peekable();
+
+	while let (Some(ours), Some(theirs)) = (own.peek(), segments.peek()) {
+		if ours != theirs {
+			break;
+		}
+
+		own.next();
+		segments.next();
+	}
+
+	let mut in_source = false;
+
+	// The last segment is the file itself: a file named `src` is in no source directory
+	while let Some(segment) = segments.next() {
+		if segments.peek().is_some() && SOURCE_DIRECTORIES.contains(&segment) {
+			in_source = true;
+		}
+	}
+
+	in_source
+}
+
+/// Whether `path` names a database, a file SQLite keeps beside one, or a copy of one: the suffix
+/// at the end of the file's name or before anything that isn't a letter or a digit, in any case
+/// (a disk may not tell `.DB` from `.db`). `client.dbus.js` is a module still.
+fn is_database_file(path: &str) -> bool {
+	let name = page_of(path).rsplit('/').next().unwrap_or_default();
+	let name = name.to_ascii_lowercase();
+
+	name.match_indices(DATABASE_SUFFIX).any(|(at, suffix)| {
+		name.get(at + suffix.len()..)
+			.and_then(|rest| rest.chars().next())
+			.is_none_or(|next| !next.is_ascii_alphanumeric())
+	})
 }
 
 /// The other end of the connection. A request that got here without one (only a test can make
@@ -348,7 +438,13 @@ fn declared_length(headers: &HeaderMap) -> Option<u64> {
 
 /// The gate itself, for `axum::middleware::from_fn_with_state` over the routes behind it.
 pub async fn gate(State(auth): State<Auth>, mut request: Request, next: Next) -> Response<Body> {
-	// 1. The body's size, when it says it
+	// 1. How the path is written. Every rule below goes by it, and the web process routes by what
+	// it makes of it: a path the two would read differently gets no further
+	if !is_canonical(request.uri().path()) {
+		return private(RouteClass::WEB.on(proxy::text(StatusCode::BAD_REQUEST, "Bad request\n")));
+	}
+
+	// 2. The body's size, when it says it
 	if declared_length(request.headers()).is_some_and(|length| length > MAX_BODY_BYTES) {
 		return private(RouteClass::WEB.on(proxy::refuse_too_large(request).await));
 	}
@@ -360,7 +456,7 @@ pub async fn gate(State(auth): State<Auth>, mut request: Request, next: Next) ->
 		return private(RouteClass::AUTH.on(internal(&auth, peer, request, next).await));
 	}
 
-	// 2. Where a write came from, before any session work: a cross-site post never gets to act as
+	// 3. Where a write came from, before any session work: a cross-site post never gets to act as
 	// the signed-in user
 	let host = host_of(request.headers(), request.uri());
 
@@ -385,7 +481,7 @@ pub async fn gate(State(auth): State<Auth>, mut request: Request, next: Next) ->
 		return next.run(request).await;
 	}
 
-	// 3. Who is asking
+	// 4. Who is asking
 	let found = match auth.session_of(request.headers()).await {
 		Ok(found) => found,
 		Err(error) => return private(RouteClass::WEB.on(failed(&error))),
@@ -395,7 +491,8 @@ pub async fn gate(State(auth): State<Auth>, mut request: Request, next: Next) ->
 		Err(error) => return private(RouteClass::WEB.on(failed(&error))),
 	};
 
-	// 4. Whether they may open it
+	// 5. Whether they may open it. A page is the same page with a slash after it
+	let page = page_of(&path);
 	let signed_in = found.is_some();
 	let api = path.starts_with("/api/");
 	// To a page, or, for an endpoint a script calls, with a status the script can read
@@ -408,17 +505,17 @@ pub async fn gate(State(auth): State<Auth>, mut request: Request, next: Next) ->
 	};
 
 	let answer = if !has_account {
-		(path != "/setup").then(|| turned_away("/setup"))
-	} else if path == "/setup" {
+		(page != "/setup").then(|| turned_away("/setup"))
+	} else if page == "/setup" {
 		Some(see_other(if signed_in { "/" } else { "/login" }))
-	} else if !signed_in && !PUBLIC.contains(&path.as_str()) {
+	} else if !signed_in && !PUBLIC.contains(&page) {
 		let asked = request
 			.uri()
 			.path_and_query()
 			.map_or(path.as_str(), http::uri::PathAndQuery::as_str);
 
 		Some(turned_away(&sign_in_path(asked)))
-	} else if signed_in && path == "/login" {
+	} else if signed_in && page == "/login" {
 		let next = query_value(request.uri().query(), "next");
 
 		Some(see_other(&safe_next_path(next.as_deref())))
@@ -462,7 +559,7 @@ async fn internal(auth: &Auth, peer: Peer, mut request: Request, next: Next) -> 
 		return proxy::text(StatusCode::NOT_FOUND, "Not found\n");
 	}
 
-	let client = Auth::forwarded_client(peer, request.headers());
+	let client = auth.forwarded_client(peer, request.headers());
 	let found = match auth.session_of(request.headers()).await {
 		Ok(found) => found,
 		Err(error) => return failed(&error),

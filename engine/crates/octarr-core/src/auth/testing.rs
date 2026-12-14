@@ -73,7 +73,7 @@ pub(crate) fn options() -> Options {
 		secret: Secret::new(ENGINE_SECRET.to_owned()),
 		setup_code: ok(SetupCode::new(Some(&Secret::new(SETUP_CODE.to_owned())))),
 		cost: CHEAP,
-		web_dev: false,
+		web_dev: None,
 	}
 }
 
@@ -89,7 +89,7 @@ pub(crate) fn options_with(settings: &[(&str, &str)]) -> Options {
 	Options {
 		public_origin: config.http.public_origin,
 		trust_proxy: config.http.trust_proxy,
-		web_dev: config.web.dev,
+		web_dev: config.web.dev.then_some(config.web.dir),
 		..options()
 	}
 }

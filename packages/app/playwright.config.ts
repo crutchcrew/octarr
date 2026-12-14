@@ -63,6 +63,8 @@ const accounts = server(0)
 
 const passkeys = server(1)
 
+const paths = server(2)
+
 export default defineConfig({
 	testDir: './tests/e2e',
 	// The specs of a file share one server and one database, and build on each other's state
@@ -74,7 +76,7 @@ export default defineConfig({
 	projects: [
 		{
 			name: 'accounts',
-			testIgnore: 'passkeys.spec.ts',
+			testIgnore: ['passkeys.spec.ts', 'paths.spec.ts'],
 			use: { ...devices['Desktop Chrome'], baseURL: accounts.origin },
 		},
 		{
@@ -82,6 +84,11 @@ export default defineConfig({
 			testMatch: 'passkeys.spec.ts',
 			use: { ...devices['Desktop Chrome'], baseURL: passkeys.origin },
 		},
+		{
+			name: 'paths',
+			testMatch: 'paths.spec.ts',
+			use: { ...devices['Desktop Chrome'], baseURL: paths.origin },
+		},
 	],
-	webServer: [accounts.webServer, passkeys.webServer],
+	webServer: [accounts.webServer, passkeys.webServer, paths.webServer],
 })

@@ -124,6 +124,25 @@ async fn child_routes(request: Request<Incoming>) -> Result<Response<TestBody>, 
 		return Ok(relay(request, route, fields).await);
 	}
 
+	// What a development server does under these names: any file it can read, by its place on the
+	// disk or under the directory it runs in, to whoever asks
+	let named = path
+		.strip_prefix("/@fs")
+		.or_else(|| path.strip_prefix("/@id/"))
+		.or_else(|| {
+			path.strip_prefix("/")
+				.filter(|file| file.starts_with("node_modules/"))
+		});
+
+	if let Some(file) = named {
+		match std::fs::read(file) {
+			Ok(bytes) => *response.body_mut() = TestBody::whole(bytes),
+			Err(_) => *response.status_mut() = StatusCode::NOT_FOUND,
+		}
+
+		return Ok(response);
+	}
+
 	match path.as_str() {
 		"/healthz" => *response.body_mut() = TestBody::whole("ok\n"),
 		"/pid" => *response.body_mut() = TestBody::whole(std::process::id().to_string()),
@@ -2156,6 +2175,233 @@ async fn the_gate_sends_a_signed_out_visitor_to_sign_in_and_a_script_away() {
 			"{path}"
 		);
 	}
+}
+
+/// Sends a `GET` for `target` exactly as written, which no HTTP client would: one of those
+/// tidies a path before it leaves. The status, and the body.
+async fn raw_get(engine: &Engine, target: &str, cookie: Option<&str>) -> (u16, String) {
+	let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", engine.port))
+		.await
+		.unwrap_or_else(|e| panic!("{e}"));
+	let cookie = cookie.map_or_else(String::new, |cookie| format!("Cookie: {cookie}\r\n"));
+	let request = format!(
+		"GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{cookie}Connection: close\r\n\r\n",
+		engine.port
+	);
+
+	stream
+		.write_all(request.as_bytes())
+		.await
+		.unwrap_or_else(|e| panic!("{e}"));
+
+	let mut answer = Vec::new();
+	stream
+		.read_to_end(&mut answer)
+		.await
+		.unwrap_or_else(|e| panic!("{e}"));
+	let answer = String::from_utf8_lossy(&answer).into_owned();
+	let status = answer
+		.split(' ')
+		.nth(1)
+		.and_then(|code| code.parse().ok())
+		.unwrap_or_else(|| panic!("no status in {answer:?}"));
+	let body = answer
+		.split_once("\r\n\r\n")
+		.map_or("", |(_, body)| body)
+		.to_owned();
+
+	(status, body)
+}
+
+#[tokio::test]
+async fn a_path_the_web_process_would_read_differently_never_reaches_it() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let session = engine.session().map(str::to_owned);
+
+	// As written, the path gets to the web process as it is: the engine changes nothing in it
+	let (status, plain) = raw_get(&engine, "/echo?a=%2e%2e", session.as_deref()).await;
+	assert_eq!(status, 200);
+	assert!(plain.starts_with("GET /echo?a=%2e%2e\n"), "{plain}");
+
+	for target in [
+		"/_astro/../echo",
+		"/_astro/%2e%2e/echo",
+		"/_astro/.%2E/echo",
+		"/_astro/%2E./echo",
+		"/_astro/./../echo",
+		"/_astro/..%2fecho",
+		"/_astro/..%5cecho",
+		"/_astro\\..\\echo",
+		"/_astro//echo",
+		"//echo",
+		"/%65cho",
+		"/%2565cho",
+		"/echo%00",
+	] {
+		for cookie in [None, session.as_deref()] {
+			let (status, body) = raw_get(&engine, target, cookie).await;
+
+			// The engine's own answer: the web process, which echoes or says "no such page",
+			// never heard of it
+			assert_eq!(
+				(status, body.as_str()),
+				(400, "Bad request\n"),
+				"{target} with {cookie:?}"
+			);
+		}
+	}
+}
+
+#[tokio::test]
+async fn a_development_server_gives_a_signed_out_visitor_its_modules_and_no_other_file() {
+	// As a development server names its files: by their real place on the disk
+	let dir = scratch().canonicalize().unwrap_or_else(|e| panic!("{e}"));
+	let module = dir.join("src").join("page.js");
+	let backup = dir.join("data").join("backups").join("octarr-1.db");
+	std::fs::create_dir_all(dir.join("src")).unwrap_or_else(|e| panic!("{e}"));
+	std::fs::create_dir_all(dir.join("data").join("backups")).unwrap_or_else(|e| panic!("{e}"));
+	std::fs::write(&module, "export default 1\n").unwrap_or_else(|e| panic!("{e}"));
+	std::fs::write(&backup, "SQLite format 3\0 of a backup").unwrap_or_else(|e| panic!("{e}"));
+	// A workspace links its own packages where their modules are looked for
+	std::fs::create_dir_all(dir.join("node_modules")).unwrap_or_else(|e| panic!("{e}"));
+	std::os::unix::fs::symlink(&dir, dir.join("node_modules").join("app"))
+		.unwrap_or_else(|e| panic!("{e}"));
+
+	let engine = Engine::start_in(dir.clone(), &[("OCTARR_WEB_DEV", "1")], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let session = engine.session().map(str::to_owned);
+	let database = database_in(&dir);
+	let served = |file: &Path| format!("/@fs{}", file.display());
+	let beside = |suffix: &str| format!("/@fs{}{suffix}", database.display());
+
+	// The write-ahead log is there while the engine runs, and holds the account just made
+	assert!(Path::new(&format!("{}-wal", database.display())).is_file());
+
+	// The sign-in page's own modules come without a session
+	let (status, body) = raw_get(&engine, &served(&module), None).await;
+	assert_eq!((status, body.as_str()), (200, "export default 1\n"));
+
+	// The database, its log and a backup do not, whatever is put after the name
+	for target in [
+		served(&database),
+		beside("-wal"),
+		beside("-shm"),
+		served(&backup),
+		beside("?raw"),
+		beside("?import&raw"),
+		beside("?url"),
+		format!("/@fs{}/data/", dir.display()),
+		// By a module's name, which a development server tries as a path under its directory
+		"/@id/data/octarr.db?import&raw".to_owned(),
+		"/@id/data/octarr.db-wal?import&raw".to_owned(),
+		"/@id/data/backups/octarr-1.db?import&raw".to_owned(),
+		// Through a link in a source directory, as a workspace's own package is linked
+		format!("/@fs{}/node_modules/app/data/octarr.db", dir.display()),
+		format!("/@fs{}/node_modules/app/data/octarr.db-wal", dir.display()),
+		format!(
+			"/@fs{}/node_modules/app/data/backups/octarr-1.db",
+			dir.display()
+		),
+		"/node_modules/app/data/octarr.db".to_owned(),
+	] {
+		let (status, body) = raw_get(&engine, &target, None).await;
+
+		// Only the start of what came, which may be a whole database
+		assert_eq!(
+			(status, body.get(..16).unwrap_or(&body)),
+			(303, ""),
+			"{target}"
+		);
+	}
+
+	// Nor by a path that only starts in a source directory
+	for target in [
+		format!("/@fs{}/src/../data/octarr.db", dir.display()),
+		format!("/@fs{}/src/%2e%2e/data/octarr.db", dir.display()),
+		format!("/@fs{}/src/..%2fdata/octarr.db", dir.display()),
+		"/src/../data/octarr.db".to_owned(),
+		"/node_modules/%2e%2e/data/octarr.db".to_owned(),
+	] {
+		let (status, body) = raw_get(&engine, &target, None).await;
+
+		assert_eq!((status, body.as_str()), (400, "Bad request\n"), "{target}");
+	}
+
+	// This web process would have handed the file over: signed in, the request reaches it
+	for target in [
+		served(&database),
+		"/@id/data/octarr.db?import&raw".to_owned(),
+		"/node_modules/app/data/octarr.db".to_owned(),
+		format!("/@fs{}/node_modules/app/data/octarr.db", dir.display()),
+	] {
+		let (status, body) = raw_get(&engine, &target, session.as_deref()).await;
+
+		assert_eq!(status, 200, "{target}");
+		assert!(
+			body.starts_with("SQLite format 3\0"),
+			"{target}: {:?}",
+			body.get(..32)
+		);
+	}
+}
+
+#[test]
+fn the_development_switch_is_refused_where_strangers_could_reach_the_source() {
+	let dir = scratch();
+	let settings = |extra: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
+		[
+			("OCTARR_WEB_DEV", "1"),
+			("OCTARR_WEB_COMMAND", "true"),
+			("OCTARR_WEB_DIR", &dir.display().to_string()),
+			("OCTARR_DATA_DIR", &dir.join("data").display().to_string()),
+		]
+		.into_iter()
+		.chain(extra.iter().copied())
+		.map(|(name, value)| (name, value.to_owned()))
+		.collect()
+	};
+
+	let allowed = octarr(&settings(&[]))
+		.args(["config", "check"])
+		.output()
+		.unwrap_or_else(|e| panic!("{e}"));
+	assert_eq!(allowed.status.code(), Some(0), "{allowed:?}");
+
+	for (extra, said) in [
+		(
+			("OCTARR_HOST", "0.0.0.0"),
+			"OCTARR_WEB_DEV: needs OCTARR_HOST to be a loopback address, and it is \"0.0.0.0\"",
+		),
+		(
+			("OCTARR_TRUST_PROXY", "10.0.0.2"),
+			"OCTARR_WEB_DEV: can't be set together with OCTARR_TRUST_PROXY",
+		),
+		(
+			("OCTARR_WEB_COMMAND", "bun src/start.ts"),
+			"OCTARR_WEB_DEV: is for a development server, and the web process is the built app",
+		),
+	] {
+		// Serving refuses as the check does, before it opens or starts anything
+		for arguments in [&["config", "check"][..], &[]] {
+			let refused = octarr(&settings(&[extra]))
+				.args(arguments)
+				.output()
+				.unwrap_or_else(|e| panic!("{e}"));
+			let output = String::from_utf8_lossy(&refused.stderr).into_owned();
+
+			assert_eq!(refused.status.code(), Some(1), "{extra:?}: {output}");
+			assert!(
+				output.starts_with("Invalid configuration:\n") && output.contains(said),
+				"{extra:?}: {output}"
+			);
+		}
+	}
+
+	assert!(!dir.join("data").exists());
+	let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]

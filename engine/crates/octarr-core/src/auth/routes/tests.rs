@@ -404,9 +404,10 @@ async fn set_up_answers_with_the_session_cookie_for_the_page_to_relay() {
 	let line = answer["setCookie"][0].as_str().unwrap_or_default();
 	assert_eq!(answer["ok"], true, "{answer}");
 	assert_eq!(answer["location"], "/");
+	// `Secure`, as the site's origin is HTTPS: the scheme the web process passed along is not asked
 	assert!(
 		line.starts_with("octarr_session=")
-			&& line.ends_with("; Max-Age=2592000; Path=/; HttpOnly; SameSite=Lax"),
+			&& line.ends_with("; Max-Age=2592000; Path=/; HttpOnly; Secure; SameSite=Lax"),
 		"{line}"
 	);
 	assert_eq!(
@@ -465,6 +466,131 @@ async fn sign_in_answers_with_the_cookie_and_where_the_visitor_was_headed() {
 		page.seen().map(|seen| seen["user"].clone()),
 		Some(json!("alex"))
 	);
+}
+
+/// What follows the token on a session cookie's line.
+fn attributes(line: &str) -> String {
+	assert!(line.starts_with("octarr_session="), "{line}");
+
+	line.split_once(';')
+		.map_or_default(|(_, rest)| format!(";{rest}"))
+}
+
+/// The first cookie line an internal route hands the page to relay.
+fn relayed(answer: &Answer) -> String {
+	answer.json()["setCookie"][0]
+		.as_str()
+		.unwrap_or_default()
+		.to_owned()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_form_a_passkey_and_a_renewal_set_the_same_cookie_whatever_scheme_was_forwarded() {
+	const LOCAL: &str = "http://localhost:7575";
+	// The configured origin is plain HTTP, and a listed proxy says HTTPS all the same
+	let site = site_with(options_with(&[
+		("OCTARR_PUBLIC_ORIGIN", LOCAL),
+		("OCTARR_TRUST_PROXY", "203.0.113.9"),
+	]))
+	.await;
+	let form = |path: &str| internal(path).header("x-forwarded-proto", "https");
+	let page = |path: &str| {
+		Request::post(path)
+			.header("host", "localhost:7575")
+			.header("origin", LOCAL)
+			.header("x-forwarded-proto", "https")
+	};
+
+	let by_setup = relayed(
+		&site
+			.send_json(
+				form("/internal/auth/set-up"),
+				&json!({ "code": SETUP_CODE, "username": "alex", "password": PASSWORD }),
+			)
+			.await,
+	);
+	let by_password = relayed(
+		&site
+			.send_json(
+				form("/internal/auth/sign-in"),
+				&json!({ "username": "alex", "password": PASSWORD }),
+			)
+			.await,
+	);
+	let token = by_password
+		.trim_start_matches("octarr_session=")
+		.split(';')
+		.next()
+		.unwrap_or_default()
+		.to_owned();
+	let session = session_cookie(&token);
+
+	let mut authenticator = Authenticator::new();
+	LOCAL.clone_into(&mut authenticator.origin);
+	"localhost".clone_into(&mut authenticator.rp_id);
+	let options = site
+		.send(page("/api/passkeys/registration/options").header("cookie", &session))
+		.await;
+	let added = site
+		.send_json(
+			page("/api/passkeys/registration/verify").header(
+				"cookie",
+				format!("{session}; {}", challenge_cookie(&options)),
+			),
+			&json!({ "name": "MacBook", "response": authenticator.register(&options.json()) }),
+		)
+		.await;
+	assert_eq!(added.status, StatusCode::OK, "{added:?}");
+
+	let options = site
+		.send(page("/api/passkeys/authentication/options"))
+		.await;
+	let by_passkey = site
+		.send_json(
+			page("/api/passkeys/authentication/verify")
+				.header("cookie", challenge_cookie(&options)),
+			&json!({ "next": null, "response": authenticator.authenticate(&options.json()) }),
+		)
+		.await;
+	assert_eq!(by_passkey.status, StatusCode::OK, "{by_passkey:?}");
+
+	tokio::time::advance(std::time::Duration::from_millis(
+		crate::auth::sessions::TOUCH_AFTER_MS.unsigned_abs(),
+	))
+	.await;
+	let renewed = site
+		.send(
+			Request::get("/")
+				.header("host", "localhost:7575")
+				.header("x-forwarded-proto", "https")
+				.header("cookie", &session),
+		)
+		.await;
+
+	// One rule for all four: the origin browsers use is plain HTTP, so no cookie is `Secure`,
+	// whatever the proxy said about the request
+	let expected = "; Max-Age=2592000; Path=/; HttpOnly; SameSite=Lax";
+	let by_passkey = by_passkey
+		.cookies()
+		.into_iter()
+		.find(|line| line.starts_with("octarr_session="))
+		.unwrap_or_default()
+		.to_owned();
+	let renewed = renewed
+		.cookies()
+		.first()
+		.copied()
+		.unwrap_or_default()
+		.to_owned();
+
+	for (way, line) in [
+		("setup", &by_setup),
+		("password", &by_password),
+		("passkey", &by_passkey),
+		("renewal", &renewed),
+	] {
+		assert_eq!(attributes(line), expected, "{way}");
+	}
 }
 
 #[tokio::test(start_paused = true)]
