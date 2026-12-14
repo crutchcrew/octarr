@@ -62,14 +62,14 @@ RUN pinned=$(sed -n 's/^channel = "\(.*\)"$/\1/p' /tmp/rust-toolchain.toml) && \
 # Only what the binary needs is built: a crate that is in the workspace for the tests alone, such
 # as the mock apps, is never compiled.
 COPY --from=engine-manifests /engine .
-RUN cargo build --release --locked --bin octarr
+RUN cargo build --release --locked -p octarr-engine --bin octarr
 
 COPY engine/crates crates
 # COPY keeps the sources' modification times, which can be older than the build above, and cargo
 # would then take the empty crates for current. The last step proves the binary is the real one:
 # it must print its banner, which the empty `main` it would otherwise be does not.
 RUN find crates -name '*.rs' -exec touch {} + && \
-    cargo build --release --locked --bin octarr && \
+    cargo build --release --locked -p octarr-engine --bin octarr && \
     ./target/release/octarr --version | grep -Ex 'octarr [0-9]+\.[0-9]+\.[0-9]+.*'
 
 # ---------- runtime stage ----------
