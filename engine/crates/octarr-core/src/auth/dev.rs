@@ -13,6 +13,7 @@
 
 use std::ffi::OsString;
 use std::fs::Metadata;
+use std::io::{ErrorKind, Read as _};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
@@ -54,6 +55,12 @@ const BACKUP_ENTRIES: usize = 4096;
 /// What the name of a database ends in by default, and what the copies the backup job writes
 /// carry inside theirs.
 const DATABASE_SUFFIX: &str = ".db";
+
+/// How a SQLite database starts, whatever its file is called.
+const SQLITE_DATABASE: &[u8; 16] = b"SQLite format 3\0";
+
+/// How a SQLite write-ahead log starts: the two byte orders its checksums may be in.
+const SQLITE_WAL: [[u8; 4]; 2] = [[0x37, 0x7f, 0x06, 0x82], [0x37, 0x7f, 0x06, 0x83]];
 
 /// What SQLite calls the files it keeps beside a database.
 const BESIDE_DATABASE: [&str; 3] = ["-wal", "-shm", "-journal"];
@@ -130,6 +137,7 @@ impl DevServer {
 			&& !self.is_database(&found)
 			&& !self.is_backup(&file, &found)
 			&& self.is_source(&file)
+			&& !holds_sqlite(&file)
 	}
 
 	/// The file `path` names to the server, when it names one.
@@ -198,9 +206,12 @@ impl DevServer {
 	/// Whether `file` is a backup: in the backup directory, or, under another name, the same
 	/// file as one in it, including those the backup job wrote after the engine started.
 	fn is_backup(&self, file: &Path, found: &Metadata) -> bool {
-		let Some(backups) = id_at(&self.backup_dir) else {
+		let backups = match std::fs::metadata(&self.backup_dir) {
+			Ok(backups) => id_of(&backups),
 			// No backup directory, no backups
-			return false;
+			Err(error) if error.kind() == ErrorKind::NotFound => return false,
+			// One that is there and can't be seen may hold anything
+			Err(_) => return true,
 		};
 
 		if file
@@ -214,6 +225,22 @@ impl DevServer {
 		// A file with one name has no other, and its one name is not in the backup directory
 		found.nlink() > 1 && holds(&self.backup_dir, id_of(found))
 	}
+}
+
+/// Whether `file` starts the way a SQLite database or its write-ahead log does. That holds for a
+/// copy, a renamed backup or the database of some other program, which no setting and no name
+/// gives away. A file that can't be read may be one.
+fn holds_sqlite(file: &Path) -> bool {
+	let mut start = Vec::with_capacity(SQLITE_DATABASE.len());
+	let read = std::fs::File::open(file).and_then(|opened| {
+		opened
+			.take(u64::try_from(SQLITE_DATABASE.len()).unwrap_or(u64::MAX))
+			.read_to_end(&mut start)
+	});
+
+	read.is_err()
+		|| start.starts_with(SQLITE_DATABASE)
+		|| SQLITE_WAL.iter().any(|magic| start.starts_with(magic))
 }
 
 /// Whether the directory `dir`, or one under it, holds the file `wanted` under some name.
@@ -275,15 +302,26 @@ fn workspace_root(dir: &Path) -> &Path {
 		.unwrap_or(dir)
 }
 
+/// Whether the `package.json` at `manifest` has a `workspaces` field that JavaScript takes for
+/// true, as the development server asks: `false`, `null`, `0` and `""` don't count.
 fn lists_workspaces(manifest: &Path) -> bool {
 	std::fs::read(manifest)
 		.ok()
 		.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-		.is_some_and(|manifest| {
-			manifest
-				.get("workspaces")
-				.is_some_and(|workspaces| !workspaces.is_null())
-		})
+		.and_then(|manifest| manifest.get("workspaces").map(is_truthy))
+		.unwrap_or(false)
+}
+
+fn is_truthy(value: &serde_json::Value) -> bool {
+	use serde_json::Value;
+
+	match value {
+		Value::Null => false,
+		Value::Bool(value) => *value,
+		Value::Number(number) => number.as_f64().is_some_and(|number| number.abs() > 0.0),
+		Value::String(text) => !text.is_empty(),
+		Value::Array(_) | Value::Object(_) => true,
+	}
 }
 
 /// Whether `file` is called like a database, a file SQLite keeps beside one, or a copy of one:

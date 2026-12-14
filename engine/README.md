@@ -202,17 +202,22 @@ links lead there. So a signed-out request passes only when it is
 - under `/@fs/`, `/@id/`, `/src/` or `/node_modules/`, and the file it names is there and is, as
   the disk resolves it, inside the workspace and in a `src` or `node_modules` directory of it.
   The workspace is found as the development server finds it: the nearest folder up from the web
-  directory with a `package.json` that lists workspaces (or a `pnpm-workspace.yaml` or
-  `lerna.json`), else the web directory. Only the directories between that root and the file
-  count, so a checkout under `~/src` makes nothing source, and a link counts for where it leads:
-  into a package of the workspace it does, into another checkout it doesn't.
+  directory with a `package.json` whose `workspaces` JavaScript takes for true (or a
+  `pnpm-workspace.yaml` or `lerna.json`), else the web directory. Only the directories between
+  that root and the file count, so a checkout under `~/src` makes nothing source, and a link
+  counts for where it leads: into a package of the workspace it does, into another checkout it
+  doesn't.
 
 The database is never such a file: not the one at `OCTARR_DATABASE_PATH`, not what SQLite keeps
 beside it (`-wal`, `-shm`, `-journal`), nothing in `OCTARR_BACKUP_DIR`, whatever they are called
 and by whatever link or second name they are reached, and no other file named like a database
 (`.db`). For a file with more than one name, the backup directory is read at each request, so a
 backup the job writes later is known too. That walk follows no link, goes four folders down and
-reads 4096 entries at most; where it can't see everything, the file is refused. An escape of
+reads 4096 entries at most; where it can't see everything, the file is refused. So is every
+file while the backup directory is there but can't be looked at (only a backup directory that
+doesn't exist holds no backups), and every file that starts as a SQLite database or write-ahead
+log does, or can't be read to tell: a copy or a renamed backup gives itself away by nothing
+else. An escape of
 `;?:@&=+$,#` in such a path is refused too: the server's handlers disagree on which file it
 names.
 

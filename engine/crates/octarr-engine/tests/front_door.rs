@@ -2468,6 +2468,48 @@ async fn a_development_server_keeps_a_backup_made_after_the_start_under_a_module
 }
 
 #[tokio::test]
+async fn a_development_server_keeps_a_copy_of_the_database_under_a_modules_name() {
+	let dir = scratch().canonicalize().unwrap_or_else(|e| panic!("{e}"));
+	std::fs::create_dir_all(dir.join("src")).unwrap_or_else(|e| panic!("{e}"));
+
+	let engine = Engine::start_in(dir.clone(), &[("OCTARR_WEB_DEV", "1")], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let session = engine.session().map(str::to_owned);
+
+	// A copy of the database and of its log among the modules, each the one name of its file
+	let database = database_in(&dir);
+	let copy = dir.join("src").join("copy.ts");
+	let log = dir.join("src").join("log.ts");
+	std::fs::copy(&database, &copy).unwrap_or_else(|e| panic!("{e}"));
+	std::fs::copy(format!("{}-wal", database.display()), &log).unwrap_or_else(|e| panic!("{e}"));
+
+	for target in [
+		"/src/copy.ts".to_owned(),
+		"/src/log.ts".to_owned(),
+		"/@id/src/copy.ts".to_owned(),
+		format!("/@fs{}", copy.display()),
+	] {
+		let (status, body) = raw_get(&engine, &target, None).await;
+
+		assert_eq!(
+			(status, body.get(..16).unwrap_or(&body)),
+			(303, ""),
+			"{target}"
+		);
+	}
+
+	// This web process would have handed the file over: signed in, the request reaches it
+	let (status, body) = raw_get(&engine, "/src/copy.ts", session.as_deref()).await;
+	assert_eq!(status, 200);
+	assert!(
+		body.starts_with("SQLite format 3\0"),
+		"{:?}",
+		body.get(..32)
+	);
+}
+
+#[tokio::test]
 async fn a_development_server_keeps_the_database_whatever_it_is_called() {
 	// A database among the source files and under a name of its own, as the settings allow
 	let dir = scratch().canonicalize().unwrap_or_else(|e| panic!("{e}"));

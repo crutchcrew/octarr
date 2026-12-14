@@ -308,6 +308,138 @@ fn the_walk_of_the_backups_follows_no_link() {
 }
 
 #[test]
+fn a_backup_directory_that_cannot_be_seen_keeps_every_file() {
+	use std::os::unix::fs::PermissionsExt as _;
+
+	let checkout = Checkout::new();
+	let data = checkout.app.join("data");
+	crate::auth::testing::ok(std::fs::hard_link(
+		checkout
+			.app
+			.join("data/backups/octarr-2026-01-01T00-00-00Z.db"),
+		checkout.app.join("src/lib/later.ts"),
+	));
+	let dev = checkout.dev();
+
+	// The folder the backups are in can't be searched: whether they are there can't be told
+	crate::auth::testing::ok(std::fs::set_permissions(
+		&data,
+		std::fs::Permissions::from_mode(0o000),
+	));
+	let unseen = std::fs::metadata(checkout.app.join("data/backups"));
+	let answers = [dev.opens("/src/lib/later.ts"), dev.opens("/src/main.css")];
+	crate::auth::testing::ok(std::fs::set_permissions(
+		&data,
+		std::fs::Permissions::from_mode(0o755),
+	));
+
+	assert_eq!(
+		unseen.map_err(|error| error.kind()).err(),
+		Some(std::io::ErrorKind::PermissionDenied),
+		"the test needs a user the permissions hold for"
+	);
+	assert_eq!(answers, [false, false]);
+	// Seen again, a module is one
+	assert!(dev.opens("/src/main.css"));
+	assert!(!dev.opens("/src/lib/later.ts"));
+}
+
+#[test]
+fn a_backup_directory_that_is_not_there_keeps_nothing() {
+	let checkout = Checkout::new();
+	let dev = checkout.dev_keeping("data/octarr.db", "data/nowhere/backups");
+
+	assert!(dev.opens("/src/main.css"));
+}
+
+#[test]
+fn a_sqlite_file_is_kept_whatever_it_is_called_and_with_one_name() {
+	use std::os::unix::fs::PermissionsExt as _;
+
+	let checkout = Checkout::new();
+	let source = checkout.app.join("src/lib");
+	let mut wal = vec![0x37, 0x7f, 0x06, 0x82];
+	wal.extend_from_slice(&[0; 28]);
+
+	// A database renamed, or copied, among the modules: no setting and no name gives it away
+	crate::auth::testing::ok(std::fs::write(
+		source.join("renamed.ts"),
+		b"SQLite format 3\0\x10\0\x02\x02",
+	));
+	crate::auth::testing::ok(std::fs::write(source.join("log.ts"), &wal));
+	wal[3] = 0x83;
+	crate::auth::testing::ok(std::fs::write(source.join("other-log.ts"), &wal));
+	// And one that can't be read, which could be anything
+	crate::auth::testing::ok(std::fs::write(source.join("locked.ts"), "export {}\n"));
+	crate::auth::testing::ok(std::fs::set_permissions(
+		source.join("locked.ts"),
+		std::fs::Permissions::from_mode(0o000),
+	));
+
+	let dev = checkout.dev();
+	let kept = owned(&[
+		"/src/lib/renamed.ts",
+		"/src/lib/log.ts",
+		"/src/lib/other-log.ts",
+		"/@id/src/lib/renamed.ts",
+		"/src/lib/locked.ts",
+	]);
+	let refused = wrong(&dev, false, &kept);
+
+	crate::auth::testing::ok(std::fs::set_permissions(
+		source.join("locked.ts"),
+		std::fs::Permissions::from_mode(0o644),
+	));
+
+	assert_eq!(
+		crate::auth::testing::ok(std::fs::metadata(source.join("renamed.ts"))).nlink(),
+		1
+	);
+	assert_eq!(refused, Vec::<&str>::new());
+
+	// Text that only starts like one, a module shorter than the magic and an empty one are
+	// modules still
+	for (name, text) in [
+		(
+			"about.ts",
+			&b"SQLite format 3 is what the engine writes"[..],
+		),
+		("short.ts", &b"SQL"[..]),
+		("empty.ts", &b""[..]),
+	] {
+		crate::auth::testing::ok(std::fs::write(source.join(name), text));
+		assert!(dev.opens(&format!("/src/lib/{name}")), "{name}");
+	}
+}
+
+#[test]
+fn only_a_workspaces_field_javascript_takes_for_true_makes_a_root() {
+	let checkout = Checkout::new();
+	let module = "/node_modules/@octarr/ui/src/components/field/field.astro";
+
+	// The app's own manifest says something of workspaces: when it is false, the root is still
+	// the workspace's, and the package the app depends on is inside it
+	for falsy in ["false", "null", "0", "0.0", "-0", "\"\""] {
+		crate::auth::testing::ok(std::fs::write(
+			checkout.app.join("package.json"),
+			format!("{{ \"name\": \"@octarr/app\", \"workspaces\": {falsy} }}\n"),
+		));
+
+		assert!(checkout.dev().opens(module), "{falsy}");
+	}
+
+	// When it is true, the app is a root of its own, and the other package is outside it
+	for truthy in ["true", "1", "-1", "0.5", "\"x\"", "[]", "{}", "[\"a\"]"] {
+		crate::auth::testing::ok(std::fs::write(
+			checkout.app.join("package.json"),
+			format!("{{ \"name\": \"@octarr/app\", \"workspaces\": {truthy} }}\n"),
+		));
+
+		assert!(!checkout.dev().opens(module), "{truthy}");
+	}
+}
+
+#[test]
 fn a_file_named_like_a_database_is_kept_though_no_setting_names_it() {
 	let checkout = Checkout::new();
 
