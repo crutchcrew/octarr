@@ -35,6 +35,11 @@ pub mod sonarr;
 mod sync;
 pub mod time;
 
+pub mod bazarr;
+pub mod flaresolverr;
+pub mod gluetun;
+pub mod ntfy;
+
 use std::future::Future;
 use std::pin::Pin;
 

@@ -21,6 +21,12 @@
 //! `radarr` and `prowlarr` entries work the same way, with a `RadarrState` and a `ProwlarrState`.
 //!
 //! `seerr` and `jellyfin` entries work the same way, with a `SeerrState` and a `JellyfinState`.
+//!
+//! So do `bazarr` and `gluetun` entries, with a `BazarrState` and a `GluetunState`. A `gluetun`
+//! without an `apiKey` takes every request, as one whose authentication is `none`. A
+//! `flaresolverr` entry has no key, and its state is a `FlareSolverrState`. For `ntfy` the
+//! `apiKey` is an access token, and an entry without one keeps the `authorization` of its
+//! `NtfyState`, which is empty in the example: anyone may publish.
 
 use std::io::Write;
 use std::net::SocketAddr;
@@ -33,6 +39,11 @@ use octarr_mocks::radarr::{self, RadarrState};
 use octarr_mocks::seerr::{self, SeerrState};
 use octarr_mocks::sonarr::{self, SonarrState};
 use serde::Deserialize;
+
+use octarr_mocks::bazarr::{self, BazarrState, MockBazarr};
+use octarr_mocks::flaresolverr::{self, FlareSolverrState, MockFlareSolverr};
+use octarr_mocks::gluetun::{self, GluetunState, MockGluetun};
+use octarr_mocks::ntfy::{self, MockNtfy, NtfyState};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +62,10 @@ struct File {
 	prowlarr: Option<Entry<ProwlarrState>>,
 	seerr: Option<Entry<SeerrState>>,
 	jellyfin: Option<Entry<JellyfinState>>,
+	bazarr: Option<Entry<BazarrState>>,
+	flaresolverr: Option<Entry<FlareSolverrState>>,
+	gluetun: Option<Entry<GluetunState>>,
+	ntfy: Option<Entry<NtfyState>>,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -144,6 +159,14 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 		}
 		None => None,
 	};
+	let more = more(
+		file.bazarr,
+		file.flaresolverr,
+		file.gluetun,
+		file.ntfy,
+		&mut lines,
+	)
+	.await?;
 
 	let mut out = std::io::stdout().lock();
 
@@ -158,6 +181,78 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 	drop((sonarr, qbittorrent));
 	drop((radarr, prowlarr));
 	drop((seerr, jellyfin));
+	drop(more);
 
 	Ok(())
+}
+
+/// The handles of the mocks [`more`] starts.
+type More = (
+	Option<MockBazarr>,
+	Option<MockFlareSolverr>,
+	Option<MockGluetun>,
+	Option<MockNtfy>,
+);
+
+/// Starts the mocks of Bazarr, `FlareSolverr`, gluetun and ntfy that the file names, and adds
+/// each one's line to `lines`.
+async fn more(
+	bazarr: Option<Entry<BazarrState>>,
+	flaresolverr: Option<Entry<FlareSolverrState>>,
+	gluetun: Option<Entry<GluetunState>>,
+	ntfy: Option<Entry<NtfyState>>,
+	lines: &mut Vec<String>,
+) -> Result<More, Box<dyn std::error::Error>> {
+	let bazarr = match bazarr {
+		Some(entry) => {
+			let mut state = entry
+				.state
+				.unwrap_or_else(|| BazarrState::example(&entry.api_key));
+			state.api_key = entry.api_key;
+			let mock = bazarr::start_on(entry.listen, state).await?;
+			lines.push(format!("bazarr {}", mock.url()));
+			Some(mock)
+		}
+		None => None,
+	};
+	let flaresolverr = match flaresolverr {
+		Some(entry) => {
+			let state = entry.state.unwrap_or_else(FlareSolverrState::example);
+			let mock = flaresolverr::start_on(entry.listen, state).await?;
+			lines.push(format!("flaresolverr {}", mock.url()));
+			Some(mock)
+		}
+		None => None,
+	};
+	let gluetun = match gluetun {
+		Some(entry) => {
+			let mut state = entry
+				.state
+				.unwrap_or_else(|| GluetunState::example(&entry.api_key));
+			state.api_key = entry.api_key;
+			let mock = gluetun::start_on(entry.listen, state).await?;
+			lines.push(format!("gluetun {}", mock.url()));
+			Some(mock)
+		}
+		None => None,
+	};
+	let ntfy = match ntfy {
+		Some(entry) => {
+			let mut state = entry
+				.state
+				.unwrap_or_else(|| NtfyState::example(&entry.api_key));
+
+			// A state can ask for a user and a password instead, which no `apiKey` can say
+			if !entry.api_key.is_empty() {
+				state.authorization = format!("Bearer {}", entry.api_key);
+			}
+
+			let mock = ntfy::start_on(entry.listen, state).await?;
+			lines.push(format!("ntfy {}", mock.url()));
+			Some(mock)
+		}
+		None => None,
+	};
+
+	Ok((bazarr, flaresolverr, gluetun, ntfy))
 }

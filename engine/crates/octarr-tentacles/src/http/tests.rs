@@ -735,6 +735,128 @@ async fn counts_reads_and_writes_apart() -> TestResult {
 	Ok(())
 }
 
+#[tokio::test]
+async fn counts_a_notification_apart_from_the_writes() -> TestResult {
+	let server = Server::replying(OK_JSON).await?;
+	let connector = Connector::new()?;
+	let ntfy = connector.client(TentacleId::new(Kind::Ntfy, "main"), server.settings()?);
+
+	ntfy.send(Request::notify(Method::POST, "/"), far()).await?;
+
+	let snapshot = connector.audit().snapshot();
+	assert_eq!(Request::notify(Method::POST, "/").class(), Class::Notify);
+	assert_eq!(snapshot.writes_sent(), 0);
+	assert_eq!(snapshot.notifications_sent(), 1);
+	assert_eq!(snapshot.requests_sent(), 1);
+	assert_eq!(
+		snapshot
+			.rows
+			.iter()
+			.map(|row| (
+				row.tentacle.to_string(),
+				row.class,
+				row.method.as_str(),
+				row.outcome
+			))
+			.collect::<Vec<_>>(),
+		[("ntfy/main".to_owned(), Class::Notify, "POST", Outcome::Ok)]
+	);
+	assert!(server.requests()[0].starts_with("POST / HTTP/1.1"));
+	Ok(())
+}
+
+/// A notification needs no permit, so it must not be a way to change an app octarr manages: the
+/// client of any tentacle that is not a notification channel refuses to send one.
+#[tokio::test]
+async fn only_a_notification_channel_sends_a_notification() -> TestResult {
+	let server = Server::replying(OK_JSON).await?;
+	let connector = Connector::new()?;
+	let mut refused = Vec::new();
+
+	// Every kind but ntfy. A new kind is refused too unless `notifies` names it
+	for kind in [
+		Kind::Bazarr,
+		Kind::FlareSolverr,
+		Kind::Gluetun,
+		Kind::Jellyfin,
+		Kind::Prowlarr,
+		Kind::QBittorrent,
+		Kind::Radarr,
+		Kind::Seerr,
+		Kind::Sonarr,
+	] {
+		let client = connector.client(TentacleId::new(kind, "main"), server.settings()?);
+		let request = Request::notify(Method::POST, "/api/v3/command");
+
+		refused.push(client.send(request, far()).await);
+		// Refused before the breaker and the wire: the client learned nothing about the app
+		assert!(!client.vitals().reachable);
+		assert_eq!(client.breaker().snapshot().state, BreakerState::Closed);
+	}
+
+	let snapshot = connector.audit().snapshot();
+	assert_eq!(refused.len(), 9);
+	assert!(
+		refused
+			.iter()
+			.all(|result| matches!(result, Err(Error::Invalid(_)))),
+		"{refused:?}"
+	);
+	assert_eq!(server.requests(), Vec::<String>::new());
+	assert_eq!(snapshot.requests_sent(), 0);
+	assert_eq!(snapshot.notifications_sent(), 0);
+	assert_eq!(snapshot.count(|row| row.outcome == Outcome::Blocked), 9);
+	Ok(())
+}
+
+/// The other half of the block: no tentacle but a notification channel's builds a notification
+/// at all. The compiler cannot hold that inside one crate, so this reads the crate's sources.
+#[test]
+fn only_the_ntfy_tentacle_builds_a_notification() -> TestResult {
+	fn sources(
+		directory: &std::path::Path,
+		found: &mut Vec<std::path::PathBuf>,
+	) -> std::io::Result<()> {
+		for entry in std::fs::read_dir(directory)? {
+			let path = entry?.path();
+
+			if path.is_dir() {
+				sources(&path, found)?;
+			} else if path.extension().is_some_and(|extension| extension == "rs") {
+				found.push(path);
+			}
+		}
+
+		Ok(())
+	}
+
+	let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+	let mut files = Vec::new();
+	sources(&root, &mut files)?;
+	let mut builders = Vec::new();
+
+	for file in &files {
+		let relative = file.strip_prefix(&root)?;
+		let text = std::fs::read_to_string(file)?;
+
+		// Any spelling of the call, also through an alias of `Request`
+		if text.contains("notify(") {
+			let module = relative
+				.components()
+				.next()
+				.map(|part| part.as_os_str().to_string_lossy().into_owned());
+			builders.push(module.unwrap_or_default());
+		}
+	}
+
+	builders.sort();
+	builders.dedup();
+	assert!(files.len() > 20, "the sources were not found: {files:?}");
+	// `http` defines the constructor and tests it
+	assert_eq!(builders, ["http", "ntfy"]);
+	Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_audit_records_outcome_and_duration() -> TestResult {
 	let server = Server::start(|mut stream, _| async move {

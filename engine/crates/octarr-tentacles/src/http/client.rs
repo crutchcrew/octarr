@@ -15,7 +15,7 @@ use super::audit::{Audit, Class, Outcome};
 use super::{Error, Secret, decode};
 use crate::Instant;
 use crate::breaker::{Breaker, BreakerConfig, Signal};
-use crate::health::{LastError, TentacleId};
+use crate::health::{Kind, LastError, TentacleId};
 use crate::sync::lock;
 
 /// The largest response body a tentacle reads unless its settings say otherwise. A library of a
@@ -247,6 +247,11 @@ struct FilePart {
 /// let request = Request::read(Method::POST, "/api/v2/torrents/delete");
 /// ```
 ///
+/// ```compile_fail,E0624
+/// use octarr_tentacles::http::{Method, Request};
+/// let request = Request::notify(Method::POST, "/");
+/// ```
+///
 /// Inside this crate a write takes a `&WritePermit`, and the class is fixed when the request is
 /// built.
 #[derive(Clone)]
@@ -283,6 +288,18 @@ impl Request {
 	#[must_use]
 	pub(crate) fn write(_permit: &WritePermit, method: Method, path: impl Into<String>) -> Self {
 		Self::new(Class::Write, method, path.into())
+	}
+
+	/// A request that hands a notification to a notification channel, such as ntfy.
+	///
+	/// A notification changes nothing in the media stack, so it takes no permit and the audit
+	/// counts it apart from the writes. That makes this the second way around the write block,
+	/// and it is closed twice: only the tentacle of a channel calls this, which a test of the
+	/// crate's sources holds, and a [`Client`] of any other kind of tentacle refuses to send
+	/// what it returns.
+	#[must_use]
+	pub(crate) fn notify(method: Method, path: impl Into<String>) -> Self {
+		Self::new(Class::Notify, method, path.into())
 	}
 
 	const fn new(class: Class, method: Method, path: String) -> Self {
@@ -342,20 +359,13 @@ impl Request {
 	}
 
 	/// Sets a JSON body. It replaces any form field.
-	#[cfg_attr(
-		not(test),
-		expect(
-			dead_code,
-			reason = "neither of the first two tentacles sends JSON; the *arr commands will"
-		)
-	)]
 	#[must_use]
 	pub(crate) fn json(mut self, body: &serde_json::Value) -> Self {
 		self.json = Some(body.to_string().into_bytes());
 		self
 	}
 
-	/// Whether the request reads or writes.
+	/// Whether the request reads, writes or notifies.
 	#[must_use]
 	pub const fn class(&self) -> Class {
 		self.class
@@ -524,6 +534,14 @@ impl Client {
 			return Err(Error::Timeout);
 		}
 
+		// Before the breaker: a request that must never be sent says nothing about the app
+		if request.class == Class::Notify && !notifies(inner.id.kind) {
+			flight.outcome = Outcome::Blocked;
+			return Err(Error::Invalid(
+				"only a notification channel sends a notification",
+			));
+		}
+
 		let admission = match inner.breaker.admit() {
 			Ok(admission) => admission,
 			Err(retry_at) => {
@@ -668,6 +686,12 @@ impl Client {
 			}
 		}
 	}
+}
+
+/// Whether `kind` is a notification channel: an app octarr tells things, not one it manages.
+/// Only a tentacle of such a kind may send a [`Class::Notify`] request.
+const fn notifies(kind: Kind) -> bool {
+	matches!(kind, Kind::Ntfy)
 }
 
 /// What a request's result tells the breaker.

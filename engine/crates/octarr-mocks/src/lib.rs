@@ -27,4 +27,9 @@ pub mod seerr;
 mod server;
 pub mod sonarr;
 
+pub mod bazarr;
+pub mod flaresolverr;
+pub mod gluetun;
+pub mod ntfy;
+
 pub use server::{Fault, Mock, Recorded};

@@ -12,7 +12,12 @@
 //!   [`Class::Write`], because the HTTP method does not tell: some apps read over `POST`. A write
 //!   can only be built with a `WritePermit`. Building and sending a [`Request`] is private to
 //!   this crate, so no other crate can class one: it gets each tentacle's typed operations.
-//! - Every request reports to the [`Audit`]: tentacle, class, method, outcome and duration.
+//! - **Notifications.** A third class, [`Class::Notify`], is a message handed to a notification
+//!   channel such as ntfy. It changes nothing in the media stack, so it needs no permit and the
+//!   audit counts it apart from the writes. A client sends one only for a tentacle whose kind is
+//!   a channel.
+//! - Every request reports to the [`Audit`]: tentacle, class, method, outcome and duration, and
+//!   nothing of what was sent.
 
 mod audit;
 mod client;

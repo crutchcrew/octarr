@@ -14,8 +14,8 @@ use super::{Error, ErrorClass};
 use crate::health::TentacleId;
 use crate::sync::lock;
 
-/// Whether a request can change something in the app. The tentacle that makes the request says
-/// which it is.
+/// What a request does to the app it is sent to. The tentacle that makes the request says which
+/// it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Class {
@@ -23,6 +23,10 @@ pub enum Class {
 	Read,
 	/// The request can change the app's state. It needs a `WritePermit`.
 	Write,
+	/// The request hands a notification to a notification channel. It changes nothing in the
+	/// media stack, so it needs no permit and is not a write. Only a tentacle of a channel can
+	/// send one.
+	Notify,
 }
 
 /// How a request ended.
@@ -155,7 +159,7 @@ impl Audit {
 pub struct AuditRow {
 	/// The tentacle that made the requests.
 	pub tentacle: TentacleId,
-	/// Read or write.
+	/// Read, write or notification.
 	pub class: Class,
 	/// The HTTP method.
 	pub method: String,
@@ -183,7 +187,14 @@ impl AuditSnapshot {
 		self.count(|row| row.class == Class::Write && row.outcome.sent())
 	}
 
-	/// How many requests left octarr, reads and writes.
+	/// How many notifications left octarr, whatever came back. They are counted apart from the
+	/// writes: a notification changes nothing in the media stack.
+	#[must_use]
+	pub fn notifications_sent(&self) -> u64 {
+		self.count(|row| row.class == Class::Notify && row.outcome.sent())
+	}
+
+	/// How many requests left octarr, of every class.
 	#[must_use]
 	pub fn requests_sent(&self) -> u64 {
 		self.count(|row| row.outcome.sent())
