@@ -1,0 +1,100 @@
+---
+import { Toaster } from '../toast'
+import ConfirmAction from './confirm-action.astro'
+
+interface Props {
+	/* The pretend server refuses the action. */
+	refused?: boolean
+	variant?: 'default' | 'danger'
+}
+
+const { refused, variant = 'danger' } = Astro.props
+
+const danger = variant === 'danger'
+
+const downloads = [
+	{ id: 'severance', title: 'Severance S02E04' },
+	{ id: 'dune', title: 'Dune: Part Two' },
+]
+
+// The story site has no server to post to, so the script below answers the form's `fetch`. With
+// scripts off the form posts to this page, where the app would ask for confirmation. An app
+// places the toaster once in its layout; the example brings its own
+---
+
+<ul class="flex w-full max-w-md flex-col gap-3" data-confirm-action={refused ? 'refused' : 'done'}>
+	{downloads.map((download) => (
+		<li class="flex items-center justify-between gap-4 rounded-xl border border-border bg-surface p-4 text-sm">
+			<span class="font-medium">{download.title}</span>
+			<ConfirmAction
+				action={Astro.url.pathname}
+				{variant}
+				size="sm"
+				title={danger ? `Remove ${download.title}?` : `Search again for ${download.title}?`}
+				description={
+					danger
+						? 'octarr stops the download and tells Sonarr to forget it.'
+						: 'octarr drops this release and asks Sonarr for another one.'
+				}
+				consequences={
+					danger
+						? [
+								'The files downloaded so far are deleted.',
+								'The release is blocked from being grabbed again.',
+							]
+						: []
+				}
+				confirmLabel={danger ? 'Remove' : 'Search again'}
+				successMessage={danger ? `${download.title} removed` : `Searching for ${download.title}`}
+			>
+				<input slot="fields" type="hidden" name="download" value={download.id} />
+				{danger ? 'Remove' : 'Search again'}
+			</ConfirmAction>
+		</li>
+	))}
+</ul>
+<Toaster />
+
+<script>
+	import { CONFIRMED_FIELD } from './confirm-action.client'
+
+	const list = document.querySelector<HTMLElement>('[data-confirm-action]')
+
+	const request = globalThis.fetch.bind(globalThis)
+
+	function wait(time: number): Promise<void> {
+		return new Promise((resolve) => {
+			setTimeout(resolve, time)
+		})
+	}
+
+	/* The pretend server: it takes a moment, then does what the story says it does. */
+	async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+		if (init?.method !== 'POST') {
+			return request(input, init)
+		}
+
+		await wait(1200)
+
+		// A post nobody confirmed gets the page that asks, never the action
+		if (new URLSearchParams(`${init.body}`).get(CONFIRMED_FIELD) !== 'true') {
+			return new Response('Confirm first.', { status: 400 })
+		}
+
+		return list?.dataset.confirmAction === 'refused'
+			? Response.json(
+					{ message: 'Sonarr is importing this download. Try again in a minute.' },
+					{ status: 409 },
+				)
+			: Response.json({})
+	}
+
+	Object.assign(globalThis, { fetch: answer })
+
+	// What a region around the action would do after fetching itself again: the row is gone
+	list?.addEventListener('oc-confirm-action:done', (event) => {
+		if (event.target instanceof Element && event.target.getAttribute('variant') === 'danger') {
+			event.target.closest('li')?.remove()
+		}
+	})
+</script>

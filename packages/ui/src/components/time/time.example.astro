@@ -1,0 +1,51 @@
+---
+import { Button } from '../button'
+import Time from './time.astro'
+import type { TimeFormat } from './time.format'
+
+interface Props {
+	format?: TimeFormat
+}
+
+const { format } = Astro.props
+
+const MINUTE = 60_000
+
+const HOUR = 60 * MINUTE
+
+// The times hang off the moment the page was rendered, so the story shows every age at once. The
+// server writes each as a date and time. The element turns it into what `format` asks for
+const now = Date.now()
+
+const times = [
+	{ label: 'Grabbed', at: now - 12_000 },
+	{ label: 'Download started', at: now - 3 * MINUTE },
+	{ label: 'Last repaired', at: now - 5 * HOUR },
+	{ label: 'Library scanned', at: now - 26 * HOUR },
+	{ label: 'Sonarr connected', at: now - 9 * 24 * HOUR },
+	{ label: 'Next search', at: now + 2 * HOUR + 5 * MINUTE },
+]
+---
+
+<div class="flex w-full max-w-sm flex-col gap-5">
+	<dl class="grid grid-cols-[1fr_auto] gap-x-6 gap-y-2 text-sm">
+		{times.map((time) => (
+			<Fragment>
+				<dt class="text-muted-foreground">{time.label}</dt>
+				<dd class="text-end">
+					<Time datetime={time.at} {format} />
+				</dd>
+			</Fragment>
+		))}
+	</dl>
+	<Button variant="outline" data-time="grab">
+		Grab again
+	</Button>
+</div>
+
+<script>
+	// What a fetched region does to a time: it gives the `<time>` another `datetime`
+	document.querySelector('[data-time="grab"]')?.addEventListener('click', () => {
+		document.querySelector('oc-time time')?.setAttribute('datetime', new Date().toISOString())
+	})
+</script>

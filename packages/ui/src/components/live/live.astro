@@ -1,0 +1,37 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+interface Props extends HTMLAttributes<'div'> {
+	/* What the content shows, as the server names it in its events. A dotted prefix hears all below it. */
+	topic: string | string[]
+	/* The route that renders this content again. It must be on the page's own origin. */
+	src: string
+	/* The event stream, where it is not the page's `<meta name="oc-live-stream">` or `/api/v1/events`. */
+	stream?: string
+	/* What a screen reader hears after the content changed. Unset, a change is silent. */
+	announce?: string
+}
+
+const { topic, src, stream, announce, class: className, ...props } = Astro.props
+
+// The server renders the content into the slot, so the page is whole with scripts off. The route
+// at `src` renders the same content and nothing around it. A table goes inside as a whole: the
+// browser moves an element it does not know out from between a table and its rows
+---
+
+<oc-live
+	topic={[topic].flat().join(' ')}
+	{src}
+	{stream}
+	{announce}
+	class={cx('block', className)}
+	{...props}
+>
+	<slot />
+</oc-live>
+
+<script>
+	import './live.element'
+</script>

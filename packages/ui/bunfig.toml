@@ -1,0 +1,3 @@
+[test]
+# The element specs need a DOM: Happy DOM stands in for the browser's
+preload = ["./src/test/dom.ts"]
