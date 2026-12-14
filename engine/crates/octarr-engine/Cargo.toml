@@ -11,5 +11,20 @@ publish.workspace = true
 name = "octarr"
 path = "src/main.rs"
 
+[dependencies]
+axum.workspace = true
+bytes.workspace = true
+getrandom.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+octarr-core.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+http-body.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

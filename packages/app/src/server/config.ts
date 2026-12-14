@@ -62,4 +62,9 @@ export const config = {
 	trustProxy: readTrustProxy(),
 	/** Replaces the setup code that is otherwise made up at boot and printed to the log. */
 	setupToken: read('OCTARR_SETUP_TOKEN'),
+	/**
+	 * Set by the engine when it runs the app as its web process: the secret every request must
+	 * carry. Unset when the app runs on its own.
+	 */
+	engineSecret: read('OCTARR_ENGINE_SECRET'),
 }

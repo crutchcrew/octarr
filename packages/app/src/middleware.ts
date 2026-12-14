@@ -7,6 +7,7 @@ import { signInPath } from '#/server/auth/next-path'
 import { isSameOrigin, isSecure } from '#/server/auth/origin'
 import { MAX_BODY_BYTES } from '#/server/body-limit'
 import { config } from '#/server/config'
+import { cameThroughEngine } from '#/server/engine'
 
 /** Pages a signed-out visitor may open, and the two endpoints the sign-in page's passkey button calls. */
 const PUBLIC = new Set([
@@ -16,6 +17,11 @@ const PUBLIC = new Set([
 	'/api/passkeys/authentication/verify',
 ])
 
+/**
+ * The engine sets the first three on every response too, its own included, and its values win.
+ * They stay here because the app also runs without the engine. Change a value in both places:
+ * `SECURITY_HEADERS` in `engine/crates/octarr-core/src/server/mod.rs`.
+ */
 function secured(response: Response): Response {
 	// Same-origin referrers keep `next` and other paths from leaking to sites we link to
 	response.headers.set('Referrer-Policy', 'same-origin')
@@ -39,6 +45,12 @@ function turnedAway(context: APIContext, to: string): Response {
 
 export const onRequest = defineMiddleware(async (context, next) => {
 	const { request, url, cookies, locals } = context
+
+	// Behind the engine, only the engine may ask, its own health probes included: anything else
+	// found the loopback port on its own. Without the engine this lets everything through.
+	if (!cameThroughEngine(request, config.engineSecret)) {
+		return secured(new Response('Forbidden\n', { status: 403 }))
+	}
 
 	// Answered before anything else, so a health probe never touches the session or the database
 	if (url.pathname === '/healthz') {

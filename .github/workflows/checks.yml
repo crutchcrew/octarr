@@ -115,9 +115,30 @@ jobs:
         working-directory: packages/app
         run: bun --bun playwright install --with-deps chromium
 
-      - name: Build and run the suite
+      # rustup reads the pin in engine/rust-toolchain.toml and installs it with its components
+      - name: Install the pinned toolchain
+        working-directory: engine
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Cache the engine build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+
+      - name: Build the engine
+        working-directory: engine
+        run: cargo build --locked --bin octarr
+
+      # The app still runs on its own, so the suite covers it both ways
+      - name: Build and run the suite against the app alone
         working-directory: packages/app
         run: bun run e2e
+
+      - name: Run the suite through the engine
+        working-directory: packages/app
+        run: bun run e2e
+        env:
+          E2E_ENGINE: 1
 
       - name: Upload the Playwright report
         if: always()

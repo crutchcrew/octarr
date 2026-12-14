@@ -39,3 +39,25 @@ network, and `OCTARR_PUBLIC_ORIGIN` when a reverse proxy is in front.
 | `OCTARR_PUBLIC_ORIGIN` | from the request | URL browsers use, such as `https://octarr.example`. Set it behind a proxy  |
 | `OCTARR_TRUST_PROXY`   | none             | Addresses or networks of your proxies, comma-separated, such as `10.0.0.2` |
 | `OCTARR_SETUP_TOKEN`   | random, logged   | Setup code for creating the first account                                  |
+
+### The engine
+
+The Rust engine in [`engine/`](engine/README.md) is octarr's front door: it listens, runs the app
+above as its web process on a loopback port, restarts it when it dies or hangs, and proxies to it.
+The image doesn't ship it yet. It reads the settings above, checks them all at start, and has
+these of its own:
+
+| Variable                          | Default            | What it does                                                               |
+| --------------------------------- | ------------------ | -------------------------------------------------------------------------- |
+| `OCTARR_BACKUP_DIR`               | `data/backups`     | Folder for database backups                                                |
+| `OCTARR_METRICS_TOKEN`            | none               | Bearer token for `/metrics` and the details of `/readyz`, 32 characters up |
+| `OCTARR_WEB_PORT`                 | `7576`             | Loopback port of the web process. Must differ from `OCTARR_PORT`           |
+| `OCTARR_WEB_DIR`                  | the app package    | Folder the web process runs in                                             |
+| `OCTARR_WEB_COMMAND`              | `bun src/start.ts` | Command that starts the web process                                        |
+| `OCTARR_WEB_STARTUP_TIMEOUT_MS`   | `60000`            | How long the web process has to answer for the first time after a start    |
+| `OCTARR_WEB_LIVENESS_INTERVAL_MS` | `10000`            | How often the engine checks that the web process answers; `0` turns it off |
+| `OCTARR_WEB_LIVENESS_TIMEOUT_MS`  | `5000`             | How long a check waits for an answer                                       |
+| `OCTARR_WEB_LIVENESS_FAILURES`    | `3`                | Checks in a row without an answer before the web process is restarted      |
+
+`OCTARR_SETUP_TOKEN` belongs to the app; the engine passes it on. Without a metrics token there
+are no metrics to read: `/metrics` answers 404.

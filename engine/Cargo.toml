@@ -12,10 +12,41 @@ publish = false
 # One table for every crate, kept in alphabetical order, so the workspace builds each dependency
 # once and in one version. A crate takes what it needs with `<name>.workspace = true`.
 [workspace.dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio"] }
+bytes = "1"
+getrandom = "0.3"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "http2", "server", "client"] }
+hyper-util = { version = "0.1.22", features = [
+	"tokio",
+	"server",
+	"server-auto",
+	"server-graceful",
+	"client-legacy",
+	"http1",
+	"http2",
+	"service",
+] }
+nix = { version = "0.31", default-features = false, features = ["signal", "process"] }
 octarr-core = { path = "crates/octarr-core" }
 octarr-downloads = { path = "crates/octarr-downloads" }
 octarr-healer = { path = "crates/octarr-healer" }
 octarr-tentacles = { path = "crates/octarr-tentacles" }
+subtle = "2"
+tokio = { version = "1", features = [
+	"rt-multi-thread",
+	"macros",
+	"net",
+	"signal",
+	"process",
+	"time",
+	"sync",
+	"io-util",
+] }
+tower = { version = "0.5", features = ["util"] }
+url = "2"
 
 [profile.release]
 lto = "thin"

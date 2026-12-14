@@ -1,0 +1,505 @@
+//! The `OCTARR_*` settings, read and checked in one place.
+//!
+//! An empty value counts as unset, so `OCTARR_X=` in an env file means "use the default". Every
+//! problem is collected and reported together under `Invalid configuration:`; there is no lenient
+//! mode, in development or anywhere else.
+//!
+//! [`Config`] is made of sections, one per area. A later part adds its settings as a new section
+//! (or a field of one) and its checks to [`Config::from_env`], without reshaping what is here.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use url::Url;
+
+use crate::net::TrustedProxies;
+
+pub const DEFAULT_HOST: &str = "127.0.0.1";
+pub const DEFAULT_PORT: u16 = 7575;
+pub const DEFAULT_WEB_PORT: u16 = 7576;
+/// Far beyond a slow disk or a cold cache: the app answers within a second of starting.
+pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_mins(1);
+
+/// The web process as the repository and the image lay it out, relative to the working directory:
+/// the image's working directory, the repository root and `engine/`.
+const WEB_DIR_CANDIDATES: [&str; 3] = [".", "packages/app", "../packages/app"];
+const WEB_ENTRY: &str = "src/start.ts";
+
+/// The fewest characters a metrics token may have: it is the only thing between a scraper anyone
+/// can reach and the numbers.
+const MIN_TOKEN_CHARACTERS: usize = 32;
+
+/// A value that must never reach a log line. Its debug print is masked; code that needs the value
+/// asks for it by name with [`Secret::expose`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+	#[must_use]
+	pub fn new(value: String) -> Self {
+		Self(value)
+	}
+
+	#[must_use]
+	pub fn expose(&self) -> &str {
+		&self.0
+	}
+}
+
+impl fmt::Debug for Secret {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str("Secret(***)")
+	}
+}
+
+/// The environment as the validator sees it: name to value, empty values already dropped.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Env(BTreeMap<String, String>);
+
+impl Env {
+	/// The process's own environment. A variable that isn't UTF-8 is none of octarr's settings.
+	#[must_use]
+	pub fn from_process() -> Self {
+		std::env::vars_os()
+			.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+			.collect()
+	}
+
+	#[must_use]
+	pub fn get(&self, name: &str) -> Option<&str> {
+		self.0.get(name).map(String::as_str)
+	}
+}
+
+impl<N: Into<String>, V: Into<String>> FromIterator<(N, V)> for Env {
+	fn from_iter<I: IntoIterator<Item = (N, V)>>(pairs: I) -> Self {
+		Self(
+			pairs
+				.into_iter()
+				.map(|(name, value)| (name.into(), value.into()))
+				.filter(|(_, value)| !value.is_empty())
+				.collect(),
+		)
+	}
+}
+
+/// One rejected setting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+	/// The variable, such as `OCTARR_PORT`.
+	pub name: &'static str,
+	pub problem: String,
+}
+
+/// Everything wrong with the configuration, printed as `Invalid configuration:` and one
+/// `NAME: problem` line per issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigError {
+	pub issues: Vec<Issue>,
+}
+
+impl fmt::Display for ConfigError {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str("Invalid configuration:")?;
+
+		for issue in &self.issues {
+			write!(f, "\n{}: {}", issue.name, issue.problem)?;
+		}
+
+		Ok(())
+	}
+}
+
+impl std::error::Error for ConfigError {}
+
+/// Where the engine listens and how browsers reach it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Http {
+	/// `OCTARR_HOST`: an address or a host name to bind.
+	pub host: String,
+	/// `OCTARR_PORT`.
+	pub port: u16,
+	/// `OCTARR_PUBLIC_ORIGIN`, for when a proxy in front changes the scheme or the host.
+	pub public_origin: Option<PublicOrigin>,
+	/// `OCTARR_TRUST_PROXY`: the proxies whose `X-Forwarded-*` headers are believed.
+	pub trust_proxy: TrustedProxies,
+}
+
+impl Http {
+	/// Where a process on this machine reaches the listener, as `host:port`: loopback when the
+	/// engine listens on every address, otherwise the one address it listens on.
+	#[must_use]
+	pub fn local_authority(&self) -> String {
+		let port = self.port;
+
+		match self.host.parse::<IpAddr>() {
+			Ok(IpAddr::V4(address)) if address.is_unspecified() => format!("127.0.0.1:{port}"),
+			Ok(IpAddr::V6(address)) if address.is_unspecified() => format!("[::1]:{port}"),
+			Ok(IpAddr::V6(address)) => format!("[{address}]:{port}"),
+			Ok(IpAddr::V4(_)) | Err(_) => format!("{}:{port}", self.host),
+		}
+	}
+}
+
+/// The origin browsers use, as a browser would write it (`https://octarr.example`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicOrigin {
+	origin: String,
+	https: bool,
+}
+
+impl PublicOrigin {
+	#[must_use]
+	pub fn as_str(&self) -> &str {
+		&self.origin
+	}
+
+	#[must_use]
+	pub fn is_https(&self) -> bool {
+		self.https
+	}
+}
+
+/// Where octarr keeps what it writes. Every path is absolute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Storage {
+	/// `OCTARR_DATA_DIR`.
+	pub data_dir: PathBuf,
+	/// `OCTARR_DATABASE_PATH`, by default `octarr.db` in the data directory.
+	pub database_path: PathBuf,
+	/// `OCTARR_BACKUP_DIR`, by default `backups` in the data directory.
+	pub backup_dir: PathBuf,
+}
+
+/// Who may read `/metrics` and the details of `/readyz`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct Metrics {
+	/// `OCTARR_METRICS_TOKEN`.
+	pub token: Option<Secret>,
+}
+
+/// What to run as the web process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebCommand {
+	/// `bun src/start.ts`, started without a shell.
+	Bun,
+	/// `OCTARR_WEB_COMMAND`, run through `/bin/sh -c 'exec …'`.
+	Shell(String),
+}
+
+/// The watchdog of the web process: once it has answered, the engine asks it for `/healthz` every
+/// `interval` on a connection of its own. `failures` checks in a row without an answer within
+/// `timeout` stop the process (SIGTERM, then SIGKILL after `timeout` again) and it is started anew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Liveness {
+	/// `None` turns the watchdog off (`OCTARR_WEB_LIVENESS_INTERVAL_MS=0`).
+	pub interval: Option<Duration>,
+	pub timeout: Duration,
+	pub failures: u32,
+}
+
+impl Default for Liveness {
+	/// Every 10 s, 5 s to answer, 3 misses: a process is restarted after 30 to 45 s without
+	/// answers, far beyond a slow page or a burst of requests.
+	fn default() -> Self {
+		Self {
+			interval: Some(Duration::from_secs(10)),
+			timeout: Duration::from_secs(5),
+			failures: 3,
+		}
+	}
+}
+
+/// The web process the engine runs and proxies to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Web {
+	/// `OCTARR_WEB_PORT`: its loopback port.
+	pub port: u16,
+	/// `OCTARR_WEB_DIR`: the directory it runs in, absolute.
+	pub dir: PathBuf,
+	/// `OCTARR_WEB_COMMAND`.
+	pub command: WebCommand,
+	/// `OCTARR_WEB_STARTUP_TIMEOUT_MS`: how long it has to answer for the first time after a
+	/// start. One that has not by then is stopped, and at boot the engine exits.
+	pub startup_timeout: Duration,
+	/// `OCTARR_WEB_LIVENESS_*`.
+	pub liveness: Liveness,
+}
+
+/// The whole configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Config {
+	pub http: Http,
+	pub storage: Storage,
+	pub metrics: Metrics,
+	pub web: Web,
+}
+
+impl Config {
+	/// Reads the process's environment, with relative paths taken from its working directory.
+	pub fn load() -> Result<Self, ConfigError> {
+		let env = Env::from_process();
+
+		match std::env::current_dir() {
+			Ok(base) => Self::from_env(&env, &base),
+			Err(error) => Err(ConfigError {
+				issues: vec![Issue {
+					name: "OCTARR_DATA_DIR",
+					problem: format!("cannot tell the working directory: {error}"),
+				}],
+			}),
+		}
+	}
+
+	/// Checks every setting and derives the configuration. `base` is the directory relative paths
+	/// are taken from.
+	pub fn from_env(env: &Env, base: &Path) -> Result<Self, ConfigError> {
+		let mut issues = Vec::new();
+		let http = http(env, &mut issues);
+		let storage = storage(env, base);
+		let metrics = metrics(env, &mut issues);
+		let web = web(env, base, http.port, &mut issues);
+
+		if issues.is_empty() {
+			Ok(Self {
+				http,
+				storage,
+				metrics,
+				web,
+			})
+		} else {
+			Err(ConfigError { issues })
+		}
+	}
+}
+
+fn issue(issues: &mut Vec<Issue>, name: &'static str, problem: impl Into<String>) {
+	issues.push(Issue {
+		name,
+		problem: problem.into(),
+	});
+}
+
+fn absolute(base: &Path, path: &str) -> PathBuf {
+	base.join(path).components().collect()
+}
+
+fn http(env: &Env, issues: &mut Vec<Issue>) -> Http {
+	const HOST: &str = "OCTARR_HOST";
+	const ORIGIN: &str = "OCTARR_PUBLIC_ORIGIN";
+	const TRUST: &str = "OCTARR_TRUST_PROXY";
+
+	let host = env.get(HOST).unwrap_or(DEFAULT_HOST);
+
+	if host.chars().any(|character| {
+		character.is_whitespace() || character.is_control() || matches!(character, '/' | '[' | ']')
+	}) {
+		issue(
+			issues,
+			HOST,
+			format!("\"{host}\" is not an address or a host name to listen on"),
+		);
+	}
+
+	let public_origin = env.get(ORIGIN).and_then(|value| match Url::parse(value) {
+		Ok(url) if matches!(url.scheme(), "http" | "https") => Some(PublicOrigin {
+			origin: url.origin().ascii_serialization(),
+			https: url.scheme() == "https",
+		}),
+		Ok(_) => {
+			issue(
+				issues,
+				ORIGIN,
+				format!("\"{value}\" must start with http:// or https://"),
+			);
+			None
+		}
+		Err(_) => {
+			issue(issues, ORIGIN, format!("\"{value}\" is not a URL"));
+			None
+		}
+	});
+
+	let trust_proxy =
+		TrustedProxies::parse(env.get(TRUST).unwrap_or_default()).unwrap_or_else(|problems| {
+			for problem in problems {
+				issue(issues, TRUST, problem);
+			}
+
+			TrustedProxies::default()
+		});
+
+	Http {
+		host: host.to_owned(),
+		port: port(env, "OCTARR_PORT", issues).unwrap_or(DEFAULT_PORT),
+		public_origin,
+		trust_proxy,
+	}
+}
+
+fn storage(env: &Env, base: &Path) -> Storage {
+	let data_dir = absolute(base, env.get("OCTARR_DATA_DIR").unwrap_or("data"));
+	let within = |name: &str, default: &str| {
+		env.get(name)
+			.map_or_else(|| data_dir.join(default), |path| absolute(base, path))
+	};
+
+	Storage {
+		database_path: within("OCTARR_DATABASE_PATH", "octarr.db"),
+		backup_dir: within("OCTARR_BACKUP_DIR", "backups"),
+		data_dir,
+	}
+}
+
+fn metrics(env: &Env, issues: &mut Vec<Issue>) -> Metrics {
+	const TOKEN: &str = "OCTARR_METRICS_TOKEN";
+
+	// The problems name the rule, never the value
+	let token = env.get(TOKEN).and_then(|token| {
+		if !token.bytes().all(|byte| byte.is_ascii_graphic()) {
+			issue(
+				issues,
+				TOKEN,
+				"must be printable ASCII without spaces, so a scraper can send it in a header",
+			);
+			None
+		} else if token.len() < MIN_TOKEN_CHARACTERS {
+			issue(
+				issues,
+				TOKEN,
+				format!("must have at least {MIN_TOKEN_CHARACTERS} characters"),
+			);
+			None
+		} else {
+			Some(Secret::new(token.to_owned()))
+		}
+	});
+
+	Metrics { token }
+}
+
+fn web(env: &Env, base: &Path, public_port: u16, issues: &mut Vec<Issue>) -> Web {
+	const PORT: &str = "OCTARR_WEB_PORT";
+	const DIR: &str = "OCTARR_WEB_DIR";
+
+	let web_port = port(env, PORT, issues).unwrap_or(DEFAULT_WEB_PORT);
+
+	if web_port == public_port {
+		issue(
+			issues,
+			PORT,
+			format!("must differ from OCTARR_PORT, {public_port} is where the engine listens"),
+		);
+	}
+
+	let command = env
+		.get("OCTARR_WEB_COMMAND")
+		.map_or(WebCommand::Bun, |line| WebCommand::Shell(line.to_owned()));
+
+	let dir = if let Some(dir) = env.get(DIR) {
+		let dir = absolute(base, dir);
+
+		if !dir.is_dir() {
+			issue(
+				issues,
+				DIR,
+				format!("\"{}\" is not a directory", dir.display()),
+			);
+		}
+
+		dir
+	} else {
+		let found = WEB_DIR_CANDIDATES
+			.into_iter()
+			.map(|candidate| absolute(base, candidate))
+			.find(|candidate| candidate.join(WEB_ENTRY).is_file())
+			// A log line reads better with the directory itself than with `engine/../packages/app`
+			.map(|found| found.canonicalize().unwrap_or(found));
+
+		// A command of one's own may run anywhere; `bun src/start.ts` needs the app package
+		if found.is_none() && command == WebCommand::Bun {
+			issue(
+				issues,
+				DIR,
+				format!(
+					"no {WEB_ENTRY} in {}; set it to the app package",
+					WEB_DIR_CANDIDATES.join(", ")
+				),
+			);
+		}
+
+		found.unwrap_or_else(|| base.to_path_buf())
+	};
+
+	let startup_timeout = whole_number(env, "OCTARR_WEB_STARTUP_TIMEOUT_MS", 1, issues);
+	let defaults = Liveness::default();
+	let interval = whole_number(env, "OCTARR_WEB_LIVENESS_INTERVAL_MS", 0, issues);
+	let timeout = whole_number(env, "OCTARR_WEB_LIVENESS_TIMEOUT_MS", 1, issues);
+	let failures = whole_number(env, "OCTARR_WEB_LIVENESS_FAILURES", 1, issues);
+
+	Web {
+		port: web_port,
+		dir,
+		command,
+		startup_timeout: startup_timeout.map_or(DEFAULT_STARTUP_TIMEOUT, Duration::from_millis),
+		liveness: Liveness {
+			interval: interval.map_or(defaults.interval, |ms| {
+				(ms > 0).then(|| Duration::from_millis(ms))
+			}),
+			timeout: timeout.map_or(defaults.timeout, Duration::from_millis),
+			failures: failures.map_or(defaults.failures, |count| {
+				u32::try_from(count).unwrap_or(u32::MAX)
+			}),
+		},
+	}
+}
+
+/// Plain decimal digits, nothing else: no sign, no spaces, no exponent.
+fn digits(value: &str) -> Option<u64> {
+	(!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+		.then(|| value.parse().ok())
+		.flatten()
+}
+
+fn port(env: &Env, name: &'static str, issues: &mut Vec<Issue>) -> Option<u16> {
+	let value = env.get(name)?;
+	let port = digits(value)
+		.and_then(|number| u16::try_from(number).ok())
+		.filter(|port| *port > 0);
+
+	if port.is_none() {
+		issue(
+			issues,
+			name,
+			format!("\"{value}\" is not a port number from 1 to 65535"),
+		);
+	}
+
+	port
+}
+
+fn whole_number(env: &Env, name: &'static str, min: u64, issues: &mut Vec<Issue>) -> Option<u64> {
+	let value = env.get(name)?;
+	let number = digits(value).filter(|number| *number >= min);
+
+	if number.is_none() {
+		issue(
+			issues,
+			name,
+			format!("\"{value}\" is not a whole number of at least {min}"),
+		);
+	}
+
+	number
+}
+
+#[cfg(test)]
+mod tests;

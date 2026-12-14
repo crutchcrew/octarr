@@ -1,0 +1,146 @@
+//! The shutdown sequence's budget, and the steps that run last.
+//!
+//! A container gets a fixed time to stop before it is killed, so every phase of the shutdown has
+//! a bound of its own and their sum stays under [`BUDGET`].
+
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
+
+use octarr_core::log;
+
+/// How long requests in flight get to finish once the listener stopped accepting.
+pub const DRAIN_REQUESTS: Duration = Duration::from_secs(10);
+/// How long stopping the web process takes at most: after SIGTERM it has this minus the
+/// supervisor's `KILL_RESERVE` to exit on its own, then it is killed and the rest is for reaping
+/// it.
+pub const STOP_WEB: Duration = Duration::from_secs(12);
+/// How long the last steps get, all of them together.
+pub const LAST_STEPS: Duration = Duration::from_secs(5);
+/// The whole shutdown, from the signal to the exit, takes less than this.
+pub const BUDGET: Duration = Duration::from_secs(30);
+
+const _: () = assert!(
+	DRAIN_REQUESTS.as_secs() + STOP_WEB.as_secs() + LAST_STEPS.as_secs() < BUDGET.as_secs(),
+	"the phases of a shutdown must fit its budget"
+);
+
+type Step = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// What runs last in a shutdown, once no request is open and the web process has exited: closing
+/// what the boot opened. A boot step that opens something adds how to close it here, and the
+/// steps run in the reverse of that order, so what was opened first is closed last.
+#[derive(Default)]
+pub struct LastSteps(Vec<(&'static str, Step)>);
+
+impl LastSteps {
+	pub fn new() -> Self {
+		Self::default()
+	}
+
+	/// Adds a step. `name` says what it does, for the log when it doesn't get to finish.
+	#[cfg_attr(
+		not(test),
+		expect(
+			dead_code,
+			reason = "the front door opens nothing that needs closing; the database is the first to add a step"
+		)
+	)]
+	pub fn add(&mut self, name: &'static str, step: impl Future<Output = ()> + Send + 'static) {
+		self.0.push((name, Box::pin(step)));
+	}
+
+	/// Runs the steps, last added first, all within `within`. The ones the time runs out on are
+	/// named and dropped: the process is about to be killed anyway.
+	pub async fn run(self, within: Duration) {
+		let deadline = tokio::time::Instant::now() + within;
+		let mut steps = self.0.into_iter().rev();
+
+		for (name, step) in steps.by_ref() {
+			if tokio::time::timeout_at(deadline, step).await.is_err() {
+				log::error(format_args!(
+					"shutdown: \"{name}\" did not finish within {} s",
+					within.as_secs()
+				));
+				break;
+			}
+		}
+
+		for (name, _) in steps {
+			log::error(format_args!(
+				"shutdown: \"{name}\" was skipped, out of time"
+			));
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::sync::{Arc, Mutex, PoisonError};
+
+	use super::*;
+
+	type Record = Arc<Mutex<Vec<&'static str>>>;
+
+	fn recorded(record: &Record) -> Vec<&'static str> {
+		record
+			.lock()
+			.unwrap_or_else(PoisonError::into_inner)
+			.clone()
+	}
+
+	/// A step that takes `seconds`, then writes its name down.
+	fn step(
+		record: &Record,
+		name: &'static str,
+		seconds: u64,
+	) -> impl Future<Output = ()> + Send + use<> {
+		let record = Arc::clone(record);
+
+		async move {
+			tokio::time::sleep(Duration::from_secs(seconds)).await;
+			record
+				.lock()
+				.unwrap_or_else(PoisonError::into_inner)
+				.push(name);
+		}
+	}
+
+	#[tokio::test(start_paused = true)]
+	async fn what_was_opened_first_closes_last() {
+		let record = Record::default();
+		let mut last = LastSteps::new();
+		last.add("database", step(&record, "database", 1));
+		last.add("jobs", step(&record, "jobs", 1));
+		last.add("services", step(&record, "services", 1));
+
+		last.run(LAST_STEPS).await;
+
+		assert_eq!(recorded(&record), ["services", "jobs", "database"]);
+	}
+
+	#[tokio::test(start_paused = true)]
+	async fn the_steps_share_one_deadline() {
+		let record = Record::default();
+		let mut last = LastSteps::new();
+		last.add("database", step(&record, "database", 1));
+		last.add("jobs", step(&record, "jobs", 4));
+		last.add("services", step(&record, "services", 2));
+		let started = tokio::time::Instant::now();
+
+		last.run(LAST_STEPS).await;
+
+		// The second step ran out of time after three of its four seconds; the third never began
+		assert_eq!(recorded(&record), ["services"]);
+		assert_eq!(started.elapsed(), LAST_STEPS);
+	}
+
+	#[tokio::test(start_paused = true)]
+	async fn nothing_to_do_takes_no_time() {
+		let started = tokio::time::Instant::now();
+
+		LastSteps::new().run(LAST_STEPS).await;
+
+		assert_eq!(started.elapsed(), Duration::ZERO);
+	}
+}

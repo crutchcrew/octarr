@@ -1,0 +1,381 @@
+use super::*;
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+/// A directory of the test's own, removed when the test ends.
+struct Scratch(PathBuf);
+
+impl Scratch {
+	/// An empty directory.
+	fn new(name: &str) -> Self {
+		let dir =
+			std::env::temp_dir().join(format!("octarr-config-test-{}-{name}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+
+		Self(dir.canonicalize().unwrap_or_else(|e| panic!("{e}")))
+	}
+
+	/// A directory that holds the app package at `app` (`.` for the directory itself).
+	fn with_app(name: &str, app: &str) -> Self {
+		let scratch = Self::new(name);
+		let source = scratch.0.join(app).join("src");
+		std::fs::create_dir_all(&source).unwrap_or_else(|e| panic!("{e}"));
+		std::fs::write(source.join("start.ts"), "").unwrap_or_else(|e| panic!("{e}"));
+
+		scratch
+	}
+}
+
+impl Drop for Scratch {
+	fn drop(&mut self) {
+		let _ = std::fs::remove_dir_all(&self.0);
+	}
+}
+
+fn env(pairs: &[(&str, &str)]) -> Env {
+	pairs.iter().copied().collect()
+}
+
+fn problems(result: Result<Config, ConfigError>) -> Vec<String> {
+	match result {
+		Ok(config) => panic!("accepted: {config:?}"),
+		Err(error) => error
+			.issues
+			.into_iter()
+			.map(|issue| format!("{}: {}", issue.name, issue.problem))
+			.collect(),
+	}
+}
+
+#[test]
+fn has_a_default_for_everything() {
+	let scratch = Scratch::with_app("defaults", ".");
+	let config = Config::from_env(&env(&[]), &scratch.0).unwrap_or_else(|e| panic!("{e}"));
+
+	assert_eq!(config.http.host, "127.0.0.1");
+	assert_eq!(config.http.port, 7575);
+	assert_eq!(config.http.public_origin, None);
+	assert!(config.http.trust_proxy.is_empty());
+	assert_eq!(config.storage.data_dir, scratch.0.join("data"));
+	assert_eq!(
+		config.storage.database_path,
+		scratch.0.join("data/octarr.db")
+	);
+	assert_eq!(config.storage.backup_dir, scratch.0.join("data/backups"));
+	assert_eq!(config.metrics.token, None);
+	assert_eq!(config.web.port, 7576);
+	assert_eq!(config.web.dir, scratch.0);
+	assert_eq!(config.web.command, WebCommand::Bun);
+	assert_eq!(config.web.startup_timeout, Duration::from_mins(1));
+	assert_eq!(config.web.liveness, Liveness::default());
+}
+
+#[test]
+fn reads_every_setting() {
+	let scratch = Scratch::with_app("every", "web");
+	let config = Config::from_env(
+		&env(&[
+			("OCTARR_HOST", "0.0.0.0"),
+			("OCTARR_PORT", "8080"),
+			("OCTARR_DATA_DIR", "/var/lib/octarr"),
+			("OCTARR_DATABASE_PATH", "elsewhere/app.db"),
+			("OCTARR_BACKUP_DIR", "/backups"),
+			("OCTARR_PUBLIC_ORIGIN", "https://octarr.example/some/path"),
+			("OCTARR_TRUST_PROXY", "10.0.0.2, fd00::/8"),
+			("OCTARR_METRICS_TOKEN", TOKEN),
+			("OCTARR_WEB_PORT", "8081"),
+			("OCTARR_WEB_DIR", "web"),
+			("OCTARR_WEB_COMMAND", "node server.js"),
+			("OCTARR_WEB_STARTUP_TIMEOUT_MS", "1500"),
+			("OCTARR_WEB_LIVENESS_INTERVAL_MS", "0"),
+			("OCTARR_WEB_LIVENESS_TIMEOUT_MS", "250"),
+			("OCTARR_WEB_LIVENESS_FAILURES", "7"),
+		]),
+		&scratch.0,
+	)
+	.unwrap_or_else(|e| panic!("{e}"));
+
+	assert_eq!(config.http.host, "0.0.0.0");
+	assert_eq!(config.http.port, 8080);
+	assert_eq!(config.storage.data_dir, PathBuf::from("/var/lib/octarr"));
+	assert_eq!(
+		config.storage.database_path,
+		scratch.0.join("elsewhere/app.db")
+	);
+	assert_eq!(config.storage.backup_dir, PathBuf::from("/backups"));
+
+	let origin = config
+		.http
+		.public_origin
+		.unwrap_or_else(|| panic!("no origin"));
+	assert_eq!(origin.as_str(), "https://octarr.example");
+	assert!(origin.is_https());
+
+	assert!(config.http.trust_proxy.is_trusted("10.0.0.2"));
+	assert!(config.http.trust_proxy.is_trusted("fd00::1"));
+	assert_eq!(
+		config.metrics.token.as_ref().map(Secret::expose),
+		Some(TOKEN)
+	);
+	assert_eq!(config.web.port, 8081);
+	assert_eq!(config.web.dir, scratch.0.join("web"));
+	assert_eq!(
+		config.web.command,
+		WebCommand::Shell("node server.js".to_owned())
+	);
+	assert_eq!(config.web.startup_timeout, Duration::from_millis(1500));
+	assert_eq!(
+		config.web.liveness,
+		Liveness {
+			interval: None,
+			timeout: Duration::from_millis(250),
+			failures: 7,
+		}
+	);
+}
+
+#[test]
+fn an_empty_value_counts_as_unset() {
+	let scratch = Scratch::with_app("empty", ".");
+	let config = Config::from_env(
+		&env(&[
+			("OCTARR_PORT", ""),
+			("OCTARR_PUBLIC_ORIGIN", ""),
+			("OCTARR_METRICS_TOKEN", ""),
+			("OCTARR_WEB_COMMAND", ""),
+		]),
+		&scratch.0,
+	)
+	.unwrap_or_else(|e| panic!("{e}"));
+
+	assert_eq!(config.http.port, 7575);
+	assert_eq!(config.http.public_origin, None);
+	assert_eq!(config.metrics.token, None);
+	assert_eq!(config.web.command, WebCommand::Bun);
+}
+
+#[test]
+fn reports_every_problem_together() {
+	let scratch = Scratch::with_app("problems", ".");
+	let result = Config::from_env(
+		&env(&[
+			("OCTARR_HOST", "not a host"),
+			("OCTARR_PORT", "70000"),
+			("OCTARR_PUBLIC_ORIGIN", "ftp://octarr.example"),
+			("OCTARR_TRUST_PROXY", "proxy.lan, 10.0.0.0/33"),
+			("OCTARR_METRICS_TOKEN", "short"),
+			("OCTARR_WEB_PORT", "0"),
+			("OCTARR_WEB_DIR", "missing"),
+			("OCTARR_WEB_STARTUP_TIMEOUT_MS", "0"),
+			("OCTARR_WEB_LIVENESS_INTERVAL_MS", "-1"),
+			("OCTARR_WEB_LIVENESS_TIMEOUT_MS", "0"),
+			("OCTARR_WEB_LIVENESS_FAILURES", "1.5"),
+		]),
+		&scratch.0,
+	);
+
+	assert_eq!(
+		problems(result),
+		[
+			"OCTARR_HOST: \"not a host\" is not an address or a host name to listen on".to_owned(),
+			"OCTARR_PUBLIC_ORIGIN: \"ftp://octarr.example\" must start with http:// or https://"
+				.to_owned(),
+			"OCTARR_TRUST_PROXY: \"proxy.lan\" is not an IP address or a network such as 10.0.0.0/24"
+				.to_owned(),
+			"OCTARR_TRUST_PROXY: \"10.0.0.0/33\" has a prefix length that doesn't fit its address"
+				.to_owned(),
+			"OCTARR_PORT: \"70000\" is not a port number from 1 to 65535".to_owned(),
+			"OCTARR_METRICS_TOKEN: must have at least 32 characters".to_owned(),
+			"OCTARR_WEB_PORT: \"0\" is not a port number from 1 to 65535".to_owned(),
+			format!(
+				"OCTARR_WEB_DIR: \"{}\" is not a directory",
+				scratch.0.join("missing").display()
+			),
+			"OCTARR_WEB_STARTUP_TIMEOUT_MS: \"0\" is not a whole number of at least 1".to_owned(),
+			"OCTARR_WEB_LIVENESS_INTERVAL_MS: \"-1\" is not a whole number of at least 0"
+				.to_owned(),
+			"OCTARR_WEB_LIVENESS_TIMEOUT_MS: \"0\" is not a whole number of at least 1".to_owned(),
+			"OCTARR_WEB_LIVENESS_FAILURES: \"1.5\" is not a whole number of at least 1".to_owned(),
+		]
+	);
+}
+
+#[test]
+fn prints_the_problems_under_one_heading() {
+	let error = ConfigError {
+		issues: vec![
+			Issue {
+				name: "OCTARR_PORT",
+				problem: "first".to_owned(),
+			},
+			Issue {
+				name: "OCTARR_WEB_PORT",
+				problem: "second".to_owned(),
+			},
+		],
+	};
+
+	assert_eq!(
+		error.to_string(),
+		"Invalid configuration:\nOCTARR_PORT: first\nOCTARR_WEB_PORT: second"
+	);
+}
+
+#[test]
+fn refuses_ports_that_are_not_plain_numbers() {
+	let scratch = Scratch::with_app("ports", ".");
+
+	for value in [
+		"0",
+		"65536",
+		"+80",
+		" 80",
+		"80 ",
+		"8e3",
+		"0x50",
+		"tcp://10.0.0.1:7575",
+	] {
+		assert_eq!(
+			problems(Config::from_env(
+				&env(&[("OCTARR_PORT", value)]),
+				&scratch.0
+			)),
+			[format!(
+				"OCTARR_PORT: \"{value}\" is not a port number from 1 to 65535"
+			)]
+		);
+	}
+}
+
+#[test]
+fn the_web_port_must_differ_from_the_public_one() {
+	let scratch = Scratch::with_app("same-port", ".");
+
+	assert_eq!(
+		problems(Config::from_env(
+			&env(&[("OCTARR_PORT", "7576")]),
+			&scratch.0
+		)),
+		["OCTARR_WEB_PORT: must differ from OCTARR_PORT, 7576 is where the engine listens"]
+	);
+	assert_eq!(
+		problems(Config::from_env(
+			&env(&[("OCTARR_PORT", "9000"), ("OCTARR_WEB_PORT", "9000")]),
+			&scratch.0
+		)),
+		["OCTARR_WEB_PORT: must differ from OCTARR_PORT, 9000 is where the engine listens"]
+	);
+}
+
+#[test]
+fn refuses_an_origin_that_is_not_a_url() {
+	let scratch = Scratch::with_app("origin", ".");
+
+	assert_eq!(
+		problems(Config::from_env(
+			&env(&[("OCTARR_PUBLIC_ORIGIN", "octarr.example")]),
+			&scratch.0
+		)),
+		["OCTARR_PUBLIC_ORIGIN: \"octarr.example\" is not a URL"]
+	);
+
+	let config = Config::from_env(
+		&env(&[("OCTARR_PUBLIC_ORIGIN", "http://LOCALHOST:7575/")]),
+		&scratch.0,
+	)
+	.unwrap_or_else(|e| panic!("{e}"));
+	let origin = config
+		.http
+		.public_origin
+		.unwrap_or_else(|| panic!("no origin"));
+
+	assert_eq!(origin.as_str(), "http://localhost:7575");
+	assert!(!origin.is_https());
+}
+
+#[test]
+fn finds_the_app_package_from_the_image_the_root_and_the_engine_directory() {
+	let image = Scratch::with_app("find-image", ".");
+	let root = Scratch::with_app("find-root", "packages/app");
+	let repository = Scratch::with_app("find-engine", "packages/app");
+	let engine = repository.0.join("engine");
+	std::fs::create_dir_all(&engine).unwrap_or_else(|e| panic!("{e}"));
+
+	let dir = |base: &Path| {
+		Config::from_env(&env(&[]), base)
+			.unwrap_or_else(|e| panic!("{e}"))
+			.web
+			.dir
+	};
+
+	assert_eq!(dir(&image.0), image.0);
+	assert_eq!(dir(&root.0), root.0.join("packages/app"));
+	assert_eq!(dir(&engine), repository.0.join("packages/app"));
+}
+
+#[test]
+fn bun_needs_the_app_package_and_another_command_does_not() {
+	let scratch = Scratch::new("no-app");
+
+	assert_eq!(
+		problems(Config::from_env(&env(&[]), &scratch.0)),
+		[
+			"OCTARR_WEB_DIR: no src/start.ts in ., packages/app, ../packages/app; set it to the app package"
+		]
+	);
+
+	let config = Config::from_env(
+		&env(&[("OCTARR_WEB_COMMAND", "node server.js")]),
+		&scratch.0,
+	)
+	.unwrap_or_else(|e| panic!("{e}"));
+
+	assert_eq!(config.web.dir, scratch.0);
+}
+
+#[test]
+fn never_prints_the_token() {
+	let scratch = Scratch::with_app("mask", ".");
+	let config = Config::from_env(&env(&[("OCTARR_METRICS_TOKEN", TOKEN)]), &scratch.0)
+		.unwrap_or_else(|e| panic!("{e}"));
+
+	let printed = format!("{config:?} {config:#?}");
+	assert!(!printed.contains(TOKEN), "{printed}");
+	assert!(printed.contains("Secret(***)"), "{printed}");
+
+	// A refused token is not echoed either
+	let spaced = format!("{TOKEN} with spaces");
+	let refused = problems(Config::from_env(
+		&env(&[("OCTARR_METRICS_TOKEN", spaced.as_str())]),
+		&scratch.0,
+	));
+
+	assert_eq!(
+		refused,
+		[
+			"OCTARR_METRICS_TOKEN: must be printable ASCII without spaces, so a scraper can send it in a header"
+		]
+	);
+}
+
+#[test]
+fn a_local_process_reaches_the_listener_over_loopback_or_its_one_address() {
+	let scratch = Scratch::with_app("local", ".");
+	let authority = |host: &str| {
+		Config::from_env(
+			&env(&[("OCTARR_HOST", host), ("OCTARR_PORT", "8080")]),
+			&scratch.0,
+		)
+		.unwrap_or_else(|e| panic!("{e}"))
+		.http
+		.local_authority()
+	};
+
+	assert_eq!(authority(""), "127.0.0.1:8080");
+	assert_eq!(authority("0.0.0.0"), "127.0.0.1:8080");
+	assert_eq!(authority("::"), "[::1]:8080");
+	assert_eq!(authority("::1"), "[::1]:8080");
+	assert_eq!(authority("192.0.2.7"), "192.0.2.7:8080");
+	assert_eq!(authority("localhost"), "localhost:8080");
+}

@@ -3,6 +3,8 @@ import { exit } from 'node:process'
 
 import { invariant } from '@crutchcrew/invariant'
 
+import { ENGINE_HEADER } from './server/engine'
+
 // Process entry (`bun src/start.ts`): the Node adapter's standalone server, which reads HOST and PORT when it loads
 env.HOST = env.OCTARR_HOST ?? env.HOST ?? '127.0.0.1'
 
@@ -16,8 +18,12 @@ await import(new URL('../dist/server/entry.mjs', import.meta.url).href)
 // first visitor.
 const host = env.HOST === '0.0.0.0' || env.HOST === '::' ? '127.0.0.1' : env.HOST
 
+// Behind the engine the app answers nobody without the engine's secret, this process included
+const secret = env.OCTARR_ENGINE_SECRET
+
 const response = await fetch(
 	`http://${host.includes(':') ? `[${host}]` : host}:${env.PORT}/healthz`,
+	{ headers: secret === undefined || secret === '' ? {} : { [ENGINE_HEADER]: secret } },
 )
 
 if (!response.ok) {

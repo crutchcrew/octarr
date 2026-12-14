@@ -1,0 +1,184 @@
+# octarr engine
+
+The Rust side of octarr, and its front door. The `octarr` binary is the only network listener. It
+runs the web process (the Astro app in `packages/app`, on Bun) as a child on a loopback port,
+restarts it when it dies or hangs, and proxies pages and assets to it.
+
+```
+browser ──▶ octarr (OCTARR_PORT, 7575) ──▶ bun src/start.ts (127.0.0.1:OCTARR_WEB_PORT, 7576)
+```
+
+| Crate              | What it holds                                                                       |
+| ------------------ | ----------------------------------------------------------------------------------- |
+| `octarr-core`      | Configuration, logs, metrics, the client address, the proxy, the supervisor, routes |
+| `octarr-engine`    | The `octarr` binary: the boot and shutdown sequences that wire the rest together    |
+| `octarr-tentacles` | Clients for the apps octarr reaches into                                            |
+| `octarr-healer`    | The healer service                                                                  |
+| `octarr-downloads` | The downloads service                                                               |
+
+## Run it in development
+
+The engine runs the built app, so build that first. From the repository root:
+
+```sh
+bun install
+bun run build                                  # packages/app/dist
+cargo run --manifest-path engine/Cargo.toml    # http://127.0.0.1:7575
+```
+
+It looks for the app package in `.`, `packages/app` and `../packages/app`, so it starts from the
+repository root, from `engine/` and from the app package alike. Relative paths such as the default
+`data` directory are taken from where you start it.
+
+```sh
+octarr                # serve
+octarr config check   # check the settings; prints every problem, exits 0 or 1
+octarr healthcheck    # ask the running engine for /healthz over loopback; exits 0 or 1
+octarr --version
+```
+
+The checks, from `engine/`:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+```
+
+`cargo test` starts the real binary in front of a fake web process
+(`crates/octarr-engine/tests/front_door.rs`). The Playwright suite runs through the engine too: in
+`packages/app`, `E2E_ENGINE=1 bun run e2e` uses `engine/target/debug/octarr`, and
+`E2E_ENGINE=<path>` another binary.
+
+## Settings
+
+Environment variables. An empty value counts as unset. The engine checks all of them before it
+does anything else, reports every problem together under `Invalid configuration:` and exits 1.
+
+| Variable                          | Default                  | What it does                                                               |
+| --------------------------------- | ------------------------ | -------------------------------------------------------------------------- |
+| `OCTARR_HOST`                     | `127.0.0.1`              | Address or host name the engine listens on                                 |
+| `OCTARR_PORT`                     | `7575`                   | Port the engine listens on                                                 |
+| `OCTARR_DATA_DIR`                 | `data`                   | Folder for what octarr writes                                              |
+| `OCTARR_DATABASE_PATH`            | `<data dir>/octarr.db`   | Database file, when it should live outside the data folder                 |
+| `OCTARR_BACKUP_DIR`               | `<data dir>/backups`     | Folder for database backups                                                |
+| `OCTARR_PUBLIC_ORIGIN`            | from the request         | URL browsers use, such as `https://octarr.example`. Set it behind a proxy  |
+| `OCTARR_TRUST_PROXY`              | none                     | Addresses or networks of your proxies, comma-separated, such as `10.0.0.2` |
+| `OCTARR_METRICS_TOKEN`            | none                     | Bearer token for `/metrics` and the details of `/readyz`, 32 characters up |
+| `OCTARR_WEB_PORT`                 | `7576`                   | Loopback port of the web process. Must differ from `OCTARR_PORT`           |
+| `OCTARR_WEB_DIR`                  | the app package, if near | Folder the web process runs in                                             |
+| `OCTARR_WEB_COMMAND`              | `bun src/start.ts`       | Command for the web process. One of your own runs through `/bin/sh -c`     |
+| `OCTARR_WEB_STARTUP_TIMEOUT_MS`   | `60000`                  | How long the web process has to answer for the first time after a start    |
+| `OCTARR_WEB_LIVENESS_INTERVAL_MS` | `10000`                  | How often the watchdog checks the web process; `0` turns it off            |
+| `OCTARR_WEB_LIVENESS_TIMEOUT_MS`  | `5000`                   | How long a check waits for an answer, and a hung process for SIGTERM       |
+| `OCTARR_WEB_LIVENESS_FAILURES`    | `3`                      | Checks in a row without an answer before the web process is restarted      |
+
+Relative paths become absolute against the engine's working directory.
+
+## The web process
+
+The engine starts the web process in a process group of its own and signals the whole group. Its
+output passes through to the engine's.
+
+It gets the engine's environment without `OCTARR_METRICS_TOKEN`, and with these set:
+
+| Variable                                                       | Value                             |
+| -------------------------------------------------------------- | --------------------------------- |
+| `OCTARR_ENGINE_SECRET`                                         | 32 random bytes as hex, per boot  |
+| `OCTARR_ENGINE_URL`                                            | `http://127.0.0.1:<OCTARR_PORT>`  |
+| `OCTARR_HOST`                                                  | `127.0.0.1`                       |
+| `OCTARR_PORT`                                                  | `<OCTARR_WEB_PORT>`               |
+| `OCTARR_TRUST_PROXY`                                           | `127.0.0.1,::1`                   |
+| `OCTARR_DATA_DIR`, `OCTARR_DATABASE_PATH`, `OCTARR_BACKUP_DIR` | The paths as the engine made them |
+
+- **Boot.** A web process that exits before it first answers `/healthz` is a boot failure: the
+  engine exits with its code. So is one that runs but has not answered within the startup timeout:
+  the engine stops it with SIGTERM, kills it if it is still there after 10 s, and exits 1. So is a web port that something
+  else holds.
+- **Restart.** After that, an exit is followed by a restart: 500 ms later, then doubling up to
+  30 s, and from 500 ms again once a process stayed up for a minute. A restarted process has the
+  startup timeout to answer too, and is stopped and started once more when it doesn't.
+- **Watchdog.** Once the web process has answered, the engine asks it for `/healthz` on a new
+  connection every interval. After the configured number of misses in a row it is stopped
+  (SIGTERM, then SIGKILL after the timeout) and restarted like one that exited.
+- **Meanwhile** every page gets 503 with `Retry-After: 5` and a small page that reloads itself.
+
+## Requests
+
+Everything but `/healthz`, `/readyz` and `/metrics` goes to the web process over HTTP/1.1, with
+bodies streamed both ways. Clients may speak HTTP/1.1 or HTTP/2 without TLS; ending TLS is the job
+of a reverse proxy in front.
+
+- Hop-by-hop headers are dropped in both directions, `Upgrade` among them: there are no WebSockets.
+- `Host` passes through unchanged (from `:authority` for an HTTP/2 client). The app builds its
+  origin from it.
+- Every `X-Octarr-*`, `X-Forwarded-*` and `Forwarded` header a client sent is removed. The engine
+  then adds `X-Octarr-Engine` (the secret), `X-Forwarded-For` (one address), `X-Forwarded-Proto`
+  and `X-Forwarded-Host`.
+- A request body over 256 KiB gets 413. The app has the same limit in
+  `packages/app/src/server/body-limit.ts`, and a test fails when the two differ. One that
+  declares its size is refused before the web process hears of it. For one that doesn't (chunked,
+  or HTTP/2 without a length) the rule is: a body above the limit is never forwarded; the 413 is
+  sent when the app was still reading. The engine doesn't hold a body back to measure it first, so
+  when the app answered without waiting for the body (a redirect, a refusal), the client gets that
+  answer. The app gave it without the bytes it was never sent.
+- A request whose `Connection` field isn't a list of header names gets 400: the engine can't tell
+  which headers it was asked to drop.
+- Every response, the engine's own and the web process's, leaves with
+  `Referrer-Policy: same-origin`, `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`.
+
+### Health and metrics
+
+| Route      | Answer                                                                                    |
+| ---------- | ----------------------------------------------------------------------------------------- |
+| `/healthz` | 200 when the engine is up, whatever the web process does                                  |
+| `/readyz`  | 200 when the web process has answered, else 503. JSON details with the metrics token only |
+| `/metrics` | Prometheus text. See who may read it below                                                |
+
+`/metrics` has `octarr_build_info`, `octarr_http_requests_total` and
+`octarr_http_request_duration_seconds` (both by route class and status class, never by path),
+`octarr_web_up` and `octarr_web_restarts_total`. Other crates register their series in the same
+registry (`octarr_core::metrics::Registry`).
+
+## Shutdown
+
+On SIGTERM, SIGINT or SIGHUP, in this order:
+
+1. Stop accepting, and let the requests in flight finish: up to 10 s. The web process stays up
+   for them, but one that ends now is not started again. The step is over once every connection
+   has ended.
+2. Stop the web process with SIGTERM, kill it if it is still there after 10 s, and wait for the
+   kill to take: 12 s at most for all of it. One the watchdog was already stopping is killed at
+   once.
+3. Run the last steps, which close what the boot opened: up to 5 s.
+
+That is under 30 s in the worst case, so give a container that long to stop. A second signal skips
+the wait of the step in progress. The exit code is 0 after a clean stop, and 1 when the web process
+had to be killed.
+
+## Trust model
+
+- **The engine is the only way in.** The web process listens on loopback and answers nothing
+  without the secret in `X-Octarr-Engine`: the app's middleware refuses with 403, `/healthz`
+  included. The secret is made at boot, lives in memory and in the web process's environment, and
+  is never logged. Static files the adapter serves without the middleware are the exception, and
+  hold nothing private.
+- **The client's address is settled once.** It is the socket peer, unless the peer is in
+  `OCTARR_TRUST_PROXY`: then it is the nearest `X-Forwarded-For` hop from the right that isn't a
+  trusted proxy. The web process gets exactly that one address and trusts only the engine for it.
+  The rules are the app's (`packages/app/src/server/client-address.ts`), with the same test cases.
+- **The scheme** in `X-Forwarded-Proto` is `https` when `OCTARR_PUBLIC_ORIGIN` is https or when a
+  trusted proxy said so, else `http`. Of a list in that header the engine believes the last
+  element, the one the nearest proxy wrote. So a trusted proxy must set `X-Forwarded-Proto` or
+  append to it: one that passes the client's header through unchanged lets the client choose.
+  Setting `OCTARR_PUBLIC_ORIGIN` takes the header out of the question.
+- **Metrics.** With `OCTARR_METRICS_TOKEN` set, `/metrics` needs `Authorization: Bearer <token>`
+  (401 without), compared in constant time. With it unset, `/metrics` is 404 for everyone and
+  `/readyz` gives no details. Where a request comes from opens nothing: a proxy on the same
+  machine connects from loopback like a local scraper does. The web process never sees the token.
+- **No Content-Security-Policy from the engine yet.** The app's own passes through.
+
+## Logs
+
+One line per event on stderr, `[engine] ` and a message. The web process's lines follow in the
+same stream, as it wrote them. There is no access log.

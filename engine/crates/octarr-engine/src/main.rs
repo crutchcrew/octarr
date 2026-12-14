@@ -1,7 +1,241 @@
-//! The octarr binary.
+//! The octarr binary: the composition root. It is the only network listener, runs the web process
+//! (the Astro app on Bun) as a supervised child on a loopback port, and proxies to it.
+//!
+//! The boot and the shutdown are written out in [`run`] as ordered steps. A part that owns a new
+//! resource adds a step to each: where the resource opens in the boot, and how it closes in
+//! [`shutdown::LastSteps`].
 
+mod boot;
+mod cli;
+mod health;
+mod shutdown;
+
+use std::io::Write as _;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Instant;
+
+use octarr_core::config::Config;
+use octarr_core::log;
+use octarr_core::server::Listening;
+use octarr_core::supervisor::{Outcome, Stop};
+
+use crate::cli::Command;
+use crate::shutdown::{LAST_STEPS, LastSteps};
 
 fn main() -> ExitCode {
-	ExitCode::SUCCESS
+	match cli::parse(std::env::args().skip(1)) {
+		Command::Serve => with_config(|config| block_on(true, run(config))),
+		Command::Healthcheck => with_config(|config| block_on(false, healthcheck(config))),
+		Command::ConfigCheck => with_config(|_| ExitCode::SUCCESS),
+		Command::Version => print(&format!("octarr {}\n", boot::VERSION)),
+		Command::Help => print(cli::USAGE),
+		Command::Unknown(words) => {
+			eprintln!("octarr: unknown command \"{words}\"\n\n{}", cli::USAGE);
+			ExitCode::from(2)
+		}
+	}
+}
+
+/// Answers on stdout, which is for what a command was asked to print; the log goes to stderr.
+fn print(text: &str) -> ExitCode {
+	match std::io::stdout().lock().write_all(text.as_bytes()) {
+		Ok(()) => ExitCode::SUCCESS,
+		Err(_) => ExitCode::FAILURE,
+	}
+}
+
+/// Every command but the version and the help starts from a valid configuration.
+fn with_config(then: impl FnOnce(Config) -> ExitCode) -> ExitCode {
+	match Config::load() {
+		Ok(config) => then(config),
+		Err(error) => {
+			eprintln!("{error}");
+			ExitCode::FAILURE
+		}
+	}
+}
+
+fn block_on(many_threads: bool, work: impl Future<Output = ExitCode>) -> ExitCode {
+	let mut builder = if many_threads {
+		tokio::runtime::Builder::new_multi_thread()
+	} else {
+		tokio::runtime::Builder::new_current_thread()
+	};
+
+	match builder.enable_all().build() {
+		Ok(runtime) => runtime.block_on(work),
+		Err(error) => {
+			log::error(format_args!("cannot start the runtime: {error}"));
+			ExitCode::FAILURE
+		}
+	}
+}
+
+async fn healthcheck(config: Config) -> ExitCode {
+	match health::check(&config.http.local_authority()).await {
+		Ok(()) => ExitCode::SUCCESS,
+		Err(problem) => {
+			eprintln!("octarr healthcheck: {problem}");
+			ExitCode::FAILURE
+		}
+	}
+}
+
+/// A boot step that failed: said once, then the process ends.
+fn failed(problem: impl std::fmt::Display) -> ExitCode {
+	log::error(format_args!("{problem}"));
+	ExitCode::FAILURE
+}
+
+/// What ended the run.
+enum Ending {
+	/// SIGTERM, SIGINT or SIGHUP.
+	Signal,
+	/// The web process is gone for good: it failed before it ever answered.
+	Web(Outcome),
+}
+
+/// The exit code for a web process that failed at boot: its own, which is never 0.
+fn boot_failure(code: i32) -> ExitCode {
+	ExitCode::from(
+		u8::try_from(code)
+			.ok()
+			.filter(|code| *code != 0)
+			.unwrap_or(1),
+	)
+}
+
+async fn run(config: Config) -> ExitCode {
+	let config = Arc::new(config);
+	// What the shutdown runs last: each boot step that opens something adds how to close it
+	let last = LastSteps::new();
+
+	// ── Boot. In this order; a step that fails ends the process before the next one runs. ──
+
+	// 1. Signals, so one that arrives during the boot is not lost
+	let mut signals = match boot::Signals::install() {
+		Ok(signals) => signals,
+		Err(problem) => return failed(problem),
+	};
+
+	// 2. The metrics registry every later step registers its series in
+	let metrics = match boot::metrics() {
+		Ok(metrics) => metrics,
+		Err(problem) => return failed(problem),
+	};
+
+	// 3. (The database opens and migrates here, before anything can ask for it:
+	//    `config.storage.database_path`. Its close goes into `last`.)
+
+	// 4. The public listener. Bound before the web process starts, so a taken port stops the boot
+	//    before anything else runs.
+	let listener = match boot::listen(&config.http).await {
+		Ok(listener) => listener,
+		Err(problem) => return failed(problem),
+	};
+
+	// 5. The web process, with the secret of this boot
+	let secret = match boot::secret() {
+		Ok(secret) => secret,
+		Err(problem) => return failed(problem),
+	};
+	let mut web = boot::start_web(&config, &secret, metrics.web.clone());
+
+	// 6. Serve. Until the web process answers, pages get the engine's own 503.
+	log::info(format_args!(
+		"listening on http://{} (web process on 127.0.0.1:{})",
+		listener.local_addr().map_or_else(
+			|_| config.http.port.to_string(),
+			|address| address.to_string()
+		),
+		config.web.port
+	));
+	let mut serving = boot::serve(
+		listener,
+		Arc::clone(&config),
+		metrics,
+		&web,
+		axum::Router::new(),
+		Vec::new(),
+	);
+
+	// ── Run, until a signal or until the web process fails before it ever answered. ──
+
+	let ending = tokio::select! {
+		name = signals.next() => {
+			log::info(format_args!(
+				"{name} received: draining requests, then stopping the web process"
+			));
+			Ending::Signal
+		}
+		outcome = &mut web.supervised => Ending::Web(outcome.unwrap_or(Outcome::FailedAtBoot(1))),
+	};
+	let stopping = Instant::now();
+
+	// ── Shutdown. In this order, each step within its own bound (`shutdown`). ──
+
+	// 1. Stop accepting, and let the requests in flight finish while the web process still
+	//    answers them: it stays up, but one that ends now is not started again. A second signal
+	//    closes the requests now. Either way the step is over only when every connection has
+	//    ended, so nothing of a request is left when the web process is stopped.
+	serving.told.send_replace(Listening::Draining);
+	web.stop.send_replace(Stop::Draining);
+
+	tokio::select! {
+		_ = &mut serving.served => {}
+		name = signals.next() => {
+			log::warn(format_args!("{name} again: closing open requests now"));
+			serving.told.send_replace(Listening::Closing);
+			let _ = (&mut serving.served).await;
+		}
+	}
+
+	// 2. Stop the web process: SIGTERM and its own exit, or a kill on another signal. One deadline
+	//    (`STOP_WEB`) covers the wait, the kill and the reap.
+	let outcome = match ending {
+		Ending::Web(outcome) => outcome,
+		Ending::Signal => {
+			web.stop.send_replace(Stop::Graceful);
+
+			let stopped = tokio::select! {
+				outcome = &mut web.supervised => outcome,
+				_ = signals.next() => {
+					web.stop.send_replace(Stop::Now);
+					(&mut web.supervised).await
+				}
+			};
+
+			stopped.unwrap_or(Outcome::Stopped { clean: false })
+		}
+	};
+
+	// 3. The last steps: no request is open and the web process has exited, so what the boot
+	//    opened can close. (The database closes here.)
+	last.run(LAST_STEPS).await;
+
+	log::info(format_args!(
+		"stopped in {} ms",
+		stopping.elapsed().as_millis()
+	));
+
+	match outcome {
+		Outcome::Stopped { clean: true } => ExitCode::SUCCESS,
+		Outcome::Stopped { clean: false } => ExitCode::FAILURE,
+		Outcome::FailedAtBoot(code) => boot_failure(code),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_boot_failure_never_exits_with_success() {
+		assert_eq!(boot_failure(7), ExitCode::from(7));
+		assert_eq!(boot_failure(137), ExitCode::from(137));
+		assert_eq!(boot_failure(0), ExitCode::from(1));
+		assert_eq!(boot_failure(-1), ExitCode::from(1));
+		assert_eq!(boot_failure(256), ExitCode::from(1));
+	}
 }
