@@ -19,14 +19,18 @@
 //! goes to standard output, `<name> <base URL>`, and the process serves until it is killed.
 //!
 //! `radarr` and `prowlarr` entries work the same way, with a `RadarrState` and a `ProwlarrState`.
+//!
+//! `seerr` and `jellyfin` entries work the same way, with a `SeerrState` and a `JellyfinState`.
 
 use std::io::Write;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
+use octarr_mocks::jellyfin::{self, JellyfinState};
 use octarr_mocks::prowlarr::{self, ProwlarrState};
 use octarr_mocks::qbittorrent::{self, QBittorrentState};
 use octarr_mocks::radarr::{self, RadarrState};
+use octarr_mocks::seerr::{self, SeerrState};
 use octarr_mocks::sonarr::{self, SonarrState};
 use serde::Deserialize;
 
@@ -45,6 +49,8 @@ struct File {
 	qbittorrent: Option<Entry<QBittorrentState>>,
 	radarr: Option<Entry<RadarrState>>,
 	prowlarr: Option<Entry<ProwlarrState>>,
+	seerr: Option<Entry<SeerrState>>,
+	jellyfin: Option<Entry<JellyfinState>>,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -114,6 +120,30 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 		}
 		None => None,
 	};
+	let seerr = match file.seerr {
+		Some(entry) => {
+			let mut state = entry
+				.state
+				.unwrap_or_else(|| SeerrState::example(&entry.api_key));
+			state.api_key = entry.api_key;
+			let mock = seerr::start_on(entry.listen, state).await?;
+			lines.push(format!("seerr {}", mock.url()));
+			Some(mock)
+		}
+		None => None,
+	};
+	let jellyfin = match file.jellyfin {
+		Some(entry) => {
+			let mut state = entry
+				.state
+				.unwrap_or_else(|| JellyfinState::example(&entry.api_key));
+			state.api_key = entry.api_key;
+			let mock = jellyfin::start_on(entry.listen, state).await?;
+			lines.push(format!("jellyfin {}", mock.url()));
+			Some(mock)
+		}
+		None => None,
+	};
 
 	let mut out = std::io::stdout().lock();
 
@@ -127,6 +157,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 	std::future::pending::<()>().await;
 	drop((sonarr, qbittorrent));
 	drop((radarr, prowlarr));
+	drop((seerr, jellyfin));
 
 	Ok(())
 }

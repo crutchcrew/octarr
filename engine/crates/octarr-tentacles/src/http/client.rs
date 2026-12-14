@@ -86,6 +86,9 @@ pub enum Credential {
 	None,
 	/// `Authorization: Bearer <secret>`
 	Bearer(Secret),
+	/// `Authorization: MediaBrowser Token="<secret>"`, as Jellyfin reads it. The secret is the
+	/// token alone, so an error that echoes it is still scrubbed.
+	MediaBrowser(Secret),
 	/// The secret as the value of a header the app names, such as `X-Api-Key`.
 	Header {
 		/// The header's name, in lower case.
@@ -99,7 +102,9 @@ impl Credential {
 	fn secret(&self) -> Option<&Secret> {
 		match self {
 			Self::None => None,
-			Self::Bearer(secret) | Self::Header { value: secret, .. } => Some(secret),
+			Self::Bearer(secret)
+			| Self::MediaBrowser(secret)
+			| Self::Header { value: secret, .. } => Some(secret),
 		}
 	}
 
@@ -110,6 +115,13 @@ impl Credential {
 		let (name, text) = match self {
 			Self::None => return Ok(None),
 			Self::Bearer(secret) => (AUTHORIZATION, format!("Bearer {}", secret.expose())),
+			Self::MediaBrowser(secret) => (
+				AUTHORIZATION,
+				format!(
+					"MediaBrowser Token=\"{}\"",
+					percent_encoded(secret.expose())
+				),
+			),
 			Self::Header { name, value } => {
 				let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| UNUSABLE)?;
 				(name, value.expose().to_owned())
@@ -120,6 +132,20 @@ impl Credential {
 
 		Ok(Some((name, value)))
 	}
+}
+
+/// `text` with every byte outside the unreserved set of RFC 3986 percent-encoded. Jellyfin
+/// URL-decodes each value of its `Authorization` header, and a quote or a comma would end one.
+fn percent_encoded(text: &str) -> String {
+	text.bytes()
+		.map(|byte| {
+			if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+				char::from(byte).to_string()
+			} else {
+				format!("%{byte:02X}")
+			}
+		})
+		.collect()
 }
 
 /// Where one app is and how to reach it. The head builds this from its configuration: a tentacle

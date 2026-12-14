@@ -19,9 +19,11 @@
 #![recursion_limit = "256"]
 
 mod arr;
+pub mod jellyfin;
 pub mod prowlarr;
 pub mod qbittorrent;
 pub mod radarr;
+pub mod seerr;
 mod server;
 pub mod sonarr;
 
