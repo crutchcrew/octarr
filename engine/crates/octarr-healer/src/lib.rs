@@ -3,6 +3,8 @@
 // What the engine registers: the routes, the job, the page and the summary for Home
 mod service;
 
+pub mod media;
+pub mod sniff;
 pub mod state;
 pub mod titles;
 
