@@ -1,43 +1,8 @@
-# dependencies (bun install)
 node_modules
-
-# output
-out
 dist
-build
-*.tgz
-
-# next.js / fumadocs
-.next
-.source
-next-env.d.ts
-
-# code coverage
-coverage
-*.lcov
-
-# logs
-logs
-_.log
-report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
-
-# dotenv environment variable files
-.env
-.env.development.local
-.env.test.local
-.env.production.local
-.env.local
-
-# caches
 .cache
-.turbo
-*.tsbuildinfo
-
-# IntelliJ based IDEs
-.idea
-
-# Finder (MacOS) folder config
 .DS_Store
-
-# docs
-.*.md
+.astro
+.env
+.env.*
+!.env.example

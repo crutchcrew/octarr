@@ -1,0 +1,24 @@
+/*
+ * Design tokens. Every color role is written once with `light-dark(light, dark)`; the root's
+ * `color-scheme` (from `data-scheme` on <html>, or from the OS) resolves it, so the server renders the
+ * right scheme with no script.
+ */
+:root {
+	color-scheme: light dark;
+}
+:root[data-scheme='light'] {
+	color-scheme: light;
+}
+:root[data-scheme='dark'] {
+	color-scheme: dark;
+}
+
+@theme {
+	--color-background: light-dark(oklch(99% 0.003 260), oklch(17% 0.012 260));
+	--color-foreground: light-dark(oklch(22% 0.02 260), oklch(94% 0.008 260));
+	--color-muted: light-dark(oklch(96% 0.006 260), oklch(23% 0.014 260));
+	--color-muted-foreground: light-dark(oklch(48% 0.02 260), oklch(70% 0.016 260));
+	--color-border: light-dark(oklch(90% 0.008 260), oklch(30% 0.016 260));
+	--color-accent: light-dark(oklch(52% 0.19 285), oklch(72% 0.15 285));
+	--color-accent-foreground: light-dark(oklch(99% 0.003 260), oklch(17% 0.012 260));
+}

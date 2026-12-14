@@ -1,6 +1,8 @@
 # octarr
 
-One place to rule your *arr stack. Unify Jellyfin, Sonarr, Radarr, and friends.
+One place to rule your \*arr stack. Unify Jellyfin, Sonarr, Radarr, and friends.
 
-- [Architecture](./.docs/ARCHITECTURE.md)
-- [Testing guidelines](./.docs/TESTING.md)
+```sh
+bun install
+bun run dev      # http://localhost:7575
+```

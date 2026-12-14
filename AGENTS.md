@@ -1,1 +1,35 @@
-@.docs/TESTING.md
+# Agent guidance
+
+Rules for coding agents working in this repository.
+
+## Layout
+
+A Bun workspace with one lockfile at the root. `packages/app` is the server-rendered Astro app, run
+with Bun. `packages/ui` is the component library and the theme.
+
+## Checks
+
+Vite+ (`vp`) formats (oxfmt), lints (oxlint, type-aware) and runs cached tasks. Run these from the
+root before you call a change done:
+
+```sh
+bun run check   # type checks, then format and lint
+bun run test    # every package's unit tests
+bun run build   # the app build
+bun run fix     # formats and applies safe lint fixes; review the diff
+```
+
+## Rules
+
+- Follow the oxlint rules. Fix the code rather than silencing a rule. Where an ignore is
+  unavoidable, scope it to the line and leave a comment with it saying why:
+  `// oxlint-disable-next-line <rule> -- <why>`.
+- TypeScript on Bun. Import Bun's APIs from `'bun'` rather than the `Bun` global, and prefer them to
+  Node's.
+- Astro renders on the server. Interaction comes from custom elements, not from a UI framework.
+- Style with the theme tokens in `packages/ui/src/theme.css`, never raw colors.
+- Tests sit next to the code they test (`*.spec.ts`), on `bun:test`, with one top-level `describe`
+  per file. Write the act and assert steps inside each test, and create mocks inside the test that
+  uses them.
+- Comments explain why, not what, and start with a capital letter.
+- Keep documents about plans and design out of this repository.
