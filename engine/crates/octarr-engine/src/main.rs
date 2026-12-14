@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-use octarr_core::config::Config;
+use octarr_core::config::{Config, Launch};
 use octarr_core::log;
 use octarr_core::server::Listening;
 use octarr_core::supervisor::{Outcome, Stop};
@@ -27,9 +27,12 @@ use crate::shutdown::{LAST_STEPS, LastSteps};
 
 fn main() -> ExitCode {
 	match cli::parse(std::env::args().skip(1)) {
-		Command::Serve => with_config(|config| block_on(true, run(config))),
-		Command::Healthcheck => with_config(|config| block_on(false, healthcheck(config))),
-		Command::ConfigCheck => with_config(|_| ExitCode::SUCCESS),
+		Command::Serve(launch) => with_config(launch, |config| block_on(true, run(config))),
+		// The check only needs the port, which is the same however the engine was launched
+		Command::Healthcheck => {
+			with_config(Launch::Serve, |config| block_on(false, healthcheck(config)))
+		}
+		Command::ConfigCheck(launch) => with_config(launch, |_| ExitCode::SUCCESS),
 		Command::Version => print(&format!("octarr {}\n", boot::VERSION)),
 		Command::Help => print(cli::USAGE),
 		Command::Unknown(words) => {
@@ -48,8 +51,8 @@ fn print(text: &str) -> ExitCode {
 }
 
 /// Every command but the version and the help starts from a valid configuration.
-fn with_config(then: impl FnOnce(Config) -> ExitCode) -> ExitCode {
-	match Config::load() {
+fn with_config(launch: Launch, then: impl FnOnce(Config) -> ExitCode) -> ExitCode {
+	match Config::load(launch) {
 		Ok(config) => then(config),
 		Err(error) => {
 			eprintln!("{error}");

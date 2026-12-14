@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 
-import { FRAGMENT_HEADER, isFragment, markFragmentResponse } from './fragment'
+import { FRAGMENT_HEADER, isFragment, markFragmentResponse, signedOut } from './fragment'
 
 function request(headers: Record<string, string> = {}): Request {
 	return new Request('http://localhost/account/events', { headers })
@@ -31,5 +31,17 @@ describe('a fragment', () => {
 		expect(fragment.get('Vary')).toBe('Accept, Oc-Fragment')
 		expect(page.get('Cache-Control')).toBeNull()
 		expect(page.get('Vary')).toBe('Oc-Fragment')
+	})
+
+	it('is told the session ended with an empty 401, where a page goes back to sign in', async () => {
+		const fragment = signedOut(request({ [FRAGMENT_HEADER]: '1' }))
+		const page = signedOut(request())
+
+		expect(fragment.status).toBe(401)
+		expect(fragment.headers.get('Location')).toBeNull()
+		expect(fragment.headers.get('Cache-Control')).toBe('private, no-store')
+		expect(await fragment.text()).toBe('')
+		expect(page.status).toBe(303)
+		expect(page.headers.get('Location')).toBe('/login')
 	})
 })

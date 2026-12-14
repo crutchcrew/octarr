@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -21,9 +22,10 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::time::MissedTickBehavior;
 
-use super::{Change, Events, SESSIONS, TEST, TOKENS};
+use super::{Events, SESSIONS, Subscription, TEST, TOKENS};
 use crate::auth::routes::{admin_of, done};
 use crate::auth::{Auth, Principal, Session};
+use crate::log;
 use crate::metrics::{Counter, Gauge, RegisterError, Registry};
 use crate::server::RouteClass;
 
@@ -48,6 +50,10 @@ pub const DEFAULT_MAX_STREAMS: usize = 256;
 /// What a refused stream is told to wait before it asks again.
 pub const RETRY_AFTER_SECONDS: &str = "10";
 
+/// How long a check of the stream's session or token may take. One that takes longer, or fails,
+/// ends the stream: the client opens it again, and the gate checks it from the start.
+pub const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+
 const PING: &[u8] = b": ping\n\n";
 
 /// Why a stream ended, as `octarr_event_stream_closes_total` counts it.
@@ -57,10 +63,12 @@ enum Closed {
 	Client,
 	/// The client read too slowly and its queue filled up.
 	Overflow,
-	/// Its session or token ended: signed out, expired or revoked.
+	/// Its session or token ended (signed out, expired or revoked), or could not be checked.
 	Ended,
 	/// The engine is shutting down.
 	Shutdown,
+	/// The stream's task ended without saying why: it panicked, or the runtime dropped it.
+	Aborted,
 }
 
 impl Closed {
@@ -70,6 +78,7 @@ impl Closed {
 			Self::Overflow => "overflow",
 			Self::Ended => "ended",
 			Self::Shutdown => "shutdown",
+			Self::Aborted => "aborted",
 		}
 	}
 }
@@ -87,7 +96,7 @@ impl StreamMetrics {
 			open: registry.gauge("octarr_event_streams_open", "Event streams open now", [])?,
 			closed: registry.counter(
 				"octarr_event_stream_closes_total",
-				"Event streams that ended, by why: client, overflow, ended or shutdown",
+				"Event streams that ended, by why: client, overflow, ended, shutdown or aborted",
 				["reason"],
 			)?,
 		};
@@ -117,16 +126,26 @@ struct Inner {
 ///
 /// - **Who.** A request the gate let through with a session, or with an API token that has
 ///   `read`. Signed out, or with a token that opens nothing, the gate answers 401.
-/// - **On open** an event `hello` with `{"version": n}`, the version then.
-/// - **A change** is an event `change` with `{"topics": [...], "version": n}` on one line. The
-///   stream never carries HTML or data, and has no `retry:` line or event ids: after a break the
-///   client opens it again and fetches what it shows.
-/// - **The heartbeat** is a `: ping` comment every [`HEARTBEAT`].
+/// - **On open** the stream subscribes to the bus, then checks the session (or the token) once
+///   more, so one that ended after the gate looked gets 401 and nothing published in between is
+///   lost. Its first frame is an event `hello` with `{"version": n}`, the version as it
+///   subscribed; no change it already counts is sent after it.
+/// - **A change** is an event `change` with `{"topics": [...], "version": n}` on one line, the
+///   versions only ever growing. The stream never carries HTML or data, and has no `retry:` line
+///   or event ids: after a break the client opens it again and fetches what it shows.
+/// - **The heartbeat** is a `: ping` comment after [`HEARTBEAT`] with nothing else.
 /// - **The session** (or the token) is checked on every heartbeat, and at once when a change
 ///   names `core.sessions` or `core.tokens`, which is what signing out, a password change and a
 ///   revocation publish. A stream whose session or token ended is closed then: within the
 ///   coalescing window and one read for those, within a heartbeat for one that expired on its own.
+///   A check that fails, or takes longer than [`CHECK_TIMEOUT`], closes the stream too: a stream
+///   that can't be shown to be allowed isn't. A check gives way to shutdown and to the client
+///   leaving.
 /// - **A slow client** has [`QUEUE`] frames waiting for it at most. One more and its stream ends.
+/// - **Closing.** A stream the engine ends (the session ended, overflow, shutdown) sends nothing
+///   more, frames already queued included, and gives its place back at once. Every stream is
+///   counted in `octarr_event_stream_closes_total` as its body goes, by why: `aborted` when its
+///   task ended without saying.
 /// - **Limits.** [`PER_PRINCIPAL`] streams per session or token and a total, beyond which a new one is
 ///   answered 429 with `Retry-After`.
 /// - **Shutdown.** [`Events::close`] ends every stream at once and refuses new ones (503).
@@ -198,16 +217,33 @@ impl Streams {
 		})
 	}
 
-	/// Whether the stream's session is still open, or its token still good. A database that
-	/// doesn't answer keeps it open: the stream carries no data, and the next check asks again.
+	/// Whether the stream's session is still open, or its token still good. A check that fails
+	/// or takes longer than [`CHECK_TIMEOUT`] says no: a stream is only kept while it is known to
+	/// be its holder's.
 	async fn still_open(&self, principal: &Principal) -> bool {
 		let auth = &self.inner.auth;
+		let check = async {
+			match principal {
+				Principal::Session(session) => auth.session_is_open(session).await,
+				Principal::Token(grant) => auth.token_is_valid(&grant.id).await,
+			}
+		};
 
-		match principal {
-			Principal::Session(session) => auth.session_is_open(session).await,
-			Principal::Token(grant) => auth.token_is_valid(&grant.id).await,
+		match tokio::time::timeout(CHECK_TIMEOUT, check).await {
+			Ok(Ok(open)) => open,
+			Ok(Err(error)) => {
+				log::warn(format_args!(
+					"events: cannot check a stream's session, so it ends: {error}"
+				));
+				false
+			}
+			Err(_) => {
+				log::warn(format_args!(
+					"events: a stream's session took too long to check, so it ends"
+				));
+				false
+			}
 		}
-		.unwrap_or(true)
 	}
 
 	/// The stream, and the internal routes of the events page, for mounting behind the gate.
@@ -220,8 +256,8 @@ impl Streams {
 	}
 }
 
-/// One stream's place in the counts, given back when its body is dropped: when the connection
-/// lets go of the stream, not when the engine decided to end it.
+/// One stream's place in the counts, given back when the engine ends the stream or, when the
+/// client did, as the connection lets go of it.
 struct Slot {
 	streams: Streams,
 	holder: String,
@@ -244,10 +280,53 @@ impl Drop for Slot {
 	}
 }
 
-/// The response body: what the stream's task queued, until it lets go of the queue.
+/// What a stream's task and its body share.
+struct Life {
+	metrics: StreamMetrics,
+	/// The stream's place, until the engine ends the stream or the body goes.
+	slot: Mutex<Option<Slot>>,
+	/// Why the task ended the stream, once it did.
+	closed: Mutex<Option<Closed>>,
+	/// The engine ended the stream: what is still queued is not sent.
+	cut: AtomicBool,
+}
+
+impl Life {
+	fn new(slot: Slot, metrics: StreamMetrics) -> Self {
+		Self {
+			metrics,
+			slot: Mutex::new(Some(slot)),
+			closed: Mutex::new(None),
+			cut: AtomicBool::new(false),
+		}
+	}
+
+	/// The task ended the stream, for `closed`. Unless the client went away, the engine decided:
+	/// the place is given back now, not when a client that reads slowly or not at all gets to the
+	/// end of its queue, and the body sends nothing more.
+	fn end(&self, closed: Closed) {
+		lock(&self.closed).get_or_insert(closed);
+
+		if closed != Closed::Client {
+			// Before the task lets go of the queue, which is what wakes the body
+			self.cut.store(true, Ordering::Release);
+			drop(lock(&self.slot).take());
+		}
+	}
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+	// A poisoned lock only means a holder panicked between two plain updates
+	mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The response body: what the stream's task queued, until the task lets go of the queue or the
+/// engine cuts the stream. Whichever way it goes, the stream is counted as it is dropped.
 struct EventBody {
 	frames: mpsc::Receiver<Bytes>,
-	_slot: Slot,
+	life: Arc<Life>,
+	/// The task let go of the queue, or the stream was cut: the body came to its end.
+	finished: bool,
 }
 
 impl http_body::Body for EventBody {
@@ -258,9 +337,38 @@ impl http_body::Body for EventBody {
 		mut self: Pin<&mut Self>,
 		context: &mut Context<'_>,
 	) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
-		self.frames
-			.poll_recv(context)
-			.map(|frame| frame.map(|bytes| Ok(Frame::data(bytes))))
+		if self.life.cut.load(Ordering::Acquire) {
+			self.finished = true;
+			return Poll::Ready(None);
+		}
+
+		let frame = std::task::ready!(self.frames.poll_recv(context));
+
+		if frame.is_none() {
+			self.finished = true;
+		}
+
+		Poll::Ready(frame.map(|bytes| Ok(Frame::data(bytes))))
+	}
+
+	fn is_end_stream(&self) -> bool {
+		self.finished
+	}
+}
+
+impl Drop for EventBody {
+	fn drop(&mut self) {
+		// The task said why. When it didn't, the body tells: dropped before its end, the client
+		// went away; at its end, the task is gone without a word (a panic, or a runtime that
+		// dropped it)
+		let closed = (*lock(&self.life.closed)).unwrap_or(if self.finished {
+			Closed::Aborted
+		} else {
+			Closed::Client
+		});
+
+		self.life.metrics.closed.inc([closed.as_str()]);
+		drop(lock(&self.life.slot).take());
 	}
 }
 
@@ -282,13 +390,28 @@ fn retry_after(mut response: Response<Body>, seconds: &'static str) -> Response<
 
 /// `GET /api/v1/events`.
 async fn stream(State(streams): State<Streams>, request: Request) -> Response<Body> {
-	RouteClass::API.on(open_stream(&streams, &request))
+	let principal = Principal::of(request.extensions());
+	// The request is let go of before the wait: only who asked is needed
+	drop(request);
+
+	RouteClass::API.on(open_stream(&streams, principal).await)
 }
 
-fn open_stream(streams: &Streams, request: &Request) -> Response<Body> {
+fn shutting_down() -> Response<Body> {
+	retry_after(
+		json_answer(
+			StatusCode::SERVICE_UNAVAILABLE,
+			"shutting_down",
+			"octarr is stopping. Try again in a moment.",
+		),
+		"5",
+	)
+}
+
+async fn open_stream(streams: &Streams, principal: Option<Principal>) -> Response<Body> {
 	// The gate let nobody signed out this far, and a token only with `read`; one that got around
 	// it is told the same
-	let Some(principal) = Principal::of(request.extensions()) else {
+	let Some(principal) = principal else {
 		return json_answer(
 			StatusCode::UNAUTHORIZED,
 			"signed_out",
@@ -297,14 +420,7 @@ fn open_stream(streams: &Streams, request: &Request) -> Response<Body> {
 	};
 
 	if streams.events().is_closed() {
-		return retry_after(
-			json_answer(
-				StatusCode::SERVICE_UNAVAILABLE,
-				"shutting_down",
-				"octarr is stopping. Try again in a moment.",
-			),
-			"5",
-		);
+		return shutting_down();
 	}
 
 	let Some(slot) = streams.take(principal.key()) else {
@@ -318,7 +434,24 @@ fn open_stream(streams: &Streams, request: &Request) -> Response<Body> {
 		);
 	};
 
+	// Listening first, then the last look at the session: a sign-out or a revocation that lands
+	// between the gate's look and this one is either seen here or heard on the bus
 	let subscription = streams.events().subscribe();
+
+	if !streams.still_open(&principal).await {
+		return json_answer(
+			StatusCode::UNAUTHORIZED,
+			"signed_out",
+			crate::auth::SIGNED_OUT,
+		);
+	}
+
+	// Shutdown began while the session was checked: its end is not heard by a stream not yet
+	// started
+	if streams.events().is_closed() {
+		return shutting_down();
+	}
+
 	let (sender, frames) = mpsc::channel(QUEUE);
 	let hello = event(
 		"hello",
@@ -328,16 +461,20 @@ fn open_stream(streams: &Streams, request: &Request) -> Response<Body> {
 	// The queue is empty: the first frame always fits
 	let _ = sender.try_send(hello);
 
+	let life = Arc::new(Life::new(slot, streams.inner.metrics.clone()));
+
 	tokio::spawn(forward(
 		streams.clone(),
 		principal,
-		subscription.changes,
+		subscription,
 		sender,
+		Arc::clone(&life),
 	));
 
 	let mut response = Response::new(Body::new(EventBody {
 		frames,
-		_slot: slot,
+		life,
+		finished: false,
 	}));
 	let headers = response.headers_mut();
 	headers.insert(
@@ -350,13 +487,29 @@ fn open_stream(streams: &Streams, request: &Request) -> Response<Body> {
 	response
 }
 
-/// Moves changes and heartbeats into one stream's queue until the stream ends, and counts why it
+/// Checks the session again, as long as the stream is worth it: shutdown and a client that went
+/// away end the check, which is then not waited for. `None` while the session holds.
+async fn recheck(
+	streams: &Streams,
+	principal: &Principal,
+	sender: &mpsc::Sender<Bytes>,
+) -> Option<Closed> {
+	tokio::select! {
+		biased;
+		() = streams.events().closed() => Some(Closed::Shutdown),
+		() = sender.closed() => Some(Closed::Client),
+		open = streams.still_open(principal) => (!open).then_some(Closed::Ended),
+	}
+}
+
+/// Moves changes and heartbeats into one stream's queue until the stream ends, and says why it
 /// did. Dropping the queue's sender ends the response.
 async fn forward(
 	streams: Streams,
 	principal: Principal,
-	mut changes: tokio::sync::broadcast::Receiver<Change>,
+	mut subscription: Subscription,
 	sender: mpsc::Sender<Bytes>,
+	life: Arc<Life>,
 ) {
 	let mut heartbeat =
 		tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
@@ -374,12 +527,12 @@ async fn forward(
 			biased;
 			() = events.closed() => break Closed::Shutdown,
 			() = sender.closed() => break Closed::Client,
-			change = changes.recv() => match change {
+			change = subscription.next() => match change {
 				Ok(change) => {
 					let ending = change.topics.iter().any(|topic| topic == SESSIONS || topic == TOKENS);
 
-					if ending && !streams.still_open(&principal).await {
-						break Closed::Ended;
+					if ending && let Some(closed) = recheck(&streams, &principal, &sender).await {
+						break closed;
 					}
 
 					if let Some(closed) = send(event("change", &change.to_json())) {
@@ -391,8 +544,8 @@ async fn forward(
 				Err(RecvError::Closed) => break Closed::Shutdown,
 			},
 			_ = heartbeat.tick() => {
-				if !streams.still_open(&principal).await {
-					break Closed::Ended;
+				if let Some(closed) = recheck(&streams, &principal, &sender).await {
+					break closed;
 				}
 
 				if let Some(closed) = send(Bytes::from_static(PING)) {
@@ -402,7 +555,7 @@ async fn forward(
 		}
 	};
 
-	streams.inner.metrics.closed.inc([closed.as_str()]);
+	life.end(closed);
 }
 
 /// `POST /internal/events`: the version and how many streams are open, for the events page.
@@ -425,4 +578,47 @@ async fn publish_test(State(streams): State<Streams>, session: Option<Session>) 
 		}
 		Err(response) => response,
 	})
+}
+
+#[cfg(test)]
+mod tests {
+	use http_body_util::BodyExt as _;
+
+	use super::*;
+	use crate::auth::testing::ok;
+	use crate::metrics::Registry;
+
+	#[tokio::test]
+	async fn a_stream_whose_task_dies_without_a_word_is_counted_as_it_goes() {
+		let registry = Registry::new();
+		let life = Arc::new(Life {
+			metrics: ok(StreamMetrics::register(&registry)),
+			slot: Mutex::new(None),
+			closed: Mutex::new(None),
+			cut: AtomicBool::new(false),
+		});
+		let (sender, frames) = mpsc::channel::<Bytes>(QUEUE);
+		let mut body = EventBody {
+			frames,
+			life,
+			finished: false,
+		};
+
+		// The task holds the queue and panics with it, as a bug in it would
+		let task = tokio::spawn(async move {
+			let _sender = sender;
+			panic!("the stream's task broke");
+		});
+		let panicked = task.await.is_err();
+		let end = body.frame().await;
+		drop(body);
+
+		assert!(panicked);
+		assert!(end.is_none());
+		assert!(
+			registry
+				.render()
+				.contains("octarr_event_stream_closes_total{reason=\"aborted\"} 1\n")
+		);
+	}
 }

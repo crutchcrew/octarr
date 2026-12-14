@@ -5,10 +5,11 @@
 //! Scripts and styles come from octarr's own origin. Inline ones need the response's nonce: the
 //! engine makes one for each page it forwards, hands it to the web process in `X-Octarr-Nonce`,
 //! and names it in the policy of that response only. The page puts it on what it writes inline and
-//! in `<meta property="csp-nonce">`, where the component SDK finds it. Pages are never cached
-//! (`Cache-Control: private, no-store`), so a nonce is used once.
+//! in `<meta property="csp-nonce">`, where the component SDK finds it. Pages are never cached:
+//! every HTML response leaves with `Cache-Control: private, no-store`, whoever wrote it and
+//! whatever path it answered, so a nonce is used once.
 //!
-//! Development (`OCTARR_WEB_DEV=1`) relaxes what the development server needs, and nothing else:
+//! Development (`octarr dev`, [`crate::config::Launch::Dev`]) relaxes what the development server needs, and nothing else:
 //! - `style-src` allows inline styles, which Vite injects for every stylesheet a module imports;
 //!   with that, the nonce is left out, as a nonce would turn `'unsafe-inline'` off.
 //! - `connect-src` allows the server's reload socket, `ws://localhost:<web port>` and
@@ -123,7 +124,8 @@ fn is_html(headers: &HeaderMap) -> bool {
 
 /// Puts the policy on an HTML response, replacing the web process's: `page`, or the strictest one
 /// (no nonce, no hashes) for a page that came without its own. A policy that only reports is
-/// dropped too, as it could only be the web process's.
+/// dropped too, as it could only be the web process's. The page is marked never to be kept,
+/// whatever the web process said: a kept page would reuse its nonce.
 pub fn apply(headers: &mut HeaderMap, page: Option<&PagePolicy>) {
 	headers.remove(header::CONTENT_SECURITY_POLICY);
 	headers.remove(header::CONTENT_SECURITY_POLICY_REPORT_ONLY);
@@ -131,6 +133,11 @@ pub fn apply(headers: &mut HeaderMap, page: Option<&PagePolicy>) {
 	if !is_html(headers) {
 		return;
 	}
+
+	headers.insert(
+		header::CACHE_CONTROL,
+		HeaderValue::from_static("private, no-store"),
+	);
 
 	let policy = page.cloned().unwrap_or_default().header();
 
@@ -230,6 +237,38 @@ mod tests {
 		assert_eq!(policy(&page), Some(PagePolicy::default().header().as_str()));
 		assert_eq!(page.get(header::CONTENT_SECURITY_POLICY_REPORT_ONLY), None);
 		assert_eq!(policy(&json), None);
+	}
+
+	#[test]
+	fn a_page_is_never_kept_whatever_the_web_process_said() {
+		let mut page = html();
+		page.insert(
+			header::CACHE_CONTROL,
+			HeaderValue::from_static("public, max-age=31536000, immutable"),
+		);
+		let mut script = HeaderMap::new();
+		script.insert(
+			header::CONTENT_TYPE,
+			HeaderValue::from_static("text/javascript"),
+		);
+		script.insert(
+			header::CACHE_CONTROL,
+			HeaderValue::from_static("public, max-age=31536000, immutable"),
+		);
+
+		apply(&mut page, None);
+		apply(&mut script, None);
+
+		assert_eq!(
+			page.get(header::CACHE_CONTROL),
+			Some(&HeaderValue::from_static("private, no-store"))
+		);
+		assert_eq!(
+			script.get(header::CACHE_CONTROL),
+			Some(&HeaderValue::from_static(
+				"public, max-age=31536000, immutable"
+			))
+		);
 	}
 
 	#[test]

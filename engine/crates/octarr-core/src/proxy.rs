@@ -167,8 +167,8 @@ pub struct Forwarding<'a> {
 /// not missed.
 pub const EVENTS_VERSION_HEADER: &str = "x-octarr-events-version";
 
-/// Rewrites a client's request headers for the web process: hop-by-hop headers and everything
-/// only the engine may say out, then the forwarding headers and the secret in. Keeps `Host`,
+/// Rewrites a client's request headers for the web process: hop-by-hop headers, `Authorization`
+/// and everything only the engine may say out, then the forwarding headers and the secret in. Keeps `Host`,
 /// taking it from the target when an HTTP/2 client sent only `:authority`.
 pub fn forward_headers(
 	headers: &mut HeaderMap,
@@ -186,6 +186,10 @@ pub fn forward_headers(
 	for name in owned {
 		headers.remove(name);
 	}
+
+	// Credentials are the engine's to judge, and it has: the web process goes by the user header
+	// alone, and has no use for a token or a password a client sent
+	headers.remove(header::AUTHORIZATION);
 
 	join_cookies(headers)?;
 
@@ -597,6 +601,13 @@ pub fn unavailable(status: StatusCode) -> Response<Body> {
 		header::RETRY_AFTER,
 		HeaderValue::from_static(RETRY_AFTER_SECONDS),
 	);
+	// Its style is inline, so its policy names it, wherever the page is answered from
+	response
+		.extensions_mut()
+		.insert(crate::server::policy::PagePolicy {
+			style_hashes: vec![unavailable_style_hash()],
+			..crate::server::policy::PagePolicy::default()
+		});
 	response
 }
 

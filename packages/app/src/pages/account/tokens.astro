@@ -11,16 +11,23 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 
 import App from '#/layouts/app.astro'
 import { field, fields } from '#/lib/form'
+import { signedOut } from '#/lib/fragment'
 import { engine, type ApiToken } from '#/server/engine'
+import { revealOwner, reveals } from '#/server/reveal'
 
 import TokenRevoke from '#/components/token-revoke.astro'
 
 // API tokens are an admin's: what a script outside the browser signs in with under /api/v1/.
 // Everything here works with scripts off; with them, revoking asks in a dialog.
-if (Astro.locals.user?.role !== 'admin') {
+const { user } = Astro.locals
+
+if (user?.role !== 'admin') {
 	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
 	return new Response('Only an admin can open this page.\n', { status: 403 })
 }
+
+// A new token is shown on the page the form's redirect leads to, taken out as it is: see `reveal`
+const owner = revealOwner(user.id, Astro.cookies.get('octarr_session')?.value)
 
 /** How long a new token may live, in days; empty for until it is revoked. */
 const LIFETIMES = [
@@ -38,7 +45,10 @@ const ASK_FORM = 'token-revoke-ask'
 let error: string | null = null
 
 /** The token just made, shown this once. */
-let created: { id: string; token: string } | null = null
+let created: string | null = null
+
+/** The page was asked for a token already shown, or one this process no longer has. */
+let gone = false
 
 let revokedName: string | null = null
 
@@ -69,12 +79,15 @@ if (Astro.request.method === 'POST') {
 		})
 
 		if (outcome.ok) {
-			created = { id: outcome.id, token: outcome.token }
-			typed = { name: '', scopes: null, lifetime: DEFAULT_LIFETIME }
-		} else {
-			error = outcome.message
-			Astro.response.status = outcome.status
+			const key = reveals().put(owner, outcome.token)
+
+			// Reloading what comes next asks for a page again, never for a second token
+			// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+			return Astro.redirect(`/account/tokens?made=${encodeURIComponent(key)}`, 303)
 		}
+
+		error = outcome.message
+		Astro.response.status = outcome.status
 	} else if (intent === 'revoke') {
 		const outcome = await engine().revokeToken(Astro.request, { id: field(form, 'id') })
 
@@ -87,13 +100,20 @@ if (Astro.request.method === 'POST') {
 	}
 }
 
+const made = Astro.request.method === 'GET' ? Astro.url.searchParams.get('made') : null
+
+if (made !== null) {
+	created = reveals().take(owner, made) ?? null
+	gone = created === null
+}
+
 const listed = await engine().tokens(Astro.request)
 
 // A session that ended since the engine let the request through goes back to sign in
 if (!listed.ok) {
 	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
 	return listed.status === 401
-		? Astro.redirect('/login', 303)
+		? signedOut(Astro.request)
 		: new Response(`${listed.message}\n`, { status: listed.status })
 }
 
@@ -136,12 +156,18 @@ function day(milliseconds: number | null, none: string): string {
 			<Alert variant="success">Copy this token now. It won't be shown again.</Alert>
 			<Field>
 				<FieldLabel for="token-new">New token</FieldLabel>
-				<Input id="token-new" readonly value={created.token} class="font-mono" />
+				<Input id="token-new" readonly value={created} class="font-mono" />
 				<FieldDescription>
 					Send it as <code>Authorization: Bearer …</code> to <code>/api/v1/</code>.
 				</FieldDescription>
 			</Field>
 		</Card>
+	)}
+	{gone && (
+		<Alert variant="warning" class="max-w-2xl">
+			This token was shown once and can't be shown again. If you didn't copy it, revoke it and make
+			another.
+		</Alert>
 	)}
 	{confirming && (
 		<Card class="flex max-w-2xl flex-col gap-4" aria-labelledby="token-confirm-title">

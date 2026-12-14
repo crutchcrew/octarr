@@ -455,6 +455,21 @@ impl Engine {
 
 	/// The same in a directory the test has prepared: the engine's data is in its `data`.
 	fn start_in(dir: PathBuf, extra: &[(&'static str, &str)], command: Option<String>) -> Self {
+		Self::launch(dir, extra, command, &[])
+	}
+
+	/// `octarr dev` in a directory the test has prepared, the fake child as its development
+	/// server.
+	fn start_dev(dir: PathBuf, extra: &[(&'static str, &str)]) -> Self {
+		Self::launch(dir, extra, None, &["dev"])
+	}
+
+	fn launch(
+		dir: PathBuf,
+		extra: &[(&'static str, &str)],
+		command: Option<String>,
+		arguments: &[&str],
+	) -> Self {
 		let (port, web_port) = free_ports();
 		let mut settings = vec![
 			(FAKE_CHILD, "1".to_owned()),
@@ -484,6 +499,7 @@ impl Engine {
 			.open(dir.join("log"))
 			.unwrap_or_else(|e| panic!("{e}"));
 		let process = octarr(&settings)
+			.args(arguments)
 			.stdin(Stdio::null())
 			.stdout(log.try_clone().unwrap_or_else(|e| panic!("{e}")))
 			.stderr(log)
@@ -2311,7 +2327,7 @@ async fn a_development_server_gives_a_signed_out_visitor_its_modules_and_no_othe
 	std::os::unix::fs::symlink(&dir, dir.join("node_modules").join("app"))
 		.unwrap_or_else(|e| panic!("{e}"));
 
-	let engine = Engine::start_in(dir.clone(), &[("OCTARR_WEB_DEV", "1")], None);
+	let engine = Engine::start_dev(dir.clone(), &[]);
 	let client = client();
 	until_ready(&client, &engine).await;
 	let session = engine.session().map(str::to_owned);
@@ -2434,7 +2450,7 @@ async fn a_development_server_follows_no_link_out_of_its_workspace() {
 	)
 	.unwrap_or_else(|e| panic!("{e}"));
 
-	let engine = Engine::start_in(dir.clone(), &[("OCTARR_WEB_DEV", "1")], None);
+	let engine = Engine::start_dev(dir.clone(), &[]);
 	let client = client();
 	until_ready(&client, &engine).await;
 	let session = engine.session().map(str::to_owned);
@@ -2470,7 +2486,7 @@ async fn a_development_server_keeps_a_backup_made_after_the_start_under_a_module
 	let backups = dir.join("data").join("backups");
 	std::fs::create_dir_all(dir.join("src")).unwrap_or_else(|e| panic!("{e}"));
 
-	let engine = Engine::start_in(dir.clone(), &[("OCTARR_WEB_DEV", "1")], None);
+	let engine = Engine::start_dev(dir.clone(), &[]);
 	let client = client();
 	until_ready(&client, &engine).await;
 	let session = engine.session().map(str::to_owned);
@@ -2511,7 +2527,7 @@ async fn a_development_server_keeps_a_copy_of_the_database_under_a_modules_name(
 	let dir = scratch().canonicalize().unwrap_or_else(|e| panic!("{e}"));
 	std::fs::create_dir_all(dir.join("src")).unwrap_or_else(|e| panic!("{e}"));
 
-	let engine = Engine::start_in(dir.clone(), &[("OCTARR_WEB_DEV", "1")], None);
+	let engine = Engine::start_dev(dir.clone(), &[]);
 	let client = client();
 	until_ready(&client, &engine).await;
 	let session = engine.session().map(str::to_owned);
@@ -2560,14 +2576,12 @@ async fn a_development_server_keeps_the_database_whatever_it_is_called() {
 	std::fs::write(backups.join("monday.copy"), "SQLite format 3\0 of a backup")
 		.unwrap_or_else(|e| panic!("{e}"));
 
-	let engine = Engine::start_in(
+	let engine = Engine::start_dev(
 		dir.clone(),
 		&[
-			("OCTARR_WEB_DEV", "1"),
 			("OCTARR_DATABASE_PATH", &database.display().to_string()),
 			("OCTARR_BACKUP_DIR", &backups.display().to_string()),
 		],
-		None,
 	);
 	let client = client();
 	until_ready(&client, &engine).await;
@@ -2646,11 +2660,10 @@ async fn escapes_that_spell_no_text_never_reach_the_web_process() {
 }
 
 #[test]
-fn the_development_switch_is_refused_where_strangers_could_reach_the_source() {
+fn development_is_refused_where_strangers_could_reach_the_source() {
 	let dir = scratch();
 	let settings = |extra: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
 		[
-			("OCTARR_WEB_DEV", "1"),
 			("OCTARR_WEB_COMMAND", "true"),
 			("OCTARR_WEB_DIR", &dir.display().to_string()),
 			("OCTARR_DATA_DIR", &dir.join("data").display().to_string()),
@@ -2662,7 +2675,7 @@ fn the_development_switch_is_refused_where_strangers_could_reach_the_source() {
 	};
 
 	let allowed = octarr(&settings(&[]))
-		.args(["config", "check"])
+		.args(["dev", "config", "check"])
 		.output()
 		.unwrap_or_else(|e| panic!("{e}"));
 	assert_eq!(allowed.status.code(), Some(0), "{allowed:?}");
@@ -2670,19 +2683,19 @@ fn the_development_switch_is_refused_where_strangers_could_reach_the_source() {
 	for (extra, said) in [
 		(
 			("OCTARR_HOST", "0.0.0.0"),
-			"OCTARR_WEB_DEV: needs OCTARR_HOST to be a loopback address, and it is \"0.0.0.0\"",
+			"octarr dev: needs OCTARR_HOST to be a loopback address, and it is \"0.0.0.0\"",
 		),
 		(
 			("OCTARR_TRUST_PROXY", "10.0.0.2"),
-			"OCTARR_WEB_DEV: can't be set together with OCTARR_TRUST_PROXY",
+			"octarr dev: can't be set together with OCTARR_TRUST_PROXY",
 		),
 		(
 			("OCTARR_WEB_COMMAND", "bun src/start.ts"),
-			"OCTARR_WEB_DEV: is for a development server, and the web process is the built app",
+			"octarr dev: is for a development server, and the web process is the built app",
 		),
 	] {
 		// Serving refuses as the check does, before it opens or starts anything
-		for arguments in [&["config", "check"][..], &[]] {
+		for arguments in [&["dev", "config", "check"][..], &["dev"]] {
 			let refused = octarr(&settings(&[extra]))
 				.args(arguments)
 				.output()
@@ -2695,6 +2708,21 @@ fn the_development_switch_is_refused_where_strangers_could_reach_the_source() {
 				"{extra:?}: {output}"
 			);
 		}
+	}
+
+	// A setting can't turn development on: wrapped around a release, it is refused
+	for arguments in [&["config", "check"][..], &[]] {
+		let refused = octarr(&settings(&[("OCTARR_WEB_DEV", "1")]))
+			.args(arguments)
+			.output()
+			.unwrap_or_else(|e| panic!("{e}"));
+		let output = String::from_utf8_lossy(&refused.stderr).into_owned();
+
+		assert_eq!(refused.status.code(), Some(1), "{arguments:?}: {output}");
+		assert!(
+			output.contains("OCTARR_WEB_DEV: is read by nothing"),
+			"{arguments:?}: {output}"
+		);
 	}
 
 	assert!(!dir.join("data").exists());

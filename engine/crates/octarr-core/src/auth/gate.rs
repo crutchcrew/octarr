@@ -43,7 +43,7 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 
-use super::bearer::{bearer, is_api_v1};
+use super::bearer::{bearer, has_api_token, is_api_v1, token_out_of_place};
 use super::canonical::{is_canonical, page_of};
 use super::cookies::{self, SESSION_COOKIE};
 use super::next_path::{safe_next_path, sign_in_path};
@@ -395,6 +395,14 @@ pub async fn gate(State(auth): State<Auth>, mut request: Request, next: Next) ->
 	// A script with an API token, judged by the token alone ([`super::bearer`])
 	if is_api_v1(&path) && request.headers().contains_key(header::AUTHORIZATION) {
 		return private(RouteClass::API.on(bearer(&auth, peer, request, next).await));
+	}
+
+	// Anywhere else a token is no credential. Beside a session it would seem to be one while the
+	// session did the acting, so the two together are refused
+	if has_api_token(request.headers())
+		&& cookies::read(request.headers(), SESSION_COOKIE).is_some()
+	{
+		return private(RouteClass::API.on(token_out_of_place()));
 	}
 
 	// 3. Where a write came from, before any session work: a cross-site post never gets to act as

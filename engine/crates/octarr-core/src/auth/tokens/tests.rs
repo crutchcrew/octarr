@@ -155,40 +155,52 @@ fn a_secret_is_judged_against_its_own_token_only() {
 			role: Role::Admin,
 		},
 	};
-	let stored = |expires_at: Option<i64>, revoked_at: Option<i64>| {
-		Some(Stored {
-			secret_hash: hash_token("the-secret"),
-			grant: grant.clone(),
-			last_used_at: None,
-			expires_at,
-			revoked_at,
-		})
+	let stored = |expires_at: Option<i64>, revoked_at: Option<i64>| Stored {
+		grant: grant.clone(),
+		last_used_at: None,
+		expires_at,
+		revoked_at,
 	};
+	let hash = hash_token("the-secret");
 
+	assert!(hash_matches(Some(&hash), &hash_token("the-secret")));
+	assert!(!hash_matches(Some(&hash), &hash_token("another")));
+	assert!(!hash_matches(None, &hash_token("the-secret")));
+	assert!(!hash_matches(None, &hash_token("")));
 	assert_eq!(
-		judge(stored(None, None), "the-secret", NOW),
+		judge(stored(None, None), NOW),
 		Checked::Granted(grant.clone())
 	);
 	assert_eq!(
-		judge(stored(Some(NOW + 1), None), "the-secret", NOW),
+		judge(stored(Some(NOW + 1), None), NOW),
 		Checked::Granted(grant.clone())
 	);
-	assert_eq!(judge(stored(None, None), "another", NOW), Checked::Unknown);
-	assert_eq!(judge(None, "the-secret", NOW), Checked::Unknown);
-	assert_eq!(judge(None, "", NOW), Checked::Unknown);
-	assert_eq!(
-		judge(stored(Some(NOW), None), "the-secret", NOW),
-		Checked::Expired
-	);
-	assert_eq!(
-		judge(stored(None, Some(NOW - 1)), "the-secret", NOW),
-		Checked::Revoked
-	);
-	// Whether a token ended is only told to whoever holds it
-	assert_eq!(
-		judge(stored(Some(NOW), Some(NOW - 1)), "another", NOW),
-		Checked::Unknown
-	);
+	assert_eq!(judge(stored(Some(NOW), None), NOW), Checked::Expired);
+	assert_eq!(judge(stored(None, Some(NOW - 1)), NOW), Checked::Revoked);
+}
+
+#[tokio::test]
+async fn nothing_but_the_hash_is_read_until_the_secret_matches() {
+	let bench = bench().await;
+	let (_, minted) = token(&bench, &["read"]).await;
+	let id = minted.id.clone();
+	// A row whose other columns can't be read: reading them is an error a guess would see
+	ok(bench
+		.db
+		.write(move |tx| {
+			tx.execute("UPDATE api_tokens SET scopes = '' WHERE id = ?1", [id])?;
+
+			Ok::<_, DbError>(())
+		})
+		.await);
+	let (id, secret) = parse(minted.token.expose()).unwrap_or(("", ""));
+	let wrong = format!("{PREFIX}{id}_{}", "A".repeat(secret.len()));
+
+	let guessed = bench.auth.check_token(&wrong).await;
+	let held = bench.auth.check_token(minted.token.expose()).await;
+
+	assert!(matches!(guessed, Ok(Checked::Unknown)), "{guessed:?}");
+	assert!(held.is_err(), "{held:?}");
 }
 
 #[tokio::test]
@@ -575,12 +587,112 @@ async fn a_token_opens_nothing_outside_api_v1() {
 		.await;
 	assert_eq!(answer.status, StatusCode::NOT_FOUND);
 
-	// A path that only looks like it
+	// Paths that only look like it, `/api/v1` itself among them
+	for path in ["/api/v1things", "/api/v1"] {
+		let answer = site.send(get(path).header("authorization", &auth)).await;
+		assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{path}");
+		assert_eq!(answer.json().get("code"), None, "{path}");
+	}
+}
+
+#[tokio::test]
+async fn a_token_beside_a_session_where_tokens_dont_work_is_refused() {
+	let site = site().await;
+	let (opened, minted) = token(&site.bench, &["read"]).await;
+	let cookie = session_cookie(&opened.token);
+	let send = async |path: &str, authorization: &str| {
+		site.send(
+			get(path)
+				.header("cookie", &cookie)
+				.header("authorization", authorization),
+		)
+		.await
+	};
+
+	let page = send("/account", &bearer(minted.token.expose())).await;
+	let bare = send("/api/v1", &bearer(minted.token.expose())).await;
+	let other = send("/account", "Basic YWxleDpwYXNz").await;
+	let under = send("/api/v1/things", &bearer(minted.token.expose())).await;
+
+	assert_eq!(page.status, StatusCode::BAD_REQUEST);
+	assert_eq!(code(&page), json!("token_out_of_place"));
+	assert_eq!(bare.status, StatusCode::BAD_REQUEST);
+	// What isn't an API token is no business of the gate's
+	assert_ne!(other.status, StatusCode::BAD_REQUEST);
+	assert_eq!(under.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn failed_tokens_from_one_ipv6_network_share_their_count() {
+	let site = site().await;
+	let (_, minted) = token(&site.bench, &["read"]).await;
+	let send = async |peer: &str, token: &str| {
+		site.send_from(
+			peer,
+			ok(get("/api/v1/things")
+				.header("authorization", bearer(token))
+				.body(axum::body::Body::empty())),
+		)
+		.await
+	};
+
+	// Each failure from an address of its own, all in one /56
+	for host in 0..crate::auth::attempts::MAX_FAILURES {
+		assert_eq!(
+			send(&format!("2001:db8:0:{host:x}::1"), "oct_wrong")
+				.await
+				.status,
+			StatusCode::UNAUTHORIZED
+		);
+	}
+
+	let inside = send("2001:db8:0:ff::2", minted.token.expose()).await;
+	let outside = send("2001:db8:0:100::1", minted.token.expose()).await;
+
+	assert_eq!(inside.status, StatusCode::TOO_MANY_REQUESTS);
+	assert_eq!(outside.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn checks_sent_together_cant_all_slip_past_the_limit() {
+	let site = site().await;
+	let address = "203.0.113.9".to_owned();
+	// Checks that have begun and not yet ended, as slow lookups leave them
+	let held: Vec<_> = (0..crate::auth::attempts::MAX_FAILURES)
+		.filter_map(|_| {
+			site.bench
+				.auth
+				.inner
+				.token_attempts
+				.reserve(crate::auth::bearer::ATTEMPTS_KEY, &address, NOW)
+				.ok()
+		})
+		.collect();
+	let (_, minted) = token(&site.bench, &["read"]).await;
+
 	let answer = site
-		.send(get("/api/v1things").header("authorization", &auth))
+		.send_from(
+			&address,
+			ok(get("/api/v1/things")
+				.header("authorization", bearer(minted.token.expose()))
+				.body(axum::body::Body::empty())),
+		)
 		.await;
-	assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
-	assert_eq!(answer.json().get("code"), None);
+	let reserved = held.len();
+	drop(held);
+	let after = site
+		.send_from(
+			&address,
+			ok(get("/api/v1/things")
+				.header("authorization", bearer(minted.token.expose()))
+				.body(axum::body::Body::empty())),
+		)
+		.await;
+
+	assert_eq!(reserved, crate::auth::attempts::MAX_FAILURES);
+	assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
+	// Checks that end without a verdict, as cancelled requests do, count for nothing
+	assert_eq!(after.status, StatusCode::OK);
 }
 
 #[tokio::test]

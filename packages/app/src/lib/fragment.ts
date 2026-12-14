@@ -21,3 +21,21 @@ export function markFragmentResponse(request: Request, headers: Headers): void {
 		headers.set('Cache-Control', 'private, no-store')
 	}
 }
+
+/**
+ * The answer for a session that ended after the engine let the request through. A page goes back
+ * to sign in. A live region's fetch gets an empty 401, as the engine gives one: a redirect would
+ * hand the region the sign-in page to swap in, where a 401 tells it the session ended.
+ */
+export function signedOut(request: Request): Response {
+	// The middleware says it differs by the fragment header, as it does for every page
+	const headers = new Headers({ 'Cache-Control': 'private, no-store' })
+
+	if (isFragment(request)) {
+		return new Response(null, { status: 401, headers })
+	}
+
+	headers.set('Location', '/login')
+
+	return new Response(null, { status: 303, headers })
+}

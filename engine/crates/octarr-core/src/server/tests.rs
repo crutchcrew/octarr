@@ -377,6 +377,37 @@ async fn a_request_for_the_web_process_gets_the_engines_page_while_it_is_down() 
 }
 
 #[tokio::test]
+async fn the_page_for_a_web_process_that_cant_be_reached_keeps_its_own_policy() {
+	// Ready, with nothing listening: every forwarded request comes back as the engine's 502 page,
+	// an asset's among them, which passes the gate without a session
+	let door = door(&[], WebStatus::Ready, Vec::new()).await;
+
+	for path in ["/setup", "/_astro/page.js"] {
+		let (response, body) = door.get(path, STRANGER).await;
+		let style = body
+			.split_once("<style>")
+			.and_then(|(_, rest)| rest.split_once("</style>"))
+			.map_or("", |(style, _)| style);
+		let policy = header(&response, "content-security-policy").unwrap_or_default();
+
+		assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{path}");
+		assert!(
+			policy.contains(&format!(
+				"style-src 'self' {};",
+				super::policy::hash_source(style)
+			)),
+			"{path}: {policy}"
+		);
+		assert!(!policy.contains("nonce"), "{path}: {policy}");
+		assert_eq!(
+			header(&response, "cache-control"),
+			Some("private, no-store"),
+			"{path}"
+		);
+	}
+}
+
+#[tokio::test]
 async fn requests_are_counted_by_route_class_and_status_class_never_by_path() {
 	let door = door(&[], WebStatus::Starting, Vec::new()).await;
 

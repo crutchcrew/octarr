@@ -693,3 +693,38 @@ fn the_wait_is_said_in_whole_minutes_rounded_up() {
 		);
 	}
 }
+
+#[tokio::test]
+async fn what_follows_a_commit_happens_when_the_caller_stops_waiting() {
+	let bench = bench().await;
+	let opened = bench.set_up().await;
+	let mut subscription = bench.auth.events().subscribe();
+	let (release, hold) = std::sync::mpsc::channel::<()>();
+	let id = opened.session.id.clone();
+	let write = bench.auth.write_then(
+		move |tx| {
+			// Under way when the caller gives up, and committed after
+			let _ = hold.recv();
+			Ok(sessions::revoke(tx, &id)?)
+		},
+		|auth, revoked| {
+			if *revoked {
+				auth.sessions_changed();
+			}
+		},
+	);
+
+	// A request whose client hung up: its future is dropped mid-write
+	let gave_up = tokio::time::timeout(Duration::from_millis(50), write)
+		.await
+		.is_err();
+	ok(release.send(()));
+	let heard = tokio::time::timeout(Duration::from_secs(5), subscription.next()).await;
+
+	assert!(gave_up);
+	assert!(
+		matches!(&heard, Ok(Ok(change)) if change.topics == [events::SESSIONS]),
+		"{heard:?}"
+	);
+	assert!(!ok(bench.auth.session_is_open(&opened.session).await));
+}

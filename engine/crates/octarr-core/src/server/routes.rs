@@ -227,13 +227,7 @@ async fn proxy(State(door): State<Arc<FrontDoor>>, request: Request) -> Response
 	}
 
 	if !door.web_ready() {
-		let mut response = proxy::unavailable(StatusCode::SERVICE_UNAVAILABLE);
-		response.extensions_mut().insert(PagePolicy {
-			style_hashes: vec![proxy::unavailable_style_hash()],
-			..PagePolicy::default()
-		});
-
-		return RouteClass::WEB.on(response);
+		return RouteClass::WEB.on(proxy::unavailable(StatusCode::SERVICE_UNAVAILABLE));
 	}
 
 	// The gate put both there. A request that came around it (only a test can make that) is
@@ -270,7 +264,11 @@ async fn proxy(State(door): State<Arc<FrontDoor>>, request: Request) -> Response
 		.upstream
 		.forward_with(request, &address, proto, user.as_deref(), &engine)
 		.await;
-	response.extensions_mut().insert(page);
+
+	// The engine's own page in the web process's place (it could not be reached) has its own
+	if response.extensions().get::<PagePolicy>().is_none() {
+		response.extensions_mut().insert(page);
+	}
 
 	RouteClass::WEB.on(response)
 }

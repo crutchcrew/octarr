@@ -163,6 +163,37 @@ test.describe('events', () => {
 		await context.close()
 	})
 
+	test('a change made before the stream opens still reaches the page', async ({ page }) => {
+		await signIn(page)
+
+		// The stream is held until the change is made: the page was drawn before it, and its
+		// stream opens after it, so no `change` event ever tells the page
+		const held = Promise.withResolvers<boolean>()
+
+		await page.route('**/api/v1/events', async (route) => {
+			await held.promise
+			await route.continue()
+		})
+		await page.goto('/account/events')
+		const version = page.locator('[data-version]')
+		const drawn = Number(await version.textContent())
+
+		const said = await page.evaluate(async () => {
+			const response = await fetch('/account/events', { method: 'POST' })
+
+			return response.text()
+		})
+
+		const published = Number(
+			/Published core\.test as version (?<version>\d+)\./u.exec(said)?.groups?.version,
+		)
+
+		expect(published).toBeGreaterThan(drawn)
+		await expect(version).toHaveText(`${drawn}`)
+		held.resolve(true)
+		await expect(version).toHaveText(`${published}`)
+	})
+
 	test('a fragment is the region alone, never kept', async ({ page }) => {
 		await signIn(page)
 

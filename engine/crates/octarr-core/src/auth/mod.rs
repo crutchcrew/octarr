@@ -208,7 +208,7 @@ pub struct Options {
 	pub setup_code: SetupCode,
 	/// What a password hash costs.
 	pub cost: Cost,
-	/// `OCTARR_WEB_DEV`: the web process is a development server, whose modules are open to
+	/// `octarr dev`: the web process is a development server, whose modules are open to
 	/// anyone like the built assets are, and nothing else it would serve.
 	pub web_dev: Option<DevServer>,
 	/// Where a session that opens or ends is told (`core.sessions`), and a token that is made
@@ -295,6 +295,30 @@ impl Auth {
 	/// Tells the bus a session opened or ended. Event streams check theirs when they hear it.
 	pub(crate) fn sessions_changed(&self) {
 		self.inner.options.events.publish([events::SESSIONS]);
+	}
+
+	/// Writes, then does `after` once the write committed, both in a task of their own. A request
+	/// whose client hung up stops waiting, and its future is dropped; the write commits all the
+	/// same, and what must follow it (telling the event streams that a session or a token ended)
+	/// still does.
+	pub(crate) async fn write_then<T>(
+		&self,
+		write: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, AuthError> + Send + 'static,
+		after: impl FnOnce(&Self, &T) + Send + 'static,
+	) -> Result<T, AuthError>
+	where
+		T: Send + 'static,
+	{
+		let auth = self.clone();
+		let task = tokio::spawn(async move {
+			let written = auth.db().write(write).await?;
+			after(&auth, &written);
+
+			Ok(written)
+		});
+
+		task.await
+			.map_err(|error| AuthError::Task(error.to_string()))?
 	}
 
 	pub(crate) fn options(&self) -> &Options {
@@ -527,21 +551,23 @@ impl Auth {
 		// sign-out of the other devices: a second change or a sign-in running at the same moment
 		// can't get between.
 		let changed = self
-			.db()
-			.write(move |tx| {
-				if !users::replace_password_hash(tx, user_id, stored.as_deref(), &hash)? {
-					return Ok::<_, AuthError>(false);
-				}
+			.write_then(
+				move |tx| {
+					if !users::replace_password_hash(tx, user_id, stored.as_deref(), &hash)? {
+						return Ok(false);
+					}
 
-				sessions::revoke_others(tx, user_id, &keep)?;
+					sessions::revoke_others(tx, user_id, &keep)?;
 
-				Ok(true)
-			})
+					Ok(true)
+				},
+				|auth, changed| {
+					if *changed {
+						auth.sessions_changed();
+					}
+				},
+			)
 			.await?;
-
-		if changed {
-			self.sessions_changed();
-		}
 
 		Ok(if changed {
 			Ok(())
@@ -557,14 +583,15 @@ impl Auth {
 	pub async fn sign_out(&self, session_id: &str) -> Result<(), AuthError> {
 		let id = session_id.to_owned();
 
-		let revoked = self
-			.db()
-			.write(move |tx| Ok::<_, AuthError>(sessions::revoke(tx, &id)?))
-			.await?;
-
-		if revoked {
-			self.sessions_changed();
-		}
+		self.write_then(
+			move |tx| Ok(sessions::revoke(tx, &id)?),
+			|auth, revoked| {
+				if *revoked {
+					auth.sessions_changed();
+				}
+			},
+		)
+		.await?;
 
 		Ok(())
 	}

@@ -143,23 +143,23 @@ impl Shared {
 
 	/// Sends what gathered, as one change.
 	fn flush(&self) {
-		let change = {
-			let mut pending = self.pending();
-			pending.scheduled = false;
+		let mut pending = self.pending();
+		pending.scheduled = false;
 
-			if pending.topics.is_empty() {
-				return;
-			}
+		if pending.topics.is_empty() {
+			return;
+		}
 
-			Change {
-				topics: std::mem::take(&mut pending.topics).into_iter().collect(),
-				// Read under the lock the publishers bump it under: no publish of these topics is
-				// newer than this
-				version: self.version.load(Ordering::Acquire),
-			}
+		let change = Change {
+			topics: std::mem::take(&mut pending.topics).into_iter().collect(),
+			// Read under the lock the publishers bump it under: no publish of these topics is
+			// newer than this
+			version: self.version.load(Ordering::Acquire),
 		};
 
-		// Nobody listening is no failure: the change is for whoever is
+		// Sent under the same lock, which a send never waits on: two flushes can't overtake each
+		// other on the way out, so a listener never hears a version go back. Nobody listening is
+		// no failure: the change is for whoever is
 		let _ = self.changes.send(change);
 	}
 }
@@ -182,9 +182,23 @@ impl fmt::Debug for Events {
 #[derive(Debug)]
 pub struct Subscription {
 	pub changes: broadcast::Receiver<Change>,
-	/// The version when it subscribed. A change it receives may carry this version too, when its
-	/// publish was still gathering.
+	/// The version when it subscribed. The changes come with growing versions. One may carry this
+	/// version or an older one, when its publishes were still gathering as it subscribed: what it
+	/// says is already counted here, and [`Subscription::next`] passes it by.
 	pub version: u64,
+}
+
+impl Subscription {
+	/// The next change newer than the version it subscribed at.
+	pub async fn next(&mut self) -> Result<Change, broadcast::error::RecvError> {
+		loop {
+			let change = self.changes.recv().await?;
+
+			if change.version > self.version {
+				return Ok(change);
+			}
+		}
+	}
 }
 
 impl Events {
@@ -263,8 +277,10 @@ impl Events {
 	/// Listens from now on.
 	#[must_use]
 	pub fn subscribe(&self) -> Subscription {
-		// Subscribed first, so no change between the two is missed: at worst one is heard that
-		// the version already counts
+		// Under the lock changes leave by: no change can leave between the two, so every change
+		// after this one is heard, and its version is above the one read here unless it only
+		// carries publishes this version counts already
+		let _pending = self.shared.pending();
 		let changes = self.shared.changes.subscribe();
 
 		Subscription {

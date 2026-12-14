@@ -125,6 +125,42 @@ fn publishing_outside_a_runtime_sends_at_once() {
 }
 
 #[test]
+fn versions_never_go_back_however_publishes_race() {
+	let events = Events::new(0);
+	let mut subscription = events.subscribe();
+	let publishers: Vec<_> = (0..8)
+		.map(|_| {
+			let events = events.clone();
+
+			// Outside a runtime every publish flushes at once, from its own thread
+			std::thread::spawn(move || {
+				for _ in 0..500 {
+					events.publish(["downloads"]);
+				}
+			})
+		})
+		.collect();
+	let mut seen = Vec::new();
+
+	loop {
+		match subscription.changes.try_recv() {
+			Ok(change) => seen.push(change.version),
+			// Changes this reader was too slow for: the order of the rest is what counts
+			Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+			Err(_) if publishers.iter().all(std::thread::JoinHandle::is_finished) => break,
+			Err(_) => std::thread::yield_now(),
+		}
+	}
+
+	for publisher in publishers {
+		ok(publisher.join().map_err(|_| "a publisher panicked"));
+	}
+
+	assert_ne!(seen.len(), 0);
+	assert!(seen.windows(2).all(|pair| pair[0] < pair[1]), "{seen:?}");
+}
+
+#[test]
 fn a_change_is_one_line_of_json() {
 	let change = Change {
 		topics: vec!["downloads".to_owned(), "healer.incidents".to_owned()],
@@ -314,10 +350,11 @@ async fn signing_out_ends_the_stream_within_the_window() {
 
 	assert_eq!(end, None);
 	assert!(started.elapsed() < SOON, "{:?}", started.elapsed());
-	assert!(live.metric("octarr_event_stream_closes_total{reason=\"ended\"} 1\n"));
-	// The place is the connection's until it lets go of the body
-	drop(body);
+	// The place is given back as the engine ends the stream, before the connection lets go
 	assert!(live.metric("octarr_event_streams_open 0\n"));
+	// The stream is counted as its body goes
+	drop(body);
+	assert!(live.metric("octarr_event_stream_closes_total{reason=\"ended\"} 1\n"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -347,19 +384,14 @@ async fn a_client_that_reads_nothing_is_closed_once_its_queue_is_full() {
 		tokio::time::sleep(COALESCE * 2).await;
 	}
 
-	let mut frames = Vec::new();
+	// The place is free before the client reads a thing, and what was queued is not sent: the
+	// client opens the stream again and fetches what it shows
+	let open = live.streams.open();
+	let first = frame(&mut body, SOON).await;
+	drop(body);
 
-	while let Some(text) = frame(&mut body, SOON).await {
-		frames.push(text);
-	}
-
-	// The hello and the changes that fitted, then the end
-	assert_eq!(frames.len(), QUEUE);
-	assert!(
-		frames
-			.first()
-			.is_some_and(|text| text.starts_with("event: hello"))
-	);
+	assert_eq!(open, 0);
+	assert_eq!(first, None);
 	assert!(live.metric("octarr_event_stream_closes_total{reason=\"overflow\"} 1\n"));
 }
 
@@ -421,8 +453,12 @@ async fn closing_the_bus_ends_every_stream_at_once_and_refuses_new_ones() {
 	);
 	let refused = live.open().await;
 
+	let open = live.streams.open();
+	drop((first, second));
+
 	assert_eq!(ended, (None, None));
 	assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+	assert_eq!(open, 0);
 	assert!(live.metric("octarr_event_stream_closes_total{reason=\"shutdown\"} 2\n"));
 }
 
@@ -432,8 +468,74 @@ async fn a_client_that_goes_away_gives_its_place_back() {
 	let body = live.open().await.into_body();
 
 	drop(body);
+	// Counted as the body goes, before the stream's task has run again
+	let counted = live.metric("octarr_event_stream_closes_total{reason=\"client\"} 1\n");
 	tokio::time::sleep(SOON).await;
 
+	assert!(counted);
 	assert_eq!(live.streams.open(), 0);
 	assert!(live.metric("octarr_event_stream_closes_total{reason=\"client\"} 1\n"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_whose_session_cannot_be_checked_ends() {
+	let live = live(8).await;
+	let mut body = live.open().await.into_body();
+	let _hello = frame(&mut body, SOON).await;
+
+	ok(live.bench.db.close().await);
+	let end = frame(&mut body, HEARTBEAT + SOON).await;
+	drop(body);
+
+	assert_eq!(end, None);
+	assert_eq!(live.streams.open(), 0);
+	assert!(live.metric("octarr_event_stream_closes_total{reason=\"ended\"} 1\n"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_ended_after_the_gate_looked_gets_no_stream() {
+	let live = live(8).await;
+	let session = live.opened.session.clone();
+	// The gate saw the session; it ends before the stream opens
+	let router = live.streams.routes().layer(axum::middleware::from_fn(
+		move |mut request: Request, next: axum::middleware::Next| {
+			request.extensions_mut().insert(session.clone());
+			next.run(request)
+		},
+	));
+	ok(live.bench.auth.sign_out(&live.opened.session.id).await);
+
+	let request = ok(Request::get(STREAM_PATH).body(Body::empty()));
+	let response = match router.oneshot(request).await {
+		Ok(response) => response,
+		Err(never) => match never {},
+	};
+
+	assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+	assert_eq!(live.streams.open(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_the_hello_already_counts_is_not_sent_again() {
+	let live = live(8).await;
+
+	// Gathering as the stream opens: the hello's version counts it already
+	live.events().publish(["downloads"]);
+	let mut body = live.open().await.into_body();
+	let hello = frame(&mut body, SOON).await;
+	let gathered = frame(&mut body, COALESCE * 2).await;
+	live.events().publish(["healer.incidents"]);
+	let newer = frame(&mut body, SOON).await;
+	let version = live.events().version();
+
+	assert_eq!(
+		hello.as_deref(),
+		Some(format!("event: hello\ndata: {{\"version\":{}}}\n\n", version - 1).as_str())
+	);
+	assert_eq!(gathered.as_deref(), Some("<nothing>"));
+	assert!(
+		newer
+			.as_deref()
+			.is_some_and(|text| text.contains(&format!("\"version\":{version}")))
+	);
 }

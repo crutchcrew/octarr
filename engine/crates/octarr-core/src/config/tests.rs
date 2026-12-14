@@ -425,38 +425,44 @@ fn the_setup_code_is_kept_as_a_secret_and_must_be_one_that_can_be_typed() {
 	}
 }
 
-#[test]
-fn the_development_switch_is_one_or_zero() {
-	let read = |value: &str| {
-		Config::from_env(
-			&env(&[("OCTARR_WEB_DEV", value), ("OCTARR_WEB_COMMAND", "true")]),
-			Path::new("/srv/octarr"),
-		)
-	};
-	let unset = Config::from_env(
-		&env(&[("OCTARR_WEB_COMMAND", "true")]),
-		Path::new("/srv/octarr"),
-	)
-	.unwrap_or_else(|e| panic!("{e}"));
-
-	assert!(!unset.web.dev);
-	assert!(read("1").unwrap_or_else(|e| panic!("{e}")).web.dev);
-	assert!(!read("0").unwrap_or_else(|e| panic!("{e}")).web.dev);
-	assert_eq!(
-		problems(read("true")),
-		["OCTARR_WEB_DEV: \"true\" is not 1 or 0"]
-	);
+fn dev(settings: &[(&str, &str)], base: &Path) -> Result<Config, ConfigError> {
+	Config::from_env_for(&env(settings), base, Launch::Dev)
 }
 
 #[test]
-fn the_development_switch_needs_a_loopback_listener() {
+fn development_comes_from_the_launch_and_never_from_a_setting() {
+	let command = ("OCTARR_WEB_COMMAND", "true");
+	let base = Path::new("/srv/octarr");
+	let serve = |settings: &[(&str, &str)]| Config::from_env(&env(settings), base);
+
+	let served = serve(&[command]);
+	let switched = serve(&[command, ("OCTARR_WEB_DEV", "1")]);
+	let off = serve(&[command, ("OCTARR_WEB_DEV", "0")]);
+	let launched = dev(&[command], base);
+	let both = dev(&[command, ("OCTARR_WEB_DEV", "1")], base);
+
+	assert!(served.is_ok_and(|config| !config.web.dev));
+	// The built app wrapped with the old switch gets nothing loosened, and is told why
+	assert_eq!(
+		problems(switched),
+		[
+			"OCTARR_WEB_DEV: is read by nothing: a development server runs under `octarr dev`, as \
+			 `bun run dev` starts it, and `octarr` never loosens anything for one"
+		]
+	);
+	assert!(off.is_ok_and(|config| !config.web.dev));
+	assert!(launched.is_ok_and(|config| config.web.dev));
+	assert!(both.is_ok_and(|config| config.web.dev));
+}
+
+#[test]
+fn development_needs_a_loopback_listener() {
 	let read = |host: &str| {
-		Config::from_env(
-			&env(&[
-				("OCTARR_WEB_DEV", "1"),
+		dev(
+			&[
 				("OCTARR_WEB_COMMAND", "bun --bun astro dev"),
 				("OCTARR_HOST", host),
-			]),
+			],
 			Path::new("/srv/octarr"),
 		)
 	};
@@ -469,9 +475,9 @@ fn the_development_switch_needs_a_loopback_listener() {
 		assert_eq!(
 			problems(read(host)),
 			[format!(
-				"OCTARR_WEB_DEV: needs OCTARR_HOST to be a loopback address, and it is \"{host}\": \
-				 a development server hands its source files to whoever reaches the port, signed \
-				 in or not"
+				"octarr dev: needs OCTARR_HOST to be a loopback address, and it is \"{host}\": a \
+				 development server hands its source files to whoever reaches the port, signed in \
+				 or not"
 			)],
 			"{host}"
 		);
@@ -479,43 +485,39 @@ fn the_development_switch_needs_a_loopback_listener() {
 }
 
 #[test]
-fn the_development_switch_is_refused_behind_a_proxy() {
-	let result = Config::from_env(
-		&env(&[
-			("OCTARR_WEB_DEV", "1"),
+fn development_is_refused_behind_a_proxy() {
+	let result = dev(
+		&[
 			("OCTARR_WEB_COMMAND", "bun --bun astro dev"),
 			("OCTARR_TRUST_PROXY", "127.0.0.1"),
-		]),
+		],
 		Path::new("/srv/octarr"),
 	);
 
 	assert_eq!(
 		problems(result),
 		[
-			"OCTARR_WEB_DEV: can't be set together with OCTARR_TRUST_PROXY: a proxy in front opens \
-		  the port, and a development server's source files with it, to whoever reaches the proxy"
+			"octarr dev: can't be set together with OCTARR_TRUST_PROXY: a proxy in front opens the \
+			 port, and a development server's source files with it, to whoever reaches the proxy"
 		]
 	);
 }
 
 #[test]
-fn the_development_switch_is_refused_for_the_built_app() {
+fn development_is_refused_for_the_built_app() {
 	let scratch = Scratch::with_app("dev-release", ".");
-	let refusal = "OCTARR_WEB_DEV: is for a development server, and the web process is the built \
-	               app (bun src/start.ts), which has no modules to open: set OCTARR_WEB_COMMAND to \
-	               the development server's, as `bun run dev` does, or leave this unset";
+	let refusal = "octarr dev: is for a development server, and the web process is the built app \
+	               (bun src/start.ts), which has no modules to open: set OCTARR_WEB_COMMAND to the \
+	               development server's, as `bun run dev` does, or run `octarr`";
 
 	// The default command, and the same one spelled out
-	let default = Config::from_env(&env(&[("OCTARR_WEB_DEV", "1")]), &scratch.0);
-	let spelled = Config::from_env(
-		&env(&[
-			("OCTARR_WEB_DEV", "1"),
-			("OCTARR_WEB_COMMAND", " bun   src/start.ts "),
-		]),
+	let default = dev(&[], &scratch.0);
+	let spelled = dev(
+		&[("OCTARR_WEB_COMMAND", " bun   src/start.ts ")],
 		&scratch.0,
 	);
-	// Without the switch both are what a release runs
-	let release = Config::from_env(&env(&[("OCTARR_WEB_DEV", "0")]), &scratch.0);
+	// Served, both are what a release runs
+	let release = Config::from_env(&env(&[]), &scratch.0);
 
 	assert_eq!(problems(default), [refusal]);
 	assert_eq!(problems(spelled), [refusal]);
@@ -523,23 +525,18 @@ fn the_development_switch_is_refused_for_the_built_app() {
 }
 
 #[test]
-fn every_problem_of_the_development_switch_is_reported_together() {
+fn every_problem_of_development_is_reported_together() {
 	let scratch = Scratch::with_app("dev-all", ".");
-	let result = Config::from_env(
-		&env(&[
-			("OCTARR_WEB_DEV", "1"),
+	let result = dev(
+		&[
 			("OCTARR_HOST", "0.0.0.0"),
 			("OCTARR_TRUST_PROXY", "10.0.0.0/8"),
-		]),
+		],
 		&scratch.0,
 	);
 
 	let found = problems(result);
 
 	assert_eq!(found.len(), 3, "{found:?}");
-	assert!(
-		found
-			.iter()
-			.all(|line| line.starts_with("OCTARR_WEB_DEV: "))
-	);
+	assert!(found.iter().all(|line| line.starts_with("octarr dev: ")));
 }

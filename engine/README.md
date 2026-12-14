@@ -29,9 +29,11 @@ bun install
 bun run dev                                    # http://localhost:7575
 ```
 
-That is `OCTARR_WEB_COMMAND='bun --bun astro dev --ignore-lock' OCTARR_WEB_DEV=1 cargo run -p
-octarr-engine`, from the app package. `--ignore-lock` keeps the development server in the foreground, as the engine's
-child, wherever it is started from. The reload socket is the one thing that goes around the
+That is `OCTARR_WEB_COMMAND='bun --bun astro dev --ignore-lock' cargo run -p octarr-engine --
+dev`, from the app package. `--ignore-lock` keeps the development server in the foreground, as the
+engine's child, wherever it is started from. Development is the `dev` command and never a
+setting: a setting could ride along into a release, and development loosens the gate and the page
+policy. `OCTARR_WEB_DEV`, set to anything but `0` without `octarr dev`, is refused. The reload socket is the one thing that goes around the
 engine: the browser opens it on the web process's own port. A change under `engine/` takes a
 restart. Astro's development toolbar is off: see the policy under Requests.
 
@@ -47,9 +49,11 @@ repository root, from `engine/` and from the app package alike. Relative paths s
 `data` directory are taken from where you start it.
 
 ```sh
-octarr                # serve
-octarr config check   # check the settings; prints every problem, exits 0 or 1
-octarr healthcheck    # ask the running engine for /healthz over loopback; exits 0 or 1
+octarr                    # serve
+octarr config check       # check the settings; prints every problem, exits 0 or 1
+octarr healthcheck        # ask the running engine for /healthz over loopback; exits 0 or 1
+octarr dev                # serve with a development server as the web process (`bun run dev`)
+octarr dev config check   # check the settings for that
 octarr --version
 ```
 
@@ -86,7 +90,6 @@ does anything else, reports every problem together under `Invalid configuration:
 | `OCTARR_WEB_PORT`                 | `7576`                   | Loopback port of the web process. Must differ from `OCTARR_PORT`           |
 | `OCTARR_WEB_DIR`                  | the app package, if near | Folder the web process runs in                                             |
 | `OCTARR_WEB_COMMAND`              | `bun src/start.ts`       | Command for the web process. One of your own runs through `/bin/sh -c`     |
-| `OCTARR_WEB_DEV`                  | `0`                      | `1` when the command is a development server, on loopback. See the gate    |
 | `OCTARR_WEB_STARTUP_TIMEOUT_MS`   | `60000`                  | How long the web process has to answer for the first time after a start    |
 | `OCTARR_WEB_LIVENESS_INTERVAL_MS` | `10000`                  | How often the watchdog checks the web process; `0` turns it off            |
 | `OCTARR_WEB_LIVENESS_TIMEOUT_MS`  | `5000`                   | How long a check waits for an answer, and a hung process for SIGTERM       |
@@ -195,7 +198,7 @@ so `/login/` is `/login` to the gate. Where a sign-in leads (`next`) passes the 
 is the home page when it fails it.
 
 Built assets (`/_astro/`) pass without a session: the sign-in page needs them, and they hold
-nothing private. With `OCTARR_WEB_DEV=1` a development server's modules pass the same way, and
+nothing private. Under `octarr dev` a development server's modules pass the same way, and
 nothing else it would serve (`crates/octarr-core/src/auth/dev.rs`). A development server reads
 any file it is asked for: by its place on the disk (`/@fs/`), by a module's name tried as a path
 under the directory it runs in (`/@id/`), by a path under that directory, and through whatever
@@ -226,14 +229,15 @@ else. An escape of
 `;?:@&=+$,#` in such a path is refused too: the server's handlers disagree on which file it
 names.
 
-That still opens the source tree to whoever reaches the port, so the engine refuses to start
-with the switch unless `OCTARR_HOST` is a loopback address, `OCTARR_TRUST_PROXY` is unset and
+That still opens the source tree to whoever reaches the port, so `octarr dev` refuses to start
+unless `OCTARR_HOST` is a loopback address, `OCTARR_TRUST_PROXY` is unset and
 `OCTARR_WEB_COMMAND` is a command of your own, not the built app's. The development server's own
 port has none of these rules: it is on loopback, for the engine. An upgrade of Astro or Vite
 that changes what the sign-in page asks for by name shows as a module missing on that page,
 signed out: add the name to the list in `dev.rs`.
 
-Everything else leaves with `Cache-Control: private, no-store`. For a signed-in request the engine
+Everything else leaves with `Cache-Control: private, no-store`, and so does every HTML response,
+whatever path it answered and whoever wrote it: the engine sets it with the page policy. For a signed-in request the engine
 adds `X-Octarr-User` on the way to the web process: the user's id, username and role as JSON, in
 base64url.
 
@@ -305,14 +309,22 @@ data: {"topics":["core.sessions"],"version":17179869185}
 
 ```
 
-`hello` comes first, with the version as the stream opened. A `change` says which topics changed
-and the version after them; it never carries the data, a region fetches its fragment again. `:
-ping` comes after 20 s with nothing else. There is no `retry:` and no `id:`: a stream that breaks
-is opened again and starts with a new `hello`, and a page that missed something fetches once.
+`hello` comes first, with the version as the stream opened, and never a ping before it. A
+`change` says which topics changed and the version after them; it never carries the data, a region
+fetches its fragment again. Versions only grow, and no change the `hello` already counts follows
+it. `: ping` comes after 20 s with nothing else. There is no `retry:` and no `id:`: a stream that
+breaks is opened again and starts with a new `hello`, and a page that missed something fetches
+once. A page whose first `hello` is ahead of its `oc-live-version` missed a change between its
+render and its stream, and its regions fetch once too.
 
-- Signed out it is 401 in JSON, never a redirect. Signing out, a password change, an ended
-  session and a revoked token close the stream in about 150 ms; a session or token that runs out
-  by itself closes at the next ping, 20 s at most.
+- Signed out it is 401 in JSON, never a redirect. The stream subscribes before it checks the
+  session a last time, so a session that ended after the gate looked gets 401 too. Signing out, a
+  password change, an ended session and a revoked token close the stream in about 150 ms, even
+  when the request that did it was cancelled once the database had it; a session or token that
+  runs out by itself closes at the next ping, 20 s at most. A check the database can't answer
+  within 5 s closes the stream: it can't be shown to be allowed.
+- A stream the engine closes sends nothing more, what was queued included, and gives its place
+  back at once.
 - Each stream queues 8 messages. One that falls further behind is closed, and the page opens it
   again and fetches once.
 - One session or token may have 8 streams open, and all of them together `OCTARR_EVENT_STREAMS_MAX`. Past
@@ -324,7 +336,9 @@ The events page asks for the version and the open streams at `/internal/events`,
 test topic at `/internal/events/test`; both are for an admin.
 
 `/metrics` has `octarr_event_streams_open` and `octarr_event_stream_closes_total` by `reason`:
-`client` (the browser went away), `overflow`, `ended` (the session did) and `shutdown`.
+`client` (the browser went away), `overflow`, `ended` (the session did, or couldn't be checked),
+`shutdown` and `aborted` (the stream's task ended without saying). A close is counted as the
+response's body goes, however it goes.
 
 ## API tokens
 
@@ -333,7 +347,9 @@ one on Account › API tokens (`/account/tokens`), with a name, its scopes and h
 days to a year, or until it is revoked). The token reads `oct_<id>_<secret>`: 16 hex digits that
 name it, then 32 random bytes in base64url. It is shown once; the database keeps the id and the
 SHA-256 of the secret. Making and revoking one is logged with who did it and the token's id, never
-the secret. An admin has at most 100 tokens that are neither revoked nor expired.
+the secret. An admin has at most 100 tokens that are neither revoked nor expired. The form that
+makes one answers with a redirect, and the page it leads to shows the token once, from the web
+process's memory, to the session that made it: a reload makes no second token and shows none.
 
 | Scope     | What it allows under `/api/v1/`                                             |
 | --------- | --------------------------------------------------------------------------- |
@@ -352,22 +368,31 @@ session or a token, with an id for a ledger). A path no route of the engine take
 process never sees a token request.
 
 A token never gets a session, so it can't reach what needs one: the pages, `/internal/`, the
-passkey routes, and managing tokens, accounts or sessions. On any path outside `/api/v1/` the header
-opens nothing and the cookie decides.
+passkey routes, and managing tokens, accounts or sessions. Tokens work under `/api/v1/` with its
+slash: `/api/v1` itself is outside. Outside, the header opens nothing and the cookie decides,
+except that a request with both an API token and a session cookie is refused with 400
+`token_out_of_place`, so it never seems to act as the token while acting as the session.
+`Authorization` never reaches the web process.
 
 Refusals are JSON, `{"code": "…", "message": "…"}`, with a `code` to branch on:
 
-| Status | `code`              | When                                                                              |
-| ------ | ------------------- | --------------------------------------------------------------------------------- |
-| 401    | `invalid_token`     | No such token, a secret that isn't its, or not a bearer token at all              |
-| 401    | `token_revoked`     | The token was revoked                                                             |
-| 401    | `token_expired`     | The token expired                                                                 |
-| 403    | `missing_scope`     | The token lacks a scope, named in `scope`                                         |
-| 404    | `not_found`         | No route of the engine takes the path                                             |
-| 429    | `too_many_attempts` | Five tokens that opened nothing from one address in 15 minutes; see `Retry-After` |
+| Status | `code`               | When                                                                              |
+| ------ | -------------------- | --------------------------------------------------------------------------------- |
+| 400    | `token_out_of_place` | An API token and a session cookie together, outside `/api/v1/`                    |
+| 401    | `invalid_token`      | No such token, a secret that isn't its, or not a bearer token at all              |
+| 401    | `token_revoked`      | The token was revoked                                                             |
+| 401    | `token_expired`      | The token expired                                                                 |
+| 403    | `missing_scope`      | The token lacks a scope, named in `scope`                                         |
+| 404    | `not_found`          | No route of the engine takes the path                                             |
+| 429    | `too_many_attempts`  | Five tokens that opened nothing from one network in 15 minutes; see `Retry-After` |
 
 The 401s carry `WWW-Authenticate: Bearer error="invalid_token"`. A secret is compared in constant
-time, and one under an unknown id costs the same work. Only failures count toward the limit. A
+time, and one under an unknown id costs the same work: the lookup reads the stored hash alone, and
+the rest of the token only once the secret matched. Only failures count toward the limit, by
+network: an IPv4 address, or the `/56` of an IPv6 one. Each check counts as a failure from before
+the lookup until it passes, so requests sent together can't all slip past. The limiter remembers
+10 000 networks at most, and never forgets one that has to wait or has a check under way to make
+room: when all of them do, a new one gets 429 for a minute. A
 token's `last used` is written at most once a minute, after the answer. Revoking takes effect at
 once, and an event stream opened with the token ends with it. `/metrics` counts the requests as
 `octarr_api_token_requests_total` by `result`: `ok`, `unknown`, `revoked`, `expired` and `scope`.
@@ -383,7 +408,8 @@ TLS is the job of a reverse proxy in front.
 
 - Hop-by-hop headers are dropped in both directions, `Upgrade` among them: there are no WebSockets.
 - `Host` passes through unchanged (from `:authority` for an HTTP/2 client).
-- Every `X-Octarr-*`, `X-Forwarded-*` and `Forwarded` header a client sent is removed. The engine
+- `Authorization` and every `X-Octarr-*`, `X-Forwarded-*` and `Forwarded` header a client sent
+  are removed. The engine
   then adds `X-Octarr-Engine` (the secret), `X-Octarr-User` (when signed in),
   `X-Octarr-Events-Version` (see Events), `X-Octarr-Nonce` (see below), `X-Forwarded-For` (one
   address), `X-Forwarded-Proto` and `X-Forwarded-Host`.
@@ -424,10 +450,10 @@ form-action 'self'; base-uri 'none'; frame-ancestors 'none'; frame-src 'none'; o
   there and puts it on the `<style>` it writes. Everything else ships as files: Astro inlines no
   stylesheet (`inlineStylesheets: 'never'`) and Vite no asset (`assetsInlineLimit: 0`), and the
   app writes no inline script or `style` attribute.
-- The engine's own "starting" page has no nonce and no script: its one inline style is named by
-  its hash, and it reloads with `<meta http-equiv="refresh">`. JSON, the event stream and files
+- The engine's own "starting" page, and the same page when the web process can't be reached
+  (502), has no nonce and no script: its one inline style is named by its hash, and it reloads with `<meta http-equiv="refresh">`. JSON, the event stream and files
   get no policy.
-- With `OCTARR_WEB_DEV=1` the development server needs three things more, and gets nothing else:
+- Under `octarr dev` the development server needs three things more, and gets nothing else:
   `style-src 'self' 'unsafe-inline'` (Vite injects every imported stylesheet inline; the nonce
   leaves `style-src`, as it would switch `'unsafe-inline'` off), `connect-src` adds
   `ws://localhost:<web port>` and `ws://127.0.0.1:<web port>` for the reload socket, and

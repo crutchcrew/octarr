@@ -264,81 +264,106 @@ fn mint() -> Result<(String, String), getrandom::Error> {
 	Ok((id, URL_SAFE_NO_PAD.encode(secret)))
 }
 
-/// What a lookup found under an id.
+/// What is known of a token once its secret was found to be its own.
 #[derive(Debug)]
 pub(crate) struct Stored {
-	secret_hash: String,
 	grant: TokenGrant,
 	last_used_at: Option<i64>,
 	expires_at: Option<i64>,
 	revoked_at: Option<i64>,
 }
 
-/// The token stored under `id`, if any.
-pub(crate) fn lookup(connection: &Connection, id: &str) -> rusqlite::Result<Option<Stored>> {
+/// The hash stored under `id`, and nothing else: all a guess is compared with.
+fn stored_hash(connection: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
 	connection
 		.query_row(
-			"SELECT api_tokens.secret_hash, api_tokens.name, api_tokens.scopes,
-			        users.id, users.username, users.role,
+			"SELECT secret_hash FROM api_tokens WHERE id = ?1",
+			[id],
+			|row| row.get(0),
+		)
+		.optional()
+}
+
+/// The rest of the token stored under `id`, and who made it.
+fn lookup(connection: &Connection, id: &str) -> rusqlite::Result<Option<Stored>> {
+	connection
+		.query_row(
+			"SELECT api_tokens.name, api_tokens.scopes, users.id, users.username, users.role,
 			        api_tokens.last_used_at, api_tokens.expires_at, api_tokens.revoked_at
 			 FROM api_tokens JOIN users ON users.id = api_tokens.created_by
 			 WHERE api_tokens.id = ?1",
 			[id],
 			|row| {
-				let scopes: String = row.get(2)?;
+				let scopes: String = row.get(1)?;
 
 				Ok(Stored {
-					secret_hash: row.get(0)?,
 					grant: TokenGrant {
 						id: id.to_owned(),
-						name: row.get(1)?,
+						name: row.get(0)?,
 						scopes: Scopes::from_stored(&scopes).ok_or_else(|| {
 							rusqlite::Error::FromSqlConversionFailure(
-								2,
+								1,
 								rusqlite::types::Type::Text,
 								format!("no scopes in {scopes:?}").into(),
 							)
 						})?,
 						created_by: User {
-							id: id_from(3, &row.get::<_, String>(3)?)?,
-							username: row.get(4)?,
-							role: role_from(5, &row.get::<_, String>(5)?)?,
+							id: id_from(2, &row.get::<_, String>(2)?)?,
+							username: row.get(3)?,
+							role: role_from(4, &row.get::<_, String>(4)?)?,
 						},
 					},
-					last_used_at: row.get(6)?,
-					expires_at: row.get(7)?,
-					revoked_at: row.get(8)?,
+					last_used_at: row.get(5)?,
+					expires_at: row.get(6)?,
+					revoked_at: row.get(7)?,
 				})
 			},
 		)
 		.optional()
 }
 
-/// Judges a secret against what is stored under its id. The secret is hashed and compared in
-/// constant time whether or not there is anything to compare with, and a token that ended is
-/// told apart only when the secret was its own.
-pub(crate) fn judge(stored: Option<Stored>, secret: &str, now: i64) -> Checked {
-	let sent = hash_token(secret);
-	let expected = stored
-		.as_ref()
-		.map_or(NO_HASH, |stored| stored.secret_hash.as_str());
-	let matches = bool::from(sent.as_bytes().ct_eq(expected.as_bytes()));
+/// Whether `sent`, the hash of the secret a client sent, is the one stored. Compared in constant
+/// time, and against a hash no secret has when nothing is stored, so a miss costs a hit's work.
+pub(crate) fn hash_matches(stored: Option<&str>, sent: &str) -> bool {
+	bool::from(sent.as_bytes().ct_eq(stored.unwrap_or(NO_HASH).as_bytes()))
+}
 
-	match stored {
-		Some(stored) if matches => {
-			if stored.revoked_at.is_some() {
-				Checked::Revoked
-			} else if stored
-				.expires_at
-				.is_some_and(|expires_at| expires_at <= now)
-			{
-				Checked::Expired
-			} else {
-				Checked::Granted(stored.grant)
-			}
-		}
-		_ => Checked::Unknown,
+/// What a token whose secret matched may do: whether it ended is told only to its holder.
+pub(crate) fn judge(stored: Stored, now: i64) -> Checked {
+	if stored.revoked_at.is_some() {
+		Checked::Revoked
+	} else if stored
+		.expires_at
+		.is_some_and(|expires_at| expires_at <= now)
+	{
+		Checked::Expired
+	} else {
+		Checked::Granted(stored.grant)
 	}
+}
+
+/// Judges a secret, by its hash `sent`, against the token stored under `id`. The same lookup of
+/// the hash alone whether the id is known or not, and the token's own row and its maker are read
+/// only once the hash matched: a guess learns nothing from how long it took.
+fn verify(
+	connection: &Connection,
+	id: &str,
+	sent: &str,
+	now: i64,
+) -> rusqlite::Result<(Checked, Option<i64>)> {
+	let stored = stored_hash(connection, id)?;
+
+	if !hash_matches(stored.as_deref(), sent) {
+		return Ok((Checked::Unknown, None));
+	}
+
+	Ok(
+		lookup(connection, id)?.map_or((Checked::Unknown, None), |stored| {
+			let written = stored.last_used_at;
+
+			(judge(stored, now), written)
+		}),
+	)
 }
 
 /// A token's row, as it is first written.
@@ -517,17 +542,17 @@ impl Auth {
 	pub async fn check_token(&self, token: &str) -> Result<Checked, AuthError> {
 		let now = self.now();
 		let (id, secret) = parse(token).unwrap_or(("", ""));
-		let stored = if id.is_empty() {
-			None
+		// Hashed whether or not the token has the shape of one, so a malformed one costs the same
+		let sent = hash_token(secret);
+		let (checked, written) = if id.is_empty() {
+			(Checked::Unknown, None)
 		} else {
 			let id = id.to_owned();
 
 			self.db()
-				.read(move |connection| Ok::<_, AuthError>(lookup(connection, &id)?))
+				.read(move |connection| Ok::<_, AuthError>(verify(connection, &id, &sent, now)?))
 				.await?
 		};
-		let written = stored.as_ref().and_then(|stored| stored.last_used_at);
-		let checked = judge(stored, secret, now);
 
 		if let Checked::Granted(grant) = &checked
 			&& self.inner.token_touches.due(&grant.id, written, now)
@@ -647,24 +672,26 @@ impl Auth {
 	/// Revokes a token at once. Requests and event streams that use it end with it.
 	pub async fn revoke_token(&self, admin: &Session, id: &str) -> Result<Outcome, AuthError> {
 		let (stored_id, now) = (id.to_owned(), self.now());
+		let (logged_id, username, user_id) =
+			(id.to_owned(), admin.user.username.clone(), admin.user.id);
 
 		let revoked = self
-			.db()
-			.write(move |tx| Ok::<_, AuthError>(revoke(tx, &stored_id, now)?))
+			.write_then(
+				move |tx| Ok(revoke(tx, &stored_id, now)?),
+				move |auth, revoked| {
+					if *revoked == Revoked::Now {
+						auth.inner.token_touches.forget(&logged_id);
+						log::info(format_args!(
+							"api token {logged_id} revoked by {username} ({user_id})"
+						));
+						auth.events().publish([events::TOKENS]);
+					}
+				},
+			)
 			.await?;
 
 		match revoked {
-			Revoked::Now => {
-				self.inner.token_touches.forget(id);
-				log::info(format_args!(
-					"api token {id} revoked by {} ({})",
-					admin.user.username, admin.user.id
-				));
-				self.events().publish([events::TOKENS]);
-
-				Ok(Ok(()))
-			}
-			Revoked::Before => Ok(Ok(())),
+			Revoked::Now | Revoked::Before => Ok(Ok(())),
 			Revoked::Missing => Ok(Err(Failure::new(404, "That token doesn't exist."))),
 		}
 	}

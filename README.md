@@ -73,7 +73,6 @@ The engine reads every setting, checks them all at start and reports every probl
 | `OCTARR_WEB_PORT`                 | `7576`             | Loopback port of the web process. Must differ from `OCTARR_PORT`           |
 | `OCTARR_WEB_DIR`                  | the app package    | Folder the web process runs in                                             |
 | `OCTARR_WEB_COMMAND`              | `bun src/start.ts` | Command that starts the web process                                        |
-| `OCTARR_WEB_DEV`                  | `0`                | `1` when the web process is a development server. Loopback only            |
 | `OCTARR_WEB_STARTUP_TIMEOUT_MS`   | `60000`            | How long the web process has to answer for the first time after a start    |
 | `OCTARR_WEB_LIVENESS_INTERVAL_MS` | `10000`            | How often the engine checks that the web process answers; `0` turns it off |
 | `OCTARR_WEB_LIVENESS_TIMEOUT_MS`  | `5000`             | How long a check waits for an answer                                       |

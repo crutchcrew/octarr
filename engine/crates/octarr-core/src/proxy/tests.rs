@@ -93,6 +93,20 @@ fn strips_hop_by_hop_headers_and_those_connection_names() {
 	assert_eq!(map.get_all("set-cookie").iter().count(), 2);
 }
 
+#[test]
+fn a_credential_the_client_sent_never_reaches_the_web_process() {
+	let mut map = headers(&[
+		("authorization", "Bearer oct_0123456789abcdef_secret"),
+		("authorization", "Basic YWxleDpwYXNz"),
+		("accept", "text/html"),
+	]);
+
+	forwarded(&mut map, "/account", "203.0.113.1", "https");
+
+	assert_eq!(map.get_all("authorization").iter().count(), 0);
+	assert_eq!(value(&map, "accept"), Some("text/html"));
+}
+
 #[tokio::test]
 async fn a_connection_field_that_is_not_a_list_of_names_is_refused() {
 	// Nothing listens there: a request that is forwarded gets a 502, one that is refused never

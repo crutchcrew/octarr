@@ -188,6 +188,20 @@ pub struct Metrics {
 	pub token: Option<Secret>,
 }
 
+/// How octarr was started. The command line says, never a setting: a setting can ride along
+/// into a release unseen, wrapped around the built app, and development loosens what a release
+/// must keep strict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Launch {
+	/// `octarr`: the web process is the app as a release builds it.
+	#[default]
+	Serve,
+	/// `octarr dev`: the web process is a development server (`astro dev`), as `bun run dev`
+	/// starts it. Its modules pass the gate without a session, and the page policy allows what
+	/// the server needs ([`crate::server::policy`]).
+	Dev,
+}
+
 /// What to run as the web process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebCommand {
@@ -260,11 +274,11 @@ pub struct Web {
 	pub startup_timeout: Duration,
 	/// `OCTARR_WEB_LIVENESS_*`.
 	pub liveness: Liveness,
-	/// `OCTARR_WEB_DEV`: the command is a development server (`astro dev`), which serves its
-	/// modules straight from the source tree. Their paths are then open to a signed-out visitor
-	/// the way the built assets are, so the sign-in page can load. Only with a command of one's
-	/// own, a loopback `OCTARR_HOST` and no `OCTARR_TRUST_PROXY`: where strangers can reach
-	/// octarr, they would reach the source too.
+	/// Launched as [`Launch::Dev`]: the command is a development server (`astro dev`), which
+	/// serves its modules straight from the source tree. Their paths are then open to a
+	/// signed-out visitor the way the built assets are, so the sign-in page can load. Only with a
+	/// command of one's own, a loopback `OCTARR_HOST` and no `OCTARR_TRUST_PROXY`: where
+	/// strangers can reach octarr, they would reach the source too.
 	pub dev: bool,
 }
 
@@ -289,12 +303,13 @@ pub struct Config {
 }
 
 impl Config {
-	/// Reads the process's environment, with relative paths taken from its working directory.
-	pub fn load() -> Result<Self, ConfigError> {
+	/// Reads the process's environment, with relative paths taken from its working directory, for
+	/// octarr launched as `launch`.
+	pub fn load(launch: Launch) -> Result<Self, ConfigError> {
 		let env = Env::from_process();
 
 		match std::env::current_dir() {
-			Ok(base) => Self::from_env(&env, &base),
+			Ok(base) => Self::from_env_for(&env, &base, launch),
 			Err(error) => Err(ConfigError {
 				issues: vec![Issue {
 					name: "OCTARR_DATA_DIR",
@@ -304,15 +319,21 @@ impl Config {
 		}
 	}
 
-	/// Checks every setting and derives the configuration. `base` is the directory relative paths
-	/// are taken from.
+	/// Checks every setting and derives the configuration of octarr serving ([`Launch::Serve`]).
+	/// `base` is the directory relative paths are taken from.
 	pub fn from_env(env: &Env, base: &Path) -> Result<Self, ConfigError> {
+		Self::from_env_for(env, base, Launch::Serve)
+	}
+
+	/// The same for octarr launched as `launch`.
+	pub fn from_env_for(env: &Env, base: &Path, launch: Launch) -> Result<Self, ConfigError> {
 		let mut issues = Vec::new();
 		let http = http(env, &mut issues);
 		let storage = storage(env, base, &mut issues);
 		let metrics = metrics(env, &mut issues);
 		let accounts = accounts(env, &mut issues);
-		let web = web(env, base, http.port, &mut issues);
+		let mut web = web(env, base, http.port, &mut issues);
+		web.dev = launch == Launch::Dev;
 		let events = Events {
 			max_streams: whole_number(env, "OCTARR_EVENT_STREAMS_MAX", 1, &mut issues)
 				.map_or(crate::events::DEFAULT_MAX_STREAMS, |count| {
@@ -322,6 +343,13 @@ impl Config {
 
 		if web.dev {
 			development(&http, &web, &mut issues);
+		} else if env.get(STALE_DEV_SWITCH).is_some_and(|value| value != "0") {
+			issue(
+				&mut issues,
+				STALE_DEV_SWITCH,
+				"is read by nothing: a development server runs under `octarr dev`, as `bun run dev` \
+				 starts it, and `octarr` never loosens anything for one",
+			);
 		}
 
 		if issues.is_empty() {
@@ -470,18 +498,6 @@ fn accounts(env: &Env, issues: &mut Vec<Issue>) -> Accounts {
 	Accounts { setup_token }
 }
 
-/// `1` or `0`, nothing else.
-fn switch(env: &Env, name: &'static str, issues: &mut Vec<Issue>) -> bool {
-	match env.get(name) {
-		None | Some("0") => false,
-		Some("1") => true,
-		Some(value) => {
-			issue(issues, name, format!("\"{value}\" is not 1 or 0"));
-			false
-		}
-	}
-}
-
 fn web(env: &Env, base: &Path, public_port: u16, issues: &mut Vec<Issue>) -> Web {
 	const PORT: &str = "OCTARR_WEB_PORT";
 	const DIR: &str = "OCTARR_WEB_DIR";
@@ -555,15 +571,20 @@ fn web(env: &Env, base: &Path, public_port: u16, issues: &mut Vec<Issue>) -> Web
 				u32::try_from(count).unwrap_or(u32::MAX)
 			}),
 		},
-		dev: switch(env, "OCTARR_WEB_DEV", issues),
+		dev: false,
 	}
 }
 
-/// What `OCTARR_WEB_DEV` asks of the rest. A development server hands its modules, which are the
+/// What turned development on before `octarr dev` did. Set to anything but `0` without it, it is
+/// refused, so a release that still has it set says so instead of seeming to run a development
+/// server.
+const STALE_DEV_SWITCH: &str = "OCTARR_WEB_DEV";
+
+/// What `octarr dev` asks of the rest. A development server hands its modules, which are the
 /// source files, to a visitor who is not signed in: the sign-in page is made of them. That is
 /// only right where the one visitor is the developer.
 fn development(http: &Http, web: &Web, issues: &mut Vec<Issue>) {
-	const DEV: &str = "OCTARR_WEB_DEV";
+	const DEV: &str = "octarr dev";
 
 	let loopback = http.host.parse::<IpAddr>().map_or_else(
 		|_| http.host.eq_ignore_ascii_case("localhost"),
@@ -598,7 +619,7 @@ fn development(http: &Http, web: &Web, issues: &mut Vec<Issue>) {
 			format!(
 				"is for a development server, and the web process is the built app \
 				 ({RELEASE_COMMAND}), which has no modules to open: set OCTARR_WEB_COMMAND to \
-				 the development server's, as `bun run dev` does, or leave this unset"
+				 the development server's, as `bun run dev` does, or run `octarr`"
 			),
 		);
 	}

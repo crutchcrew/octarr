@@ -52,8 +52,14 @@ test.describe('API tokens', () => {
 		await expect(row).toContainText('Active')
 		await expect(row).toContainText('read')
 
+		// The form's answer was a redirect: a reload asks for the page again, makes no second
+		// token and shows the first no more
+		await expect(page).toHaveURL(/\/account\/tokens\?made=[\w-]+$/u)
 		await page.reload()
 		expect(await page.content()).not.toContain(token.slice(21))
+		await expect(page.getByLabel('New token')).toHaveCount(0)
+		await expect(page.getByRole('status')).toContainText("can't be shown again")
+		await expect(page.locator('tr', { hasText: 'ci' })).toHaveCount(1)
 	})
 
 	test('a refused token keeps what was typed and says why', async ({ page }) => {

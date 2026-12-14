@@ -1,7 +1,11 @@
-import { backoff } from './live.backoff'
+import { backoff, retryAfterOf } from './live.backoff'
 import { parseChange } from './live.change'
 import { EventParser, type StreamEvent } from './live.events'
+import { missedBeforeHello } from './live.hello'
 import { pageOf } from './live.page'
+import type { End, Stream, StreamListener, StreamStatus } from './live.stream'
+
+export type { StreamListener, StreamStatus } from './live.stream'
 
 /**
  * The page's event stream, which every `<oc-live>` shares: one request, open only while a region
@@ -24,7 +28,10 @@ import { pageOf } from './live.page'
  *   loaded anew.
  * - Any other answer, a request that fails and a stream that ends are a break. The stream is
  *   asked for again after a wait (see `backoff`), and once it answers every region fetches once,
- *   because changes may have been missed.
+ *   because changes may have been missed. A 429 or 503 with `Retry-After` (seconds, or a date)
+ *   waits at least that long, held between 1 s and a minute.
+ * - The stream opens with an event named `hello`, whose data is `{"version": 123}`. A page that
+ *   missed a change before it is told so (see `live.hello.ts`), and every region fetches once.
  * - A change is an event named `change`. Its data is one line of JSON:
  *   `{"topics": ["downloads", "healer.incidents"], "version": 123}`. `topics` names what changed.
  *   `version` is a number that grows with every change. Nothing here depends on it yet: it is
@@ -33,46 +40,16 @@ import { pageOf } from './live.page'
  *   its own fragment again.
  * - A topic is dot-separated words, like `healer.incidents`. A region listens to it by that name
  *   or by a dotted prefix of it: `healer` hears `healer.incidents`, and `heal` does not.
- * - A comment line (`: ping`) is the heartbeat, sent as the stream opens and whenever it has been
- *   quiet for a while. It keeps the connection from being closed on the way. The waits between
+ * - A comment line (`: ping`) is the heartbeat, sent whenever the stream has been quiet for a
+ *   while. It keeps the connection from being closed on the way. The waits between
  *   attempts start over only once a stream has sent something, so a server that answers and hangs
  *   up at once is not asked every second.
  * - The server sends no `retry:` and no `id:`. Both are read past.
  */
-/**
- * `connecting` until the first answer, `open` while the stream is read, `offline` after a break
- * and `ended` once the server refused the session, after which nothing is asked again.
- */
-export type StreamStatus = 'connecting' | 'open' | 'offline' | 'ended'
-
-export interface StreamListener {
-	/* The server said these topics changed. */
-	change: (topics: readonly string[], version: number | undefined) => void
-	/* The stream is open again after a break. Changes may have been missed in between. */
-	reopen: () => void
-	/* Called once as the listener joins, and on every change after. */
-	status: (status: StreamStatus) => void
-}
-
-interface Stream {
-	/* The document whose stream this is. */
-	doc: Document
-	listeners: Set<StreamListener>
-	status: StreamStatus
-	/* Ends the request there is, as it waits for its answer and as it is read. */
-	abort: AbortController | undefined
-	/* The wait before the next attempt. */
-	timer: ReturnType<typeof setTimeout> | undefined
-	/* How many attempts in a row brought nothing. */
-	failures: number
-	/* Whether the stream broke since it last opened. */
-	broken: boolean
-	/* Waits for the document to load, while it does: one for the document, however many join. */
-	onLoad: (() => void) | undefined
-}
-
 /* Every document's one stream, while a region in it listens. */
 const streams = new WeakMap<Document, Stream>()
+
+const BROKEN: End = { kind: 'broken', retryAfter: undefined }
 
 function setStatus(current: Stream, status: StreamStatus): void {
 	current.status = status
@@ -82,7 +59,17 @@ function setStatus(current: Stream, status: StreamStatus): void {
 	}
 }
 
-function hear(current: Stream, event: StreamEvent): void {
+function hear(current: Stream, event: StreamEvent, reopened: boolean): void {
+	if (event.name === 'hello') {
+		if (missedBeforeHello(pageOf(current.doc), event.data, reopened)) {
+			for (const listener of current.listeners) {
+				listener.reopen()
+			}
+		}
+
+		return
+	}
+
 	const change = event.name === 'change' ? parseChange(event.data) : undefined
 
 	// An event that is not the contract's says nothing about what changed
@@ -99,11 +86,7 @@ function hear(current: Stream, event: StreamEvent): void {
  * Asks for the stream and reads it to its end. It says `ended` when the server refused the
  * session and `broken` for every other end, and throws where the request or the reading does.
  */
-async function read(
-	current: Stream,
-	url: URL,
-	abort: AbortController,
-): Promise<'ended' | 'broken'> {
+async function read(current: Stream, url: URL, abort: AbortController): Promise<End> {
 	const response = await fetch(url, {
 		headers: { Accept: 'text/event-stream' },
 		credentials: 'same-origin',
@@ -113,7 +96,7 @@ async function read(
 	})
 
 	if (response.status === 401 || response.status === 403) {
-		return 'ended'
+		return { kind: 'ended' }
 	}
 
 	const media = (response.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase()
@@ -125,12 +108,14 @@ async function read(
 		response.body === null ||
 		current.abort !== abort
 	) {
-		return 'broken'
+		return { kind: 'broken', retryAfter: retryAfterOf(response) }
 	}
 
 	setStatus(current, 'open')
 
-	if (current.broken) {
+	const reopened = current.broken
+
+	if (reopened) {
 		current.broken = false
 
 		for (const listener of current.listeners) {
@@ -139,7 +124,7 @@ async function read(
 	}
 
 	const parser = new EventParser((event) => {
-		hear(current, event)
+		hear(current, event, reopened)
 	})
 
 	const reader = response.body.getReader()
@@ -151,7 +136,7 @@ async function read(
 			const { done, value } = await reader.read()
 
 			if (done) {
-				return 'broken'
+				return BROKEN
 			}
 
 			current.failures = 0
@@ -187,7 +172,7 @@ function connect(current: Stream): void {
 
 	const abort = new AbortController()
 
-	function finish(end: 'ended' | 'broken'): void {
+	function finish(end: End): void {
 		// Closed on purpose, as the last region left
 		if (current.abort !== abort) {
 			return
@@ -197,7 +182,7 @@ function connect(current: Stream): void {
 		// The attempt is over whichever way it went: an answer that was not read is not left open
 		abort.abort()
 
-		if (end === 'ended') {
+		if (end.kind === 'ended') {
 			page.ended = true
 			setStatus(current, 'ended')
 
@@ -205,17 +190,20 @@ function connect(current: Stream): void {
 		}
 
 		current.broken = true
-		current.timer = setTimeout(() => {
-			current.timer = undefined
-			connect(current)
-		}, backoff(current.failures))
+		current.timer = setTimeout(
+			() => {
+				current.timer = undefined
+				connect(current)
+			},
+			Math.max(backoff(current.failures), end.retryAfter ?? 0),
+		)
 		current.failures += 1
 		setStatus(current, 'offline')
 	}
 
 	current.abort = abort
 	read(current, url, abort).then(finish, () => {
-		finish('broken')
+		finish(BROKEN)
 	})
 }
 

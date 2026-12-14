@@ -16,6 +16,18 @@ const Change = v.object({ topics: v.array(v.string()), version: v.optional(v.num
 /* The event's data is that, written as JSON. */
 const ChangeData = v.pipe(v.string(), v.parseJson(), Change)
 
+/* What the `hello` that opens a stream says: the version as it opened. */
+const Hello = v.object({ version: v.number() })
+
+const HelloData = v.pipe(v.string(), v.parseJson(), Hello)
+
+/** Reads the data of a `hello` event. Undefined for anything that is not the contract's shape. */
+export function parseHello(data: string): v.InferOutput<typeof Hello> | undefined {
+	const hello = v.safeParse(HelloData, data)
+
+	return hello.success ? hello.output : undefined
+}
+
 /** Reads the data of a `change` event. Undefined for anything that is not the contract's shape. */
 export function parseChange(data: string): v.InferOutput<typeof Change> | undefined {
 	const change = v.safeParse(ChangeData, data)

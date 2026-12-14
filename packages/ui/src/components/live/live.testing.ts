@@ -57,9 +57,14 @@ export class FakeStream {
 		this.answer.resolve(new Response(this.body, { status, headers: { 'Content-Type': type } }))
 	}
 
-	/** The server answered with a status and no stream. */
-	public refuse(status: number): void {
-		this.answer.resolve(new Response('', { status }))
+	/** The server answered with a status and no stream, and these headers. */
+	public refuse(status: number, headers: HeadersInit = {}): void {
+		this.answer.resolve(new Response('', { status, headers }))
+	}
+
+	/** The server says the version as the stream opened. */
+	public hello(version: number): void {
+		this.send(`event: hello\ndata: ${JSON.stringify({ version })}\n\n`)
 	}
 
 	/** The connection broke, before the answer or after it. */
