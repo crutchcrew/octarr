@@ -1,1 +1,6 @@
 //! The healer service.
+
+// What the engine registers: the routes, the job, the page and the summary for Home
+mod service;
+
+pub use self::service::{Healer, HealerStatus};

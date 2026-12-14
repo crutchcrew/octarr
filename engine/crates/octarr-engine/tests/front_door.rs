@@ -1738,26 +1738,22 @@ async fn a_web_process_that_ends_on_sigterm_stopped_as_asked() {
 	);
 }
 
-/// A closing terminal sends SIGHUP, which would otherwise end the engine at once and leave the
-/// web process behind.
+/// SIGHUP reloads the app configuration and stops nothing: a closing terminal that sends it
+/// leaves the engine and its web process running.
 #[tokio::test]
-async fn a_hangup_stops_the_engine_in_order_too() {
-	let engine = Engine::start(&[], None);
-	until_ready(&client(), &engine).await;
+async fn a_hangup_reloads_and_stops_nothing() {
+	let client = client();
+	let mut engine = Engine::start(&[], None);
+	until_ready(&client, &engine).await;
 
 	engine.signal("HUP");
-	let (code, output) = engine.wait(Duration::from_secs(10));
+	until_logged(&engine, " unchanged on SIGHUP").await;
+	let (status, _, _) = get(&client, &engine, "/healthz").await;
 
-	assert_eq!(code, Some(0), "{output}");
-	assert_in_order(
-		&output,
-		&[
-			"[engine] SIGHUP received: draining requests, then stopping the web process",
-			"fake-child: SIGTERM",
-			"[engine] web process exited with code 0",
-			"[engine] stopped in ",
-		],
-	);
+	assert!(engine.is_running(), "{}", engine.output());
+	assert_eq!(status, StatusCode::OK);
+	assert!(!engine.output().contains("draining requests"));
+	assert!(!engine.output().contains("fake-child: SIGTERM"));
 }
 
 /// While the open requests finish, the web process stays up for them. One that ends then is not
@@ -3370,6 +3366,8 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 		tables(&database),
 		[
 			"api_tokens",
+			"downloads_heartbeat",
+			"healer_heartbeat",
 			"job_leases",
 			"job_runs",
 			"passkey_challenges",
@@ -3384,10 +3382,12 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 		&engine.output(),
 		&[
 			&format!(
-				"[engine] database {} open, migrations applied: core 0001_init, core 0002_auth, core 0003_api_tokens\n",
+				"[engine] database {} open, migrations applied: core 0001_init, core 0002_auth, \
+				 core 0003_api_tokens, healer 0001_heartbeat, downloads 0001_heartbeat\n",
 				database.display()
 			),
-			"[engine] jobs scheduled: core/db-maintenance, core/job-runs-prune, core/sessions-sweep\n",
+			"[engine] jobs scheduled: core/apps-health, core/db-maintenance, core/job-runs-prune, \
+			 core/sessions-sweep, downloads/heartbeat, healer/heartbeat\n",
 			"fake-child: listening on ",
 		],
 	);
@@ -3418,7 +3418,14 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 	] {
 		assert!(metrics.contains(line), "no {line:?} in:\n{metrics}");
 	}
-	assert!(!metrics.contains("octarr_job_runs_total{"), "{metrics}");
+	// Only the first look at the apps runs at boot
+	assert!(
+		!metrics
+			.lines()
+			.any(|line| line.starts_with("octarr_job_runs_total{")
+				&& !line.contains("job=\"apps-health\"")),
+		"{metrics}"
+	);
 
 	let size: f64 = metrics
 		.lines()
@@ -3731,7 +3738,14 @@ async fn an_overdue_job_runs_and_shows_in_the_log_and_the_metrics() {
 	] {
 		assert!(metrics.contains(line), "no {line:?} in:\n{metrics}");
 	}
-	assert!(!metrics.contains("octarr_job_runs_total{"), "{metrics}");
+	// Only the first look at the apps runs at boot
+	assert!(
+		!metrics
+			.lines()
+			.any(|line| line.starts_with("octarr_job_runs_total{")
+				&& !line.contains("job=\"apps-health\"")),
+		"{metrics}"
+	);
 
 	let started = Instant::now();
 	let finished = |output: &str| {
@@ -3837,10 +3851,11 @@ fn config_check_reports_every_problem_and_serving_refuses_the_same() {
 		.output()
 		.unwrap_or_else(|e| panic!("{e}"));
 	assert_eq!(checked.status.code(), Some(0), "{checked:?}");
-	assert!(
-		checked.stdout.is_empty() && checked.stderr.is_empty(),
-		"{checked:?}"
+	assert_eq!(
+		String::from_utf8_lossy(&checked.stdout),
+		"The settings are valid.\nOCTARR_CONFIG_DIR is not set: no apps are configured.\n"
 	);
+	assert!(checked.stderr.is_empty(), "{checked:?}");
 	// It reads the settings and nothing else: no directory, no database
 	assert!(!dir.join("data").exists());
 

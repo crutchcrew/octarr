@@ -33,3 +33,21 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - The volume holds one database, `octarr.db`, with the accounts in it, and its daily backups
     in `backups/`.
   - The port inside the container is 7575, or `OCTARR_PORT`. A `PORT` variable is not read.
+- Your apps go in TOML files in a config directory, `OCTARR_CONFIG_DIR` (`/config` in the image).
+  Each `[[apps]]` entry names the app's kind, a name, its address, and the environment variable
+  its API key is in (`key_env`), or a user and the variable of the password (`password_env`). A
+  key written into a file is refused. `octarr config check` checks the directory too and prints
+  the apps with every secret masked.
+- octarr reads the directory again when a file in it changes, and on SIGHUP. A version with a
+  problem is turned down with every problem logged, and the running one stays.
+- The healer and the downloads list are services. Each is on while the apps it needs are
+  configured: the healer needs a Sonarr or a Radarr, the downloads list a qBittorrent or a
+  Transmission. `services.disabled` in the config directory turns one off. While a service is
+  off, its pages lead to the list of apps, which says what to add.
+- `/metrics` has `octarr_app_up` and `octarr_app_contract_drift` for every app,
+  `octarr_service_enabled` for every service, and `octarr_config_info` with the hash of the
+  running app configuration.
+
+### Changed
+
+- SIGHUP no longer stops octarr: it reloads the app configuration. Stop it with SIGTERM or SIGINT.

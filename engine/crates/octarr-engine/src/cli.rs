@@ -9,7 +9,8 @@ Without a command, octarr serves: it listens, runs the web process and proxies t
 
 Commands:
   healthcheck       Ask the running engine for /healthz over loopback; exits 0 when it answers 200
-  config check      Check the OCTARR_* settings; prints every problem and exits 1 when there is one
+  config check      Check the OCTARR_* settings and the config directory; prints the apps with
+                    every secret masked, or every problem and exits 1
   dev               Serve with a development server (astro dev) as the web process, on loopback
   dev config check  Check the OCTARR_* settings for `octarr dev`
 

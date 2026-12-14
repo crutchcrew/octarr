@@ -41,6 +41,16 @@ async fn door_with(
 	checks: Vec<ReadyCheck>,
 	services: Router,
 ) -> Door {
+	door_leading(settings, status, checks, services, None).await
+}
+
+async fn door_leading(
+	settings: &[(&str, &str)],
+	status: WebStatus,
+	checks: Vec<ReadyCheck>,
+	services: Router,
+	pages: Option<PageRedirect>,
+) -> Door {
 	let env: Env = settings
 		.iter()
 		.copied()
@@ -69,6 +79,7 @@ async fn door_with(
 		web: receiver,
 		checks,
 		streams,
+		pages,
 	});
 
 	Door {
@@ -523,6 +534,48 @@ async fn a_services_routes_are_behind_the_gate() {
 		(signed_in.status(), name.as_str()),
 		(StatusCode::OK, "alex")
 	);
+}
+
+#[tokio::test]
+async fn a_page_the_registry_turns_away_leads_where_it_says_once_signed_in() {
+	let pages: PageRedirect = Arc::new(|path: &str| {
+		(path == "/off" || path.starts_with("/off/")).then(|| "/apps?service=off".to_owned())
+	});
+	// Ready, with nothing listening: a page that was forwarded would come back as 502
+	let door = door_leading(
+		&[],
+		WebStatus::Ready,
+		Vec::new(),
+		Router::new(),
+		Some(pages),
+	)
+	.await;
+	let opened = match ok(door
+		.auth
+		.set_up(&client(STRANGER), SETUP_CODE, "alex", PASSWORD)
+		.await)
+	{
+		Ok(opened) => opened,
+		Err(failure) => panic!("{failure:?}"),
+	};
+	let cookie = format!("octarr_session={}", opened.token);
+
+	let (signed_out, _) = door.get("/off/", STRANGER).await;
+	let (off, _) = door
+		.ask(Request::get("/off/").header("cookie", &cookie), STRANGER)
+		.await;
+	let (on, _) = door
+		.ask(Request::get("/on/").header("cookie", &cookie), STRANGER)
+		.await;
+
+	assert_eq!(signed_out.status(), StatusCode::SEE_OTHER);
+	assert_eq!(
+		header(&signed_out, "location"),
+		Some("/login?next=%2Foff%2F")
+	);
+	assert_eq!(off.status(), StatusCode::SEE_OTHER);
+	assert_eq!(header(&off, "location"), Some("/apps?service=off"));
+	assert_eq!(on.status(), StatusCode::BAD_GATEWAY);
 }
 
 #[tokio::test]

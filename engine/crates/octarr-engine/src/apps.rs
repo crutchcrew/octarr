@@ -1,0 +1,448 @@
+//! The app registry: one tentacle per app the configuration describes, their health, and the
+//! configuration they came from.
+//!
+//! A reload hands the registry a new configuration ([`AppRegistry::apply`]). An app whose kind,
+//! address and credential are the same keeps its tentacle, with its caches, its breaker and its
+//! health; any other is built anew, and one that is gone is dropped with its series.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
+
+use octarr_core::apps::{Apps, Kind};
+use octarr_core::config::files::{App, AppsConfig, Credential};
+use octarr_core::db::unix_ms;
+use octarr_core::jobs::{Job, JobError};
+use octarr_core::metrics::{Gauge, RegisterError, Registry};
+use octarr_tentacles::contract::ContractStatus;
+use octarr_tentacles::health::{Health, Tentacle};
+use octarr_tentacles::http::{Connector, Error, Secret, Settings};
+use octarr_tentacles::{
+	Instant, bazarr, flaresolverr, gluetun, jellyfin, ntfy, prowlarr, qbittorrent, radarr, seerr,
+	sonarr, transmission,
+};
+use tokio::task::JoinSet;
+
+/// The owner and name of the job that probes every app.
+pub const HEALTH_JOB: (&str, &str) = ("core", "apps-health");
+
+/// How often every app is probed, beside right after a reload.
+const PROBE_EVERY: Duration = Duration::from_mins(1);
+
+/// How long one probe of all the apps may take.
+const PROBE_DEADLINE: Duration = Duration::from_secs(10);
+
+/// The secret the tentacles take, from the one the configuration read.
+fn secret(value: &octarr_core::config::Secret) -> Secret {
+	Secret::new(value.expose())
+}
+
+/// The key of an app that takes one. The configuration checked that it has one.
+fn key(app: &App) -> Result<Secret, Error> {
+	match &app.credential {
+		Credential::Key(value) => Ok(secret(value)),
+		Credential::None | Credential::Login { .. } => {
+			Err(Error::Invalid("the app takes an API key"))
+		}
+	}
+}
+
+macro_rules! clients {
+	($($kind:ident => $variant:ident($module:ident::$type:ident)),* $(,)?) => {
+		/// One app's tentacle, of whichever kind it is.
+		#[derive(Clone)]
+		enum Client {
+			$($variant(Arc<$module::$type>),)*
+		}
+
+		impl Client {
+			fn new(connector: &Connector, app: &App, settings: Settings) -> Self {
+				match app.kind {
+					$(Kind::$kind => Self::$variant(Arc::new($module::$type::new(
+						connector,
+						&app.name,
+						settings,
+						$module::Options::default(),
+					))),)*
+				}
+			}
+
+			fn tentacle(&self) -> Arc<dyn Tentacle> {
+				match self {
+					$(Self::$variant(client) => Arc::clone(client) as Arc<dyn Tentacle>,)*
+				}
+			}
+
+			fn add_to(&self, apps: Apps, name: &str) -> Apps {
+				match self {
+					$(Self::$variant(client) => apps.with(name, Arc::clone(client)),)*
+				}
+			}
+		}
+	};
+}
+
+clients! {
+	Bazarr => Bazarr(bazarr::Bazarr),
+	FlareSolverr => FlareSolverr(flaresolverr::FlareSolverr),
+	Gluetun => Gluetun(gluetun::Gluetun),
+	Jellyfin => Jellyfin(jellyfin::Jellyfin),
+	Ntfy => Ntfy(ntfy::Ntfy),
+	Prowlarr => Prowlarr(prowlarr::Prowlarr),
+	QBittorrent => QBittorrent(qbittorrent::QBittorrent),
+	Radarr => Radarr(radarr::Radarr),
+	Seerr => Seerr(seerr::Seerr),
+	Sonarr => Sonarr(sonarr::Sonarr),
+	Transmission => Transmission(transmission::Transmission),
+}
+
+/// How the tentacle of `app` reaches it.
+fn settings(app: &App) -> Result<Settings, Error> {
+	let url = app.url.as_str();
+
+	match app.kind {
+		Kind::Bazarr => bazarr::Bazarr::settings(url, key(app)?),
+		Kind::FlareSolverr => flaresolverr::FlareSolverr::settings(url),
+		Kind::Gluetun => gluetun::Gluetun::settings(
+			url,
+			match &app.credential {
+				Credential::Key(value) => gluetun::Auth::ApiKey(secret(value)),
+				Credential::None | Credential::Login { .. } => gluetun::Auth::None,
+			},
+		),
+		Kind::Jellyfin => jellyfin::Jellyfin::settings(url, key(app)?),
+		Kind::Ntfy => ntfy::Ntfy::settings(
+			url,
+			match &app.credential {
+				Credential::None => ntfy::Auth::None,
+				Credential::Key(value) => ntfy::Auth::Token(secret(value)),
+				Credential::Login { username, password } => ntfy::Auth::Basic {
+					user: username.clone(),
+					password: secret(password),
+				},
+			},
+		),
+		Kind::Prowlarr => prowlarr::Prowlarr::settings(url, key(app)?),
+		Kind::QBittorrent => qbittorrent::QBittorrent::settings(url, key(app)?),
+		Kind::Radarr => radarr::Radarr::settings(url, key(app)?),
+		Kind::Seerr => seerr::Seerr::settings(url, key(app)?),
+		Kind::Sonarr => sonarr::Sonarr::settings(url, key(app)?),
+		Kind::Transmission => transmission::Transmission::settings(
+			url,
+			match &app.credential {
+				Credential::Login { username, password } => {
+					Some((username.as_str(), secret(password)))
+				}
+				Credential::None | Credential::Key(_) => None,
+			},
+		),
+	}
+}
+
+/// One configured app, its tentacle, and what the last probe found.
+#[derive(Clone)]
+pub struct Entry {
+	pub app: App,
+	client: Client,
+	/// The last probe's answer and when it came, in Unix milliseconds.
+	pub checked: Option<(Health, i64)>,
+}
+
+impl Entry {
+	/// Whether `app` is reached the way this entry's tentacle reaches it.
+	fn reaches(&self, app: &App) -> bool {
+		self.app.kind == app.kind
+			&& self.app.url == app.url
+			&& self.app.credential == app.credential
+	}
+
+	/// The health as the tentacle has it now, and when it was last probed.
+	pub fn health(&self) -> (Health, Option<i64>) {
+		let at = self.checked.as_ref().map(|(_, at)| *at);
+
+		(self.client.tentacle().health(), at)
+	}
+}
+
+/// A configuration the registry turned down, and why.
+#[derive(Debug, Clone)]
+pub struct Rejected {
+	/// When, in Unix milliseconds.
+	pub at: i64,
+	/// Every problem, each with its file.
+	pub problems: Vec<String>,
+}
+
+/// What the registry holds now.
+#[derive(Clone)]
+pub struct Snapshot {
+	pub config: Arc<AppsConfig>,
+	/// When the running configuration was loaded, in Unix milliseconds.
+	pub loaded_at: i64,
+	/// By name.
+	pub entries: BTreeMap<String, Entry>,
+	pub rejected: Option<Rejected>,
+}
+
+/// What [`AppRegistry::apply`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+	pub added: Vec<String>,
+	pub changed: Vec<String>,
+	pub removed: Vec<String>,
+}
+
+impl Changes {
+	pub fn is_empty(&self) -> bool {
+		self.added.is_empty() && self.changed.is_empty() && self.removed.is_empty()
+	}
+}
+
+/// The series of the apps. The labels are the configured apps: a small set the operator chose.
+#[derive(Clone)]
+struct AppMetrics {
+	up: Gauge<2>,
+	drift: Gauge<2>,
+}
+
+pub struct AppRegistry {
+	connector: Connector,
+	state: RwLock<Snapshot>,
+	metrics: AppMetrics,
+}
+
+impl AppRegistry {
+	/// An empty registry.
+	///
+	/// # Errors
+	///
+	/// When the series cannot be registered, or the HTTP client cannot be built.
+	pub fn new(registry: &Registry) -> Result<Self, String> {
+		let register = |error: RegisterError| error.to_string();
+
+		Ok(Self {
+			connector: Connector::new()
+				.map_err(|error| format!("cannot build the apps' HTTP client: {error}"))?,
+			state: RwLock::new(Snapshot {
+				config: Arc::new(AppsConfig::empty()),
+				loaded_at: unix_ms(),
+				entries: BTreeMap::new(),
+				rejected: None,
+			}),
+			metrics: AppMetrics {
+				up: registry
+					.gauge(
+						"octarr_app_up",
+						"Whether the app answered the last request (1) or not (0)",
+						["app", "kind"],
+					)
+					.map_err(register)?,
+				drift: registry
+					.gauge(
+						"octarr_app_contract_drift",
+						"Whether the app differs from what its tentacle was written for (1) or not (0)",
+						["app", "kind"],
+					)
+					.map_err(register)?,
+			},
+		})
+	}
+
+	/// What the registry holds now.
+	pub fn snapshot(&self) -> Snapshot {
+		self.state
+			.read()
+			.unwrap_or_else(PoisonError::into_inner)
+			.clone()
+	}
+
+	/// The clients, for the services.
+	pub fn apps(&self) -> Apps {
+		self.snapshot()
+			.entries
+			.iter()
+			.fold(Apps::new(), |apps, (name, entry)| {
+				entry.client.add_to(apps, name)
+			})
+	}
+
+	/// Runs `config` from now on: keeps the tentacle of every app that is reached as before,
+	/// builds the others and drops the ones that are gone.
+	///
+	/// # Errors
+	///
+	/// When a tentacle cannot be built from what the configuration says. Nothing changes then.
+	pub fn apply(&self, config: AppsConfig) -> Result<Changes, Vec<String>> {
+		let before = self.snapshot();
+		let mut entries = BTreeMap::new();
+		let mut changes = Changes::default();
+		let mut problems = Vec::new();
+
+		for app in &config.apps {
+			let kept = before
+				.entries
+				.get(&app.name)
+				.filter(|entry| entry.reaches(app));
+
+			if let Some(entry) = kept {
+				entries.insert(
+					app.name.clone(),
+					Entry {
+						app: app.clone(),
+						..entry.clone()
+					},
+				);
+				continue;
+			}
+
+			match settings(app) {
+				Ok(settings) => {
+					if before.entries.contains_key(&app.name) {
+						changes.changed.push(app.name.clone());
+					} else {
+						changes.added.push(app.name.clone());
+					}
+
+					entries.insert(
+						app.name.clone(),
+						Entry {
+							app: app.clone(),
+							client: Client::new(&self.connector, app, settings),
+							checked: None,
+						},
+					);
+				}
+				// The problem names the app, never what the error holds about its address
+				Err(_) => problems.push(format!(
+					"{}: app \"{}\": its client cannot be set up with this url and credential",
+					app.file, app.name
+				)),
+			}
+		}
+
+		if !problems.is_empty() {
+			return Err(problems);
+		}
+
+		for (name, entry) in &before.entries {
+			let kind = entry.app.kind.as_str();
+			let gone = entries
+				.get(name)
+				.is_none_or(|now| now.app.kind != entry.app.kind);
+
+			if gone {
+				self.metrics.up.remove([name.as_str(), kind]);
+				self.metrics.drift.remove([name.as_str(), kind]);
+			}
+
+			if !entries.contains_key(name) {
+				changes.removed.push(name.clone());
+			}
+		}
+
+		let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+		state.config = Arc::new(config);
+		state.loaded_at = unix_ms();
+		state.entries = entries;
+		state.rejected = None;
+
+		for (name, entry) in &state.entries {
+			let labels = [name.as_str(), entry.app.kind.as_str()];
+			let health = entry.client.tentacle().health();
+
+			self.metrics
+				.up
+				.set(labels, f64::from(u8::from(health.reachable)));
+			self.metrics.drift.set(
+				labels,
+				f64::from(u8::from(matches!(
+					health.contract,
+					ContractStatus::Drift(_)
+				))),
+			);
+		}
+
+		Ok(changes)
+	}
+
+	/// Notes a configuration that was turned down; the running one stays.
+	pub fn reject(&self, problems: Vec<String>) {
+		self.state
+			.write()
+			.unwrap_or_else(PoisonError::into_inner)
+			.rejected = Some(Rejected {
+			at: unix_ms(),
+			problems,
+		});
+	}
+
+	/// Forgets a configuration that was turned down: the files are back to the running one.
+	pub fn settle(&self) {
+		self.state
+			.write()
+			.unwrap_or_else(PoisonError::into_inner)
+			.rejected = None;
+	}
+
+	/// Probes every app at once, each by `deadline`, and keeps what they said.
+	pub async fn probe(&self, deadline: Instant) {
+		let mut probes = JoinSet::new();
+
+		for (name, entry) in self.snapshot().entries {
+			let tentacle = entry.client.tentacle();
+
+			probes.spawn(async move {
+				let health = tentacle.probe(deadline).await;
+
+				(name, entry.app.kind, tentacle, health)
+			});
+		}
+
+		while let Some(probed) = probes.join_next().await {
+			let Ok((name, kind, tentacle, health)) = probed else {
+				continue;
+			};
+			let labels = [name.as_str(), kind.as_str()];
+			let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+
+			// An app a reload replaced meanwhile keeps the health of its own tentacle
+			let Some(entry) = state
+				.entries
+				.get_mut(&name)
+				.filter(|entry| Arc::ptr_eq(&entry.client.tentacle(), &tentacle))
+			else {
+				continue;
+			};
+
+			self.metrics
+				.up
+				.set(labels, f64::from(u8::from(health.reachable)));
+			self.metrics.drift.set(
+				labels,
+				f64::from(u8::from(matches!(
+					health.contract,
+					ContractStatus::Drift(_)
+				))),
+			);
+			entry.checked = Some((health, unix_ms()));
+		}
+	}
+
+	/// The job that probes every app each minute.
+	pub fn job(registry: &Arc<Self>) -> Job {
+		let registry = Arc::clone(registry);
+		let (owner, name) = HEALTH_JOB;
+
+		Job::new(owner, name, PROBE_EVERY, move |_| {
+			let registry = Arc::clone(&registry);
+
+			async move {
+				registry.probe(Instant::now() + PROBE_DEADLINE).await;
+				Ok::<_, JobError>(())
+			}
+		})
+	}
+}
+
+#[cfg(test)]
+mod tests;

@@ -28,7 +28,7 @@ use crate::log;
 use crate::metrics::{Counter, DURATION_BUCKETS, Histogram, RegisterError, Registry};
 use crate::net::Peer;
 
-pub use routes::{FrontDoor, ReadyCheck, router};
+pub use routes::{FrontDoor, PageRedirect, ReadyCheck, router};
 
 /// What the engine puts on every response, replacing the same header from the web process. The
 /// web process sets none of them itself.

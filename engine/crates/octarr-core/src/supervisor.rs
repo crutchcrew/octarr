@@ -18,9 +18,11 @@
 //! A shutdown is heard in every wait, and stopping the child for one has a deadline that covers
 //! the kill and the reap after it as well.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use nix::sys::signal::{Signal, killpg};
@@ -46,6 +48,10 @@ const SLOW_START: Duration = Duration::from_secs(30);
 pub const KILL_RESERVE: Duration = Duration::from_secs(2);
 /// Said of a child that is still there when the time for reaping it is over.
 const UNREAPED: &str = "the killed web process has not ended; leaving it behind";
+
+/// The names of more variables the child never gets: the ones the app credentials are read from.
+/// Shared, so a reload of the configuration changes what the next start withholds.
+pub type Withheld = Arc<RwLock<BTreeSet<String>>>;
 
 /// What the child never gets from the engine's environment: the metrics token guards routes only
 /// the engine answers, the setup code is checked by the engine alone, and the database and its
@@ -167,6 +173,7 @@ pub struct Supervisor {
 	stop_timeout: Duration,
 	metrics: WebMetrics,
 	status: watch::Sender<WebStatus>,
+	withheld: Withheld,
 }
 
 impl Supervisor {
@@ -194,9 +201,17 @@ impl Supervisor {
 				stop_timeout,
 				metrics,
 				status,
+				withheld: Withheld::default(),
 			},
 			receiver,
 		)
+	}
+
+	/// Withholds the variables `names` holds at each start too, beside [`WITHHELD`].
+	#[must_use]
+	pub fn withholding(mut self, names: Withheld) -> Self {
+		self.withheld = names;
+		self
 	}
 
 	fn spawn(&self) -> std::io::Result<Child> {
@@ -214,6 +229,15 @@ impl Supervisor {
 		};
 
 		for name in WITHHELD {
+			command.env_remove(name);
+		}
+
+		for name in self
+			.withheld
+			.read()
+			.unwrap_or_else(PoisonError::into_inner)
+			.iter()
+		{
 			command.env_remove(name);
 		}
 

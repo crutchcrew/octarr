@@ -5,11 +5,15 @@
 //! resource adds a step to each: where the resource opens in the boot, and how it closes in
 //! [`shutdown::LastSteps`].
 
+mod api;
+mod apps;
 mod boot;
 mod cli;
 mod database;
 mod health;
 mod jobs;
+mod reload;
+mod services;
 mod shutdown;
 
 use std::io::Write as _;
@@ -17,7 +21,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-use octarr_core::config::{Config, Launch};
+use octarr_core::config::files::AppsConfig;
+use octarr_core::config::{Config, Env, Launch};
 use octarr_core::log;
 use octarr_core::server::Listening;
 use octarr_core::supervisor::{Outcome, Stop};
@@ -32,7 +37,7 @@ fn main() -> ExitCode {
 		Command::Healthcheck => {
 			with_config(Launch::Serve, |config| block_on(false, healthcheck(config)))
 		}
-		Command::ConfigCheck(launch) => with_config(launch, |_| ExitCode::SUCCESS),
+		Command::ConfigCheck(launch) => with_config(launch, |config| config_check(&config)),
 		Command::Version => print(&format!("octarr {}\n", boot::VERSION)),
 		Command::Help => print(cli::USAGE),
 		Command::Unknown(words) => {
@@ -85,6 +90,27 @@ fn block_on(many_threads: bool, work: impl Future<Output = ExitCode>) -> ExitCod
 	}
 }
 
+/// Checks the config directory as a reload would, and prints what it holds with every secret
+/// masked, or every problem.
+fn config_check(config: &Config) -> ExitCode {
+	let ids = match services::registrar() {
+		Ok(registrar) => registrar.ids(),
+		Err(problem) => return failed(problem),
+	};
+
+	match AppsConfig::load(
+		config.apps.config_dir.as_deref(),
+		&Env::from_process(),
+		&ids,
+	) {
+		Ok(apps) => print(&format!("The settings are valid.\n{}", apps.describe())),
+		Err(error) => {
+			eprintln!("{error}");
+			ExitCode::FAILURE
+		}
+	}
+}
+
 async fn healthcheck(config: Config) -> ExitCode {
 	match health::check(&config.http.local_authority()).await {
 		Ok(()) => ExitCode::SUCCESS,
@@ -112,7 +138,7 @@ async fn failed_after(last: LastSteps, problem: impl std::fmt::Display) -> ExitC
 
 /// What ended the run.
 enum Ending {
-	/// SIGTERM, SIGINT or SIGHUP.
+	/// SIGTERM or SIGINT.
 	Signal,
 	/// The web process is gone for good: it failed before it ever answered.
 	Web(Outcome),
@@ -128,6 +154,10 @@ fn boot_failure(code: i32) -> ExitCode {
 	)
 }
 
+#[expect(
+	clippy::too_many_lines,
+	reason = "the boot and the shutdown are written out here as ordered steps, to be read in one place"
+)]
 async fn run(config: Config) -> ExitCode {
 	let config = Arc::new(config);
 	// What the shutdown runs last: each boot step that opens something adds how to close it
@@ -147,17 +177,24 @@ async fn run(config: Config) -> ExitCode {
 		Err(problem) => return failed(problem),
 	};
 
-	// 3. The database: opened and migrated before anything can ask for it, and before the web
-	//    process is started, so a database this binary can't use stops the boot with nothing
-	//    running. The head's own migrations run first; each service's set goes in the list, in a
-	//    fixed order. Its close is the last of the last steps.
-	let (db, database_ready) = match database::open(&config.storage, &[], &metrics.registry).await {
-		Ok(opened) => opened,
+	// 3. The services, checked as they register: a bad declaration stops the boot here
+	let registrar = match services::registrar() {
+		Ok(registrar) => registrar,
 		Err(problem) => return failed(problem),
 	};
+
+	// 4. The database: opened and migrated before anything can ask for it, and before the web
+	//    process is started, so a database this binary can't use stops the boot with nothing
+	//    running. The head's own migrations run first, then each service's, whether it is on or
+	//    off, in the order they registered. Its close is the last of the last steps.
+	let (db, database_ready) =
+		match database::open(&config.storage, &registrar.migrations(), &metrics.registry).await {
+			Ok(opened) => opened,
+			Err(problem) => return failed(problem),
+		};
 	last.add("close the database", database::close(db.clone()));
 
-	// 4. The secret of this boot, which the web process proves itself with, and sign-in over the
+	// 5. The secret of this boot, which the web process proves itself with, and sign-in over the
 	//    database: who may ask for what. The setup code is printed here while no account exists.
 	let secret = match boot::secret() {
 		Ok(secret) => secret,
@@ -168,28 +205,52 @@ async fn run(config: Config) -> ExitCode {
 		Err(problem) => return failed_after(last, problem).await,
 	};
 
-	// 5. The jobs: the head's own, then each service's, in the list. They stop before the
-	//    database closes.
-	let jobs = match jobs::start(&db, &auth, &config.storage, &metrics.registry, Vec::new()).await {
+	// 6. The services, mounted, and the apps from the config directory, which turn each one on
+	//    or off. A configuration with a problem leaves every app out until it is fixed: the
+	//    Apps page says what the problem is.
+	let mut mounted = match services::mount(registrar, &config, &db, &metrics.registry).await {
+		Ok(mounted) => mounted,
+		Err(problem) => return failed_after(last, problem).await,
+	};
+
+	// 7. The jobs: the head's own, then each service's and the probe of the apps. They stop
+	//    before the database closes.
+	let jobs = match jobs::start(
+		&db,
+		&auth,
+		&config.storage,
+		&metrics.registry,
+		mounted.jobs(),
+	)
+	.await
+	{
 		Ok(jobs) => jobs,
 		Err(problem) => return failed_after(last, problem).await,
 	};
+	mounted.started(&jobs);
 	last.add("stop the jobs", async {
 		jobs::stop(jobs).await;
 		Ok(())
 	});
 
-	// 6. The public listener. Bound before the web process starts, so a taken port stops the boot
+	// 8. Reloads, on SIGHUP and whenever the config directory changes. They stop first.
+	let watching = mounted.watch(signals.hangups());
+	last.add("stop the reloads", async move {
+		watching.abort();
+		Ok(())
+	});
+
+	// 9. The public listener. Bound before the web process starts, so a taken port stops the boot
 	//    before anything else runs.
 	let listener = match boot::listen(&config.http).await {
 		Ok(listener) => listener,
 		Err(problem) => return failed_after(last, problem).await,
 	};
 
-	// 7. The web process, with the secret
-	let mut web = boot::start_web(&config, &secret, metrics.web.clone());
+	// 10. The web process, with the secret and without the apps' credentials
+	let mut web = boot::start_web(&config, &secret, metrics.web.clone(), mounted.withheld());
 
-	// 8. Serve. Until the web process answers, pages get the engine's own 503.
+	// 11. Serve. Until the web process answers, pages get the engine's own 503.
 	log::info(format_args!(
 		"listening on http://{} (web process on 127.0.0.1:{})",
 		listener.local_addr().map_or_else(
@@ -204,8 +265,9 @@ async fn run(config: Config) -> ExitCode {
 		metrics,
 		auth,
 		&web,
-		axum::Router::new(),
+		mounted.routes(),
 		vec![database_ready],
+		Some(mounted.pages()),
 	);
 
 	// ── Run, until a signal or until the web process fails before it ever answered. ──

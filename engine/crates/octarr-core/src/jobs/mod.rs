@@ -392,6 +392,12 @@ impl Job {
 		(self.run)(context)
 	}
 
+	/// One run of the job's function, now and outside the runner: nothing is recorded and no
+	/// lease is taken. For tests and tools, with [`JobContext::detached`].
+	pub fn run_now(&self, context: JobContext) -> JobFuture {
+		self.start(context)
+	}
+
 	/// Whether the job runs right now.
 	fn is_active(&self) -> bool {
 		self.when.as_ref().is_none_or(|active| active())

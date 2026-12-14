@@ -1653,6 +1653,17 @@ dependencies = [
 [[package]]
 name = "octarr-downloads"
 version = "0.1.0"
+dependencies = [
+ "axum",
+ "octarr-core",
+ "octarr-mocks",
+ "octarr-tentacles",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "ts-rs",
+]
 
 [[package]]
 name = "octarr-engine"
@@ -1668,14 +1679,31 @@ dependencies = [
  "hyper",
  "hyper-util",
  "octarr-core",
+ "octarr-downloads",
+ "octarr-healer",
+ "octarr-mocks",
+ "octarr-tentacles",
+ "serde",
  "serde_json",
  "tokio",
+ "ts-rs",
  "url",
 ]
 
 [[package]]
 name = "octarr-healer"
 version = "0.1.0"
+dependencies = [
+ "axum",
+ "octarr-core",
+ "octarr-mocks",
+ "octarr-tentacles",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "ts-rs",
+]
 
 [[package]]
 name = "octarr-mocks"

@@ -10,8 +10,8 @@ use octarr_core::events::{self, Events, StreamMetrics, Streams};
 use octarr_core::log;
 use octarr_core::metrics::{RegisterError, Registry};
 use octarr_core::proxy::Upstream;
-use octarr_core::server::{self, FrontDoor, HttpMetrics, Listening, ReadyCheck};
-use octarr_core::supervisor::{Outcome, Stop, Supervisor, WebMetrics, WebStatus};
+use octarr_core::server::{self, FrontDoor, HttpMetrics, Listening, PageRedirect, ReadyCheck};
+use octarr_core::supervisor::{Outcome, Stop, Supervisor, WebMetrics, WebStatus, Withheld};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::watch;
@@ -22,13 +22,14 @@ use crate::shutdown::{DRAIN_REQUESTS, STOP_WEB};
 /// The version the binary reports: the workspace's.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The signals that stop the engine, heard from the first step on so one that arrives during the
-/// boot is not lost: SIGTERM, SIGINT, and SIGHUP, which a closing terminal sends. Left alone,
-/// SIGHUP would end the engine at once and leave the web process running without it.
+/// The signals that stop the engine, SIGTERM and SIGINT, heard from the first step on so one that
+/// arrives during the boot is not lost. SIGHUP is heard from then on too, and reloads the app
+/// configuration ([`Signals::hangups`]): left alone, it would end the engine at once and leave the
+/// web process running without it.
 pub struct Signals {
 	terminate: Signal,
 	interrupt: Signal,
-	hangup: Signal,
+	hangup: Option<Signal>,
 }
 
 impl Signals {
@@ -39,17 +40,22 @@ impl Signals {
 		Ok(Self {
 			terminate: install(SignalKind::terminate())?,
 			interrupt: install(SignalKind::interrupt())?,
-			hangup: install(SignalKind::hangup())?,
+			hangup: Some(install(SignalKind::hangup())?),
 		})
 	}
 
-	/// The next signal's name.
+	/// The next stopping signal's name.
 	pub async fn next(&mut self) -> &'static str {
 		tokio::select! {
 			_ = self.terminate.recv() => "SIGTERM",
 			_ = self.interrupt.recv() => "SIGINT",
-			_ = self.hangup.recv() => "SIGHUP",
 		}
+	}
+
+	/// The SIGHUPs, for the reload. Once taken they no longer reach [`Signals`], which never
+	/// stops on one.
+	pub fn hangups(&mut self) -> Option<Signal> {
+		self.hangup.take()
 	}
 }
 
@@ -172,9 +178,12 @@ pub struct Web {
 	pub supervised: JoinHandle<Outcome>,
 }
 
-pub fn start_web(config: &Config, secret: &Secret, metrics: WebMetrics) -> Web {
+/// Starts the web process. `withheld` names the variables of the engine's environment it is not
+/// given beside the fixed ones: those the app credentials are read from.
+pub fn start_web(config: &Config, secret: &Secret, metrics: WebMetrics, withheld: Withheld) -> Web {
 	let upstream = Upstream::new(config.web.port, secret.clone());
 	let (supervisor, status) = Supervisor::new(config, secret, upstream.clone(), metrics, STOP_WEB);
+	let supervisor = supervisor.withholding(withheld);
 	let (stop, stopping) = watch::channel(Stop::Running);
 
 	Web {
@@ -194,8 +203,12 @@ pub struct Serving {
 }
 
 /// Starts answering. `services` are the routes of everything the engine answers itself beside
-/// its own and those of sign-in, empty until the first service arrives, and `checks` what `/readyz` waits for
-/// beside the web process.
+/// its own and those of sign-in: the services' APIs and the head's, and `checks` what `/readyz` waits for
+/// beside the web process. `pages` says where a page of a service that is off leads instead.
+#[expect(
+	clippy::too_many_arguments,
+	reason = "each is one part the boot made, handed over once"
+)]
 pub fn serve(
 	listener: TcpListener,
 	config: Arc<Config>,
@@ -204,6 +217,7 @@ pub fn serve(
 	web: &Web,
 	services: axum::Router,
 	checks: Vec<ReadyCheck>,
+	pages: Option<PageRedirect>,
 ) -> Serving {
 	let streams = Streams::new(
 		auth.events().clone(),
@@ -219,6 +233,7 @@ pub fn serve(
 		web: web.status.clone(),
 		checks,
 		streams,
+		pages,
 	});
 	let (told, telling) = watch::channel(Listening::Open);
 

@@ -20,14 +20,25 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 octarr-core.workspace = true
+octarr-downloads.workspace = true
+octarr-healer.workspace = true
+octarr-tentacles.workspace = true
+serde.workspace = true
 tokio.workspace = true
+ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
 base64.workspace = true
 http-body.workspace = true
+octarr-mocks.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 url.workspace = true
+
+[features]
+# The TypeScript types of the API, which `bun run types` writes into the app. Never in a release
+# build.
+ts = ["dep:ts-rs", "octarr-core/ts", "octarr-healer/ts", "octarr-downloads/ts"]
 
 [lints]
 workspace = true

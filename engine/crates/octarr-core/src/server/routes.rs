@@ -32,6 +32,10 @@ pub struct ReadyCheck {
 	pub ready: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
+/// Where a page leads instead of the web process, by its path; `None` shows the page. The
+/// services' registry answers it: the pages of a service that is off lead to `/apps`.
+pub type PageRedirect = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// What the engine's own routes and the proxy share.
 pub struct FrontDoor {
 	pub config: Arc<Config>,
@@ -45,6 +49,8 @@ pub struct FrontDoor {
 	pub checks: Vec<ReadyCheck>,
 	/// The event bus and its stream, `/api/v1/events`.
 	pub streams: Streams,
+	/// Asked before a page goes to the web process.
+	pub pages: Option<PageRedirect>,
 }
 
 impl FrontDoor {
@@ -112,6 +118,16 @@ fn bearer_matches(token: &Secret, headers: &HeaderMap) -> bool {
 
 	scheme.eq_ignore_ascii_case("bearer")
 		&& bool::from(sent.trim().as_bytes().ct_eq(token.expose().as_bytes()))
+}
+
+/// 303 to `location`, a path the registry wrote. One that is no header value leads home.
+fn see_other(location: &str) -> Response<Body> {
+	let mut response = plain(StatusCode::SEE_OTHER, "text/plain; charset=utf-8", "");
+	response.headers_mut().insert(
+		header::LOCATION,
+		HeaderValue::from_str(location).unwrap_or_else(|_| HeaderValue::from_static("/")),
+	);
+	response
 }
 
 /// `GET /healthz`: the engine is up. It says nothing about the web process, so a container's
@@ -224,6 +240,15 @@ async fn proxy(State(door): State<Arc<FrontDoor>>, request: Request) -> Response
 	// of the engine takes doesn't exist for one
 	if request.extensions().get::<TokenGrant>().is_some() {
 		return RouteClass::API.on(auth::api_not_found());
+	}
+
+	// Behind the gate, so a stranger learns nothing of which services are on
+	if let Some(to) = door
+		.pages
+		.as_ref()
+		.and_then(|pages| pages(request.uri().path()))
+	{
+		return RouteClass::WEB.on(see_other(&to));
 	}
 
 	if !door.web_ready() {

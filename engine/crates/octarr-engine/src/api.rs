@@ -1,0 +1,454 @@
+//! The head's own API, under `/api/v1/core/`, behind the gate: the apps and their health, the
+//! services and the navigation, what Home shows, and the configuration that runs.
+//!
+//! The answers are typed: `bun run types` turns these structs into the TypeScript the pages
+//! read them with. Nothing here holds a credential, the name of a user an app signs in as, or a
+//! value from the environment: only the names of the variables credentials come from would be
+//! secret-free, and even those stay on the engine's side.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::Response;
+use axum::routing::get;
+use octarr_core::apps::Kind;
+use octarr_core::config::files;
+use octarr_core::db::unix_ms;
+use octarr_core::service::{
+	APPS_PAGE, NavEntry, Off, ServiceInfo, Services, State as ServiceState, SummaryOutcome, json,
+};
+use octarr_tentacles::Instant;
+use octarr_tentacles::contract::ContractStatus;
+use octarr_tentacles::http::ErrorClass;
+use serde::Serialize;
+
+use crate::apps::{AppRegistry, Entry};
+
+/// How long Home waits for the services' summaries.
+const SUMMARY_DEADLINE: Duration = Duration::from_secs(3);
+
+/// What the routes read.
+pub struct Core {
+	pub registry: Arc<AppRegistry>,
+	pub services: Services,
+}
+
+/// `GET /api/v1/core/apps`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "core-apps.ts"))]
+pub struct AppsAnswer {
+	/// Every configured app, by name.
+	pub apps: Vec<AppView>,
+	/// What a service needs that no app is configured for, with the lines that would add one.
+	pub missing: Vec<MissingNeed>,
+}
+
+/// One configured app.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "core-apps.ts"))]
+pub struct AppView {
+	pub name: String,
+	pub kind: Kind,
+	/// The kind as a page writes it (`qBittorrent`).
+	pub title: String,
+	/// Where the app is: no user, password or query, the configuration made sure.
+	pub url: String,
+	/// The file of the config directory that declares it.
+	pub file: String,
+	/// The services that need it or use it, by title.
+	pub used_by: Vec<String>,
+	pub health: HealthView,
+}
+
+/// What the last look at an app found.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "core-apps.ts"))]
+pub struct HealthView {
+	/// Whether the app answered the last request that was sent to it.
+	pub reachable: bool,
+	/// The version it reports, once read.
+	pub version: Option<String>,
+	pub contract: ContractView,
+	/// How the app differs from what its client was written for.
+	pub drift: Vec<DriftView>,
+	/// The class of the last failure (`timeout`, `auth`, …).
+	#[cfg_attr(feature = "ts", ts(type = "string | null"))]
+	pub last_error: Option<ErrorClass>,
+	/// When it happened, in Unix milliseconds.
+	#[cfg_attr(feature = "ts", ts(type = "number | null"))]
+	pub last_error_at: Option<i64>,
+	/// When the app was last probed, in Unix milliseconds. `null` until the first probe.
+	#[cfg_attr(feature = "ts", ts(type = "number | null"))]
+	pub checked_at: Option<i64>,
+}
+
+/// Whether the app is the one its client was written for.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "core-apps.ts"))]
+pub enum ContractView {
+	Unknown,
+	Ok,
+	Drift,
+}
+
+/// One difference between the app and its client.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "core-apps.ts"))]
+pub struct DriftView {
+	pub what: String,
+	pub expected: String,
+	pub found: String,
+}
+
+/// A service's need that no configured app meets.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "core-apps.ts"))]
+pub struct MissingNeed {
+	/// The service's id.
+	pub service: String,
+	/// Its title.
+	pub title: String,
+	/// The kinds, any one of which would do.
+	pub kinds: Vec<Kind>,
+	/// For each kind, what a file of the config directory needs to add it.
+	pub snippets: Vec<String>,
+}
+
+/// `GET /api/v1/core/services`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "core-services.ts"))]
+pub struct ServicesAnswer {
+	pub services: Vec<ServiceView>,
+	/// The entries of the services that are on, in order.
+	pub navigation: Vec<NavEntry>,
+}
+
+/// One service.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "core-services.ts"))]
+pub struct ServiceView {
+	pub id: String,
+	pub title: String,
+	pub on: bool,
+	/// Why it is off.
+	pub off: Option<Off>,
+	/// Why it is off, in a sentence.
+	pub message: Option<String>,
+	/// Where its page is.
+	pub path: String,
+	/// What it needs: each entry is kinds of which one is enough.
+	pub needs: Vec<Vec<Kind>>,
+	/// What it uses when it is there.
+	pub uses: Vec<Kind>,
+}
+
+/// `GET /api/v1/core/home`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "core-home.ts"))]
+pub struct HomeAnswer {
+	pub services: Vec<HomeService>,
+	pub apps: AppsRollup,
+}
+
+/// One service's card on Home.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "core-home.ts"))]
+pub struct HomeService {
+	pub id: String,
+	pub title: String,
+	/// Its page while it is on; the Apps page, with what is missing, while it is off.
+	pub link: String,
+	pub outcome: SummaryOutcome,
+}
+
+/// The apps' health in a few numbers.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "core-home.ts"))]
+pub struct AppsRollup {
+	#[cfg_attr(feature = "ts", ts(type = "number"))]
+	pub total: usize,
+	#[cfg_attr(feature = "ts", ts(type = "number"))]
+	pub reachable: usize,
+	/// The names of the apps that did not answer.
+	pub unreachable: Vec<String>,
+	/// The names of the apps that differ from what their clients were written for.
+	pub drifting: Vec<String>,
+}
+
+/// `GET /api/v1/core/config`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "core-config.ts"))]
+pub struct ConfigAnswer {
+	/// `OCTARR_CONFIG_DIR`, when it is set.
+	pub dir: Option<String>,
+	/// Whether the directory exists.
+	pub found: bool,
+	/// The SHA-256 of the running configuration without its secrets.
+	pub hash: String,
+	/// Its first twelve digits.
+	pub short_hash: String,
+	/// The files read, in order.
+	pub files: Vec<String>,
+	/// When the running configuration was loaded, in Unix milliseconds.
+	#[cfg_attr(feature = "ts", ts(type = "number"))]
+	pub loaded_at: i64,
+	/// The last version that was turned down since, if any.
+	pub rejected: Option<RejectedView>,
+	/// What a file needs to declare one app: an example to start from.
+	pub example: String,
+}
+
+/// A version of the configuration that was turned down.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "core-config.ts"))]
+pub struct RejectedView {
+	/// When, in Unix milliseconds.
+	#[cfg_attr(feature = "ts", ts(type = "number"))]
+	pub at: i64,
+	/// Every problem, each with its file.
+	pub problems: Vec<String>,
+}
+
+/// A time on the tentacles' clock as a wall-clock time.
+fn wall(at: Instant, now: Instant, now_ms: i64) -> i64 {
+	let ago = i64::try_from(now.saturating_duration_since(at).as_millis()).unwrap_or(i64::MAX);
+
+	now_ms.saturating_sub(ago)
+}
+
+fn health(entry: &Entry, now: Instant, now_ms: i64) -> HealthView {
+	let (health, checked_at) = entry.health();
+	let (contract, drift) = match health.contract {
+		ContractStatus::Unknown => (ContractView::Unknown, Vec::new()),
+		ContractStatus::Ok => (ContractView::Ok, Vec::new()),
+		ContractStatus::Drift(drift) => (
+			ContractView::Drift,
+			drift
+				.into_iter()
+				.map(|drift| DriftView {
+					what: drift.what,
+					expected: drift.expected,
+					found: drift.found,
+				})
+				.collect(),
+		),
+	};
+
+	HealthView {
+		reachable: health.reachable,
+		version: health.version,
+		contract,
+		drift,
+		last_error: health.last_error.map(|error| error.class),
+		last_error_at: health.last_error.map(|error| wall(error.at, now, now_ms)),
+		checked_at,
+	}
+}
+
+fn page(info: &ServiceInfo) -> String {
+	info.navigation
+		.first()
+		.map_or_else(|| format!("/{}/", info.id), |entry| entry.path.clone())
+}
+
+fn apps(core: &Core) -> AppsAnswer {
+	let snapshot = core.registry.snapshot();
+	let services = core.services.info();
+	let (now, now_ms) = (Instant::now(), unix_ms());
+	let configured = snapshot
+		.entries
+		.values()
+		.map(|entry| entry.app.kind)
+		.collect();
+
+	AppsAnswer {
+		apps: snapshot
+			.entries
+			.values()
+			.map(|entry| AppView {
+				name: entry.app.name.clone(),
+				kind: entry.app.kind,
+				title: entry.app.kind.title().to_owned(),
+				url: entry.app.url.clone(),
+				file: entry.app.file.clone(),
+				used_by: services
+					.iter()
+					.filter(|info| info.needs.kinds().contains(&entry.app.kind))
+					.map(|info| info.title.to_owned())
+					.collect(),
+				health: health(entry, now, now_ms),
+			})
+			.collect(),
+		missing: services
+			.iter()
+			.flat_map(|info| {
+				info.needs
+					.unmet(&configured)
+					.into_iter()
+					.map(|kinds| MissingNeed {
+						service: info.id.to_owned(),
+						title: info.title.to_owned(),
+						snippets: kinds.iter().map(|kind| files::snippet(*kind)).collect(),
+						kinds,
+					})
+			})
+			.collect(),
+	}
+}
+
+fn services(core: &Core) -> ServicesAnswer {
+	ServicesAnswer {
+		services: core
+			.services
+			.info()
+			.into_iter()
+			.map(|info| {
+				let (on, off) = match &info.state {
+					ServiceState::On => (true, None),
+					ServiceState::Off(off) => (false, Some(off.clone())),
+				};
+
+				ServiceView {
+					id: info.id.to_owned(),
+					title: info.title.to_owned(),
+					on,
+					message: off.as_ref().map(|off| off.message(info.title)),
+					off,
+					path: page(&info),
+					needs: info.needs.required().to_vec(),
+					uses: info.needs.optional(),
+				}
+			})
+			.collect(),
+		navigation: core.services.navigation(),
+	}
+}
+
+async fn home(core: &Core) -> HomeAnswer {
+	let summaries = core
+		.services
+		.summaries(Instant::now() + SUMMARY_DEADLINE)
+		.await;
+	let info = core.services.info();
+	let snapshot = core.registry.snapshot();
+	let mut rollup = AppsRollup {
+		total: snapshot.entries.len(),
+		reachable: 0,
+		unreachable: Vec::new(),
+		drifting: Vec::new(),
+	};
+
+	for (name, entry) in &snapshot.entries {
+		let (health, _) = entry.health();
+
+		if health.reachable {
+			rollup.reachable += 1;
+		} else {
+			rollup.unreachable.push(name.clone());
+		}
+
+		if matches!(health.contract, ContractStatus::Drift(_)) {
+			rollup.drifting.push(name.clone());
+		}
+	}
+
+	HomeAnswer {
+		services: summaries
+			.into_iter()
+			.map(|summary| {
+				let link = match &summary.outcome {
+					SummaryOutcome::Off { off, .. } => {
+						format!("{APPS_PAGE}?{}", off.query(summary.id))
+					}
+					SummaryOutcome::On { .. } | SummaryOutcome::Unavailable { .. } => info
+						.iter()
+						.find(|info| info.id == summary.id)
+						.map_or_else(|| format!("/{}/", summary.id), page),
+				};
+
+				HomeService {
+					id: summary.id.to_owned(),
+					title: summary.title.to_owned(),
+					link,
+					outcome: summary.outcome,
+				}
+			})
+			.collect(),
+		apps: rollup,
+	}
+}
+
+fn config(core: &Core) -> ConfigAnswer {
+	let snapshot = core.registry.snapshot();
+	let config = &snapshot.config;
+
+	ConfigAnswer {
+		dir: config.dir.as_ref().map(|dir| dir.display().to_string()),
+		found: config.found,
+		hash: config.hash().to_owned(),
+		short_hash: config.short_hash().to_owned(),
+		files: config.files.clone(),
+		loaded_at: snapshot.loaded_at,
+		rejected: snapshot.rejected.map(|rejected| RejectedView {
+			at: rejected.at,
+			problems: rejected.problems,
+		}),
+		example: files::snippet(Kind::Sonarr),
+	}
+}
+
+/// The routes, to merge into what the engine answers itself.
+pub fn routes(core: Arc<Core>) -> Router {
+	Router::new()
+		.route(
+			"/api/v1/core/apps",
+			get(|State(core): State<Arc<Core>>| async move { json(StatusCode::OK, &apps(&core)) }),
+		)
+		.route(
+			"/api/v1/core/services",
+			get(
+				|State(core): State<Arc<Core>>| async move { json(StatusCode::OK, &services(&core)) },
+			),
+		)
+		.route(
+			"/api/v1/core/home",
+			get(|State(core): State<Arc<Core>>| async move {
+				let answer: Response = json(StatusCode::OK, &home(&core).await);
+				answer
+			}),
+		)
+		.route(
+			"/api/v1/core/config",
+			get(
+				|State(core): State<Arc<Core>>| async move { json(StatusCode::OK, &config(&core)) },
+			),
+		)
+		.with_state(core)
+}
