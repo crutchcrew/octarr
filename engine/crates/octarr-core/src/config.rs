@@ -9,6 +9,7 @@
 //! (or a field of one) and its checks to [`Config::from_env`], without reshaping what is here.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fmt;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -67,12 +68,33 @@ pub struct Env {
 }
 
 impl Env {
-	/// The process's own environment. A variable that isn't UTF-8 is none of octarr's settings.
+	/// The process's own environment ([`Env::from_os`]).
 	#[must_use]
 	pub fn from_process() -> Self {
-		std::env::vars_os()
-			.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-			.collect()
+		Self::from_os(std::env::vars_os())
+	}
+
+	/// An environment as the system hands it over. A name that isn't UTF-8 is none of octarr's
+	/// settings. A value that isn't has no value octarr can read, but its name was set: a setting
+	/// refused for being set at all is refused with such a value too.
+	pub fn from_os(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Self {
+		let mut env = Self::default();
+
+		for (name, value) in vars {
+			let Ok(name) = name.into_string() else {
+				continue;
+			};
+
+			env.set.insert(name.clone());
+
+			if let Ok(value) = value.into_string()
+				&& !value.is_empty()
+			{
+				env.values.insert(name, value);
+			}
+		}
+
+		env
 	}
 
 	#[must_use]

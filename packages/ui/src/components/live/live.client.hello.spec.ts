@@ -133,13 +133,44 @@ describe('live stream opening', () => {
 		expect(answer(503, 'Mon, 31 Feb 2026 12:00:00 GMT')).toBeUndefined()
 		expect(answer(503, 'Mon, 14 Dec 2026 12:00:20 PST')).toBeUndefined()
 		expect(answer(503, '2026-12-14T12:00:20Z')).toBeUndefined()
-		// Two digits are this century's, unless that is more than 50 years ahead
-		expect(httpDate('Sunday, 06-Nov-94 08:49:37 GMT', now)).toBe(Date.parse('1994-11-06T08:49:37Z'))
-		expect(httpDate('Sun Nov  6 08:49:37 1994', now)).toBe(Date.parse('1994-11-06T08:49:37Z'))
-		expect(httpDate('Mon, 14 Dec 2026 24:00:00 GMT', now)).toBeUndefined()
 		expect(answer(503, 'soon')).toBeUndefined()
 		expect(answer(503, '-5')).toBeUndefined()
 		expect(answer(502, '5')).toBeUndefined()
 		expect(retryAfterOf(new Response('', { status: 429 }), now)).toBeUndefined()
+		// Two digits are this century's, unless that is more than 50 years ahead
+		expect(httpDate('Sunday, 06-Nov-94 08:49:37 GMT', now)).toBe(Date.parse('1994-11-06T08:49:37Z'))
+		expect(httpDate('Sun Nov  6 08:49:37 1994', now)).toBe(Date.parse('1994-11-06T08:49:37Z'))
+		expect(httpDate('Mon, 14 Dec 2026 24:00:00 GMT', now)).toBeUndefined()
+	})
+
+	it('reads a two-digit year against the moment 50 years ahead, and any four-digit year as it is', () => {
+		const newYear = Date.parse('2026-01-01T00:00:00Z')
+
+		// 31 Dec 2076 is past 1 Jan 2076: more than 50 years ahead, so it is 1976
+		expect(httpDate('Thursday, 31-Dec-76 23:59:59 GMT', newYear)).toBe(
+			Date.parse('1976-12-31T23:59:59Z'),
+		)
+		// The moment 50 years ahead is not more than that
+		expect(httpDate('Wednesday, 01-Jan-76 00:00:00 GMT', newYear)).toBe(
+			Date.parse('2076-01-01T00:00:00Z'),
+		)
+		expect(httpDate('Friday, 01-Jan-27 00:00:00 GMT', newYear)).toBe(
+			Date.parse('2027-01-01T00:00:00Z'),
+		)
+		expect(httpDate('Mon, 01 Jan 0005 00:00:00 GMT', newYear)).toBe(
+			Date.parse('0005-01-01T00:00:00Z'),
+		)
+		expect(httpDate('Mon Jan  1 00:00:00 0099', newYear)).toBe(Date.parse('0099-01-01T00:00:00Z'))
+	})
+
+	it('reads a leap second as the second after it, and no other 60th second', () => {
+		const now = Date.parse('2016-12-31T23:59:00Z')
+
+		expect(httpDate('Sat, 31 Dec 2016 23:59:60 GMT', now)).toBe(Date.parse('2017-01-01T00:00:00Z'))
+		expect(httpDate('Saturday, 31-Dec-16 23:59:60 GMT', now)).toBe(
+			Date.parse('2017-01-01T00:00:00Z'),
+		)
+		expect(httpDate('Sat, 31 Dec 2016 23:58:60 GMT', now)).toBeUndefined()
+		expect(httpDate('Sat, 31 Dec 2016 23:59:61 GMT', now)).toBeUndefined()
 	})
 })

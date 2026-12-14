@@ -30,44 +30,85 @@ const HTTP_DATES = [
 	/^(?:mon|tue|wed|thu|fri|sat|sun) (?<month>[a-z]{3}) (?<day>[ \d]\d) (?<time>\d{2}:\d{2}:\d{2}) (?<year>\d{4})$/iu,
 ]
 
+/* The parts of a date as an HTTP date writes them, the year aside. */
+interface DateParts {
+	month: number
+	day: number
+	hours: number
+	minutes: number
+	seconds: number
+}
+
+/*
+ * The moment `parts` name in `year`, any year at all, as `Date.UTC` would map years below 100 to
+ * the 1900s. Undefined for a day the month doesn't have. A leap second (`23:59:60`) is read as the
+ * second after it, which is when a wait for it ends.
+ */
+function moment(
+	year: number,
+	{ month, day, hours, minutes, seconds }: DateParts,
+): number | undefined {
+	const date = new Date(0)
+	const leap = seconds === 60
+
+	date.setUTCFullYear(year, month, day)
+	date.setUTCHours(hours, minutes, leap ? 59 : seconds)
+
+	if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month || date.getUTCDate() !== day) {
+		return undefined
+	}
+
+	return date.getTime() + (leap ? 1000 : 0)
+}
+
+/*
+ * An RFC 850 date's two-digit year: the latest year with those digits that is not more than 50
+ * years ahead of `now`, timestamp against timestamp (RFC 9110, section 5.6.7).
+ */
+function twoDigitYear(digits: number, parts: DateParts, now: number): number | undefined {
+	const cutoff = new Date(now)
+
+	cutoff.setUTCFullYear(cutoff.getUTCFullYear() + 50)
+
+	const century = Math.floor(new Date(now).getUTCFullYear() / 100) * 100
+
+	return [century + 100, century, century - 100]
+		.map((start) => moment(start + digits, parts))
+		.find((date) => date !== undefined && date <= cutoff.getTime())
+}
+
 /*
  * An HTTP date in milliseconds, in any of its three forms. Undefined for anything else, a date
  * `Date.parse` would read in some other form included.
  */
 export function httpDate(value: string, now: number): number | undefined {
-	const parts = HTTP_DATES.map((form) => form.exec(value)?.groups).find(Boolean)
+	const found = HTTP_DATES.map((form) => form.exec(value)?.groups).find(Boolean)
 
-	if (parts === undefined) {
+	if (found === undefined) {
 		return undefined
 	}
 
-	const month = MONTHS.indexOf(parts.month.toLowerCase())
 	// Every form writes the time as three pairs of digits
-	const [hours = 0, minutes = 0, seconds = 0] = parts.time.split(':').map(Number)
+	const [hours = 0, minutes = 0, seconds = 0] = found.time.split(':').map(Number)
 
-	if (month === -1) {
+	const parts: DateParts = {
+		month: MONTHS.indexOf(found.month.toLowerCase()),
+		day: Number(found.day),
+		hours,
+		minutes,
+		seconds,
+	}
+
+	// A minute has a 61st second only as the last of a day, when a leap second is added
+	const leap = seconds === 60 && hours === 23 && minutes === 59
+
+	if (parts.month === -1 || hours > 23 || minutes > 59 || (seconds > 59 && !leap)) {
 		return undefined
 	}
 
-	let year = Number(parts.year)
-
-	// Two digits are the year in this century, unless that is more than 50 years ahead
-	if (year < 100) {
-		const century = Math.floor(new Date(now).getUTCFullYear() / 100) * 100
-
-		year += year + century > new Date(now).getUTCFullYear() + 50 ? century - 100 : century
-	}
-
-	const day = Number(parts.day)
-	const date = Date.UTC(year, month, day, hours, minutes, seconds)
-	const read = new Date(date)
-
-	// A day the month doesn't have, or a time the day doesn't, rolls over: it is no date
-	return read.getUTCDate() === day &&
-		read.getUTCHours() === hours &&
-		read.getUTCMinutes() === minutes
-		? date
-		: undefined
+	return found.year.length === 2
+		? twoDigitYear(Number(found.year), parts, now)
+		: moment(Number(found.year), parts)
 }
 
 /*

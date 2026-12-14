@@ -429,6 +429,34 @@ fn dev(settings: &[(&str, &str)], base: &Path) -> Result<Config, ConfigError> {
 	Config::from_env_for(&env(settings), base, Launch::Dev)
 }
 
+#[cfg(unix)]
+#[test]
+fn a_setting_refused_for_being_set_is_refused_whatever_its_bytes() {
+	use std::os::unix::ffi::OsStringExt as _;
+
+	let env = Env::from_os([
+		(OsString::from("OCTARR_WEB_COMMAND"), OsString::from("true")),
+		(
+			OsString::from("OCTARR_WEB_DEV"),
+			OsString::from_vec(vec![0x31, 0xff]),
+		),
+		// A name that isn't UTF-8 is nobody's setting
+		(OsString::from_vec(vec![0x4f, 0xff]), OsString::from("1")),
+	]);
+
+	let result = Config::from_env(&env, Path::new("/srv/octarr"));
+
+	assert!(env.is_set("OCTARR_WEB_DEV"));
+	assert_eq!(env.get("OCTARR_WEB_DEV"), None);
+	assert_eq!(
+		problems(result),
+		[
+			"OCTARR_WEB_DEV: is read by nothing: a development server runs under `octarr dev`, as \
+			 `bun run dev` starts it, and `octarr` never loosens anything for one"
+		]
+	);
+}
+
 #[test]
 fn development_comes_from_the_launch_and_never_from_a_setting() {
 	let command = ("OCTARR_WEB_COMMAND", "true");

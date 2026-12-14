@@ -550,12 +550,17 @@ async fn an_opening_stream_whose_check_is_slow_gives_way_to_shutdown() {
 
 	let request = ok(Request::get(STREAM_PATH).body(Body::empty()));
 	let opening = tokio::spawn(router.oneshot(request));
-	while live.streams.open() == 0 {
+	// No clock moves while the readers are held, so everything here is given turns, not time:
+	// plenty for what is meant to happen, and a bound for what is not
+	let mut placed = false;
+	for _ in 0..10_000 {
+		placed = live.streams.open() == 1;
+		if placed || opening.is_finished() {
+			break;
+		}
 		tokio::task::yield_now().await;
 	}
 	live.events().close();
-	// No clock moves while the readers are held, so the opening is given turns, not time: plenty
-	// for one that hears the shutdown, and never enough for one that waits on the database
 	for _ in 0..10_000 {
 		if opening.is_finished() {
 			break;
@@ -574,6 +579,7 @@ async fn an_opening_stream_whose_check_is_slow_gives_way_to_shutdown() {
 		Err(never) => match never {},
 	};
 
+	assert!(placed, "the opening never took its place");
 	assert!(answered, "the opening waited for the database");
 	assert_eq!(open, 0);
 	assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
