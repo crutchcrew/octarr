@@ -389,7 +389,7 @@ impl Slot {
 
 		Some(isolated(
 			on,
-			pinned(runtime, async move {
+			pinned(&self.live, runtime, async move {
 				let _running = running;
 
 				service.summary(&context, deadline).await
@@ -770,7 +770,12 @@ async fn guard_service(
 		request.uri().path()
 	);
 
-	if let Ok(response) = isolated(&Handle::current(), pinned(runtime, next.run(request))).await {
+	if let Ok(response) = isolated(
+		&Handle::current(),
+		pinned(&guard.slot.live, runtime, next.run(request)),
+	)
+	.await
+	{
 		if response.extensions().get::<RouteClass>().is_none() {
 			RouteClass::SERVICE.on(response)
 		} else {

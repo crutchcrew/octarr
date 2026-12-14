@@ -1686,6 +1686,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tower",
  "ts-rs",
  "url",
 ]

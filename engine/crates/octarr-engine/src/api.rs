@@ -270,19 +270,19 @@ fn version(reported: &str) -> Option<String> {
 /// Text an app sent, as a page may show it: without control characters, and at most [`SHOWN`]
 /// characters, the last of them `…` when it was cut.
 fn shown(text: &str) -> String {
-	let kept: Vec<char> = text
+	// One more than is shown says whether it was cut, without reading the rest of a long text
+	let mut kept: Vec<char> = text
 		.chars()
 		.filter(|character| !character.is_control())
+		.take(SHOWN + 1)
 		.collect();
 
-	if kept.len() <= SHOWN {
-		kept.into_iter().collect()
-	} else {
-		kept.into_iter()
-			.take(SHOWN - 1)
-			.chain(std::iter::once('…'))
-			.collect()
+	if kept.len() > SHOWN {
+		kept.truncate(SHOWN - 1);
+		kept.push('…');
 	}
+
+	kept.into_iter().collect()
 }
 
 /// A time on the tentacles' clock as a wall-clock time.

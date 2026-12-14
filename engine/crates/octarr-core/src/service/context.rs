@@ -37,13 +37,18 @@ impl Runtime {
 tokio::task_local! {
 	/// The runtime a request or a summary was let in with, for the service's code that serves it:
 	/// it reads the same apps the decision to let it in was made with, whatever a reload does
-	/// meanwhile.
-	static PINNED: Arc<Runtime>;
+	/// meanwhile. With the [`Live`] it came from: only that one gives it.
+	static PINNED: (Live, Arc<Runtime>);
 }
 
-/// Runs `work` with `runtime` as what [`Live::now`] gives inside it.
-pub(super) fn pinned<F: Future>(runtime: Arc<Runtime>, work: F) -> impl Future<Output = F::Output> {
-	PINNED.scope(runtime, work)
+/// Runs `work` with `runtime`, which came from `live`, as what [`Live::now`] of that same `live`
+/// gives inside it.
+pub(super) fn pinned<F: Future>(
+	live: &Live,
+	runtime: Arc<Runtime>,
+	work: F,
+) -> impl Future<Output = F::Output> + use<F> {
+	PINNED.scope((live.clone(), runtime), work)
 }
 
 /// The running [`Runtime`], shared by the registry and every [`Context`]. Cheap to clone.
@@ -51,11 +56,19 @@ pub(super) fn pinned<F: Future>(runtime: Arc<Runtime>, work: F) -> impl Future<O
 pub(super) struct Live(Arc<RwLock<Arc<Runtime>>>);
 
 impl Live {
-	/// The runtime as it is now, whole; inside a request or a summary, the one it was let in with.
+	/// The runtime as it is now, whole; inside a request or a summary let in through this one,
+	/// the one it was let in with.
 	pub(super) fn now(&self) -> Arc<Runtime> {
 		PINNED
-			.try_with(Arc::clone)
-			.unwrap_or_else(|_| self.latest())
+			.try_with(|(live, runtime)| self.is(live).then(|| Arc::clone(runtime)))
+			.ok()
+			.flatten()
+			.unwrap_or_else(|| self.latest())
+	}
+
+	/// Whether `other` is this one, or a clone of it.
+	fn is(&self, other: &Self) -> bool {
+		Arc::ptr_eq(&self.0, &other.0)
 	}
 
 	/// The runtime as the last reload left it.

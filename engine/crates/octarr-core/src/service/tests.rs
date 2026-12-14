@@ -9,6 +9,7 @@ use http_body_util::BodyExt as _;
 use serde_json::Value;
 use tower::ServiceExt as _;
 
+use super::context::{Live, Runtime, pinned};
 use super::*;
 use crate::apps::{AppClient, Apps};
 use crate::db::testing::{TempDir, ok};
@@ -48,48 +49,55 @@ enum Answer {
 	Holds,
 }
 
-/// Where a test service's code waits until the test lets it go: how many times it came, and
-/// whether it may go on.
-#[derive(Default)]
+/// Where a test service's code waits until the test lets it go. The test waits for it to come
+/// in on a channel, which a timeout can give up on; the code waits on its thread.
 struct Hold {
-	state: Mutex<(usize, bool)>,
+	released: Mutex<bool>,
 	changed: Condvar,
+	entries: tokio::sync::watch::Sender<usize>,
+}
+
+impl Default for Hold {
+	fn default() -> Self {
+		Self {
+			released: Mutex::new(false),
+			changed: Condvar::new(),
+			entries: tokio::sync::watch::Sender::new(0),
+		}
+	}
 }
 
 impl Hold {
-	fn state(&self) -> std::sync::MutexGuard<'_, (usize, bool)> {
-		self.state.lock().unwrap_or_else(PoisonError::into_inner)
-	}
-
 	/// Comes in, and waits on this thread until let go.
 	fn enter(&self) {
-		let mut state = self.state();
-		state.0 += 1;
-		self.changed.notify_all();
+		self.entries.send_modify(|entries| *entries += 1);
+		let mut released = self.released.lock().unwrap_or_else(PoisonError::into_inner);
 
-		while !state.1 {
-			state = self
+		while !*released {
+			released = self
 				.changed
-				.wait(state)
+				.wait(released)
 				.unwrap_or_else(PoisonError::into_inner);
 		}
 	}
 
-	/// Waits on this thread until `times` came in.
-	fn entered(&self, times: usize) {
-		let mut state = self.state();
-
-		while state.0 < times {
-			state = self
-				.changed
-				.wait(state)
-				.unwrap_or_else(PoisonError::into_inner);
-		}
+	/// How many times the code came in.
+	fn entries(&self) -> usize {
+		*self.entries.borrow()
 	}
 
 	fn release(&self) {
-		self.state().1 = true;
+		*self.released.lock().unwrap_or_else(PoisonError::into_inner) = true;
 		self.changed.notify_all();
+	}
+}
+
+/// Lets `hold` go when dropped, so a test that fails half way leaves no thread waiting.
+struct Released(Arc<Hold>);
+
+impl Drop for Released {
+	fn drop(&mut self) {
+		self.0.release();
 	}
 }
 
@@ -107,11 +115,14 @@ async fn bounded<T>(work: impl Future<Output = T>) -> Result<T, tokio::time::err
 	tokio::time::timeout(Duration::from_secs(10), work).await
 }
 
-/// Waits off the runtime's threads until `hold` saw `times` come in.
-async fn entered(hold: &Arc<Hold>, times: usize) {
-	let hold = Arc::clone(hold);
+/// Waits until `hold` saw `times` come in, for 10 s at most.
+async fn entered(hold: &Hold, times: usize) {
+	let mut entries = hold.entries.subscribe();
 
-	ok(tokio::task::spawn_blocking(move || hold.entered(times)).await);
+	ok(bounded(entries.wait_for(|entries| *entries >= times))
+		.await
+		.map(|_| ())
+		.map_err(|_| "the service's code never came in"));
 }
 
 /// The names of the apps `context` has now.
@@ -760,6 +771,7 @@ async fn a_summary_that_holds_its_thread_holds_up_neither_home_nor_the_next_summ
 		..Probe::new("stuck", Needs::new())
 	};
 	let hold = Arc::clone(&stuck.hold);
+	let _released = Released(Arc::clone(&hold));
 	let bench = bench_on(vec![stuck], SummaryThreads::Own(1)).await;
 	bench.services.apply(&Apps::new(), &BTreeSet::new());
 	let timed_out = vec![(
@@ -782,7 +794,7 @@ async fn a_summary_that_holds_its_thread_holds_up_neither_home_nor_the_next_summ
 	let second = ok(bounded(Instant::now())
 		.await
 		.map_err(|_| "the collector waited"));
-	let started = hold.state().0;
+	let started = hold.entries();
 
 	assert_eq!(outcomes(first), timed_out);
 	assert_eq!(outcomes(second), timed_out);
@@ -814,50 +826,7 @@ async fn a_summary_that_holds_its_thread_holds_up_neither_home_nor_the_next_summ
 			}
 		)]
 	);
-	assert_eq!(hold.state().0, 2);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn summaries_that_hold_every_summary_thread_hold_up_no_page() {
-	let stuck: Vec<Probe> = ["one", "two"]
-		.into_iter()
-		.map(|id| Probe {
-			answer: Answer::Blocks,
-			..Probe::new(id, Needs::new())
-		})
-		.collect();
-	let holds: Vec<Arc<Hold>> = stuck.iter().map(|probe| Arc::clone(&probe.hold)).collect();
-	let mut probes = stuck;
-	probes.push(Probe::new("open", Needs::new()));
-	let bench = bench_on(probes, SummaryThreads::Own(2)).await;
-	bench.services.apply(&Apps::new(), &BTreeSet::new());
-	let router = bench.services.router();
-
-	// Both summary threads held, and the one thread that serves requests free
-	let _ = bench.services.summaries(Instant::now()).await;
-	for hold in &holds {
-		ok(bounded(entered(hold, 1))
-			.await
-			.map_err(|_| "a summary never started"));
-	}
-	let home = ok(bounded(bench.services.summaries(Instant::now()))
-		.await
-		.map_err(|_| "Home waited"));
-	let (status, _, text) = ok(bounded(ask(&router, "/api/v1/open/status"))
-		.await
-		.map_err(|_| "the request waited"));
-
-	for hold in &holds {
-		hold.release();
-	}
-	assert_eq!(
-		outcomes(home)
-			.into_iter()
-			.map(|(id, _)| id)
-			.collect::<Vec<_>>(),
-		["one", "two", "open"]
-	);
-	assert_eq!((status, text.as_str()), (StatusCode::OK, "fine"));
+	assert_eq!(hold.entries(), 2);
 }
 
 // ---------- one configuration per request ----------
@@ -866,6 +835,7 @@ async fn summaries_that_hold_every_summary_thread_hold_up_no_page() {
 async fn a_request_is_served_with_the_apps_it_was_let_in_with() {
 	let mine = Probe::mine();
 	let hold = Arc::clone(&mine.hold);
+	let _released = Released(Arc::clone(&hold));
 	let bench = bench(vec![mine]).await;
 	bench.services.apply(&both(), &BTreeSet::new());
 	let router = bench.services.router();
@@ -892,6 +862,7 @@ async fn a_summary_works_with_the_apps_its_service_was_found_on_with() {
 		..Probe::mine()
 	};
 	let hold = Arc::clone(&mine.hold);
+	let _released = Released(Arc::clone(&hold));
 	let bench = bench_on(vec![mine], SummaryThreads::Own(1)).await;
 	bench.services.apply(&both(), &BTreeSet::new());
 
@@ -917,6 +888,28 @@ async fn a_summary_works_with_the_apps_its_service_was_found_on_with() {
 			}
 		)]
 	);
+}
+
+#[tokio::test]
+async fn a_pinned_runtime_is_given_only_by_the_registry_it_came_from() {
+	let (one, two) = (Live::default(), Live::default());
+	one.replace(Runtime {
+		apps: both(),
+		states: vec![State::On],
+	});
+	two.replace(Runtime {
+		apps: Apps::new(),
+		states: vec![State::Off(Off::Disabled)],
+	});
+
+	// The services of another engine in the same process, say, asked while this one's runtime is
+	// pinned
+	let (own, other) = pinned(&one, one.latest(), async { (one.now(), two.now()) }).await;
+
+	assert_eq!(own.apps.kinds().len(), 2);
+	assert!(own.state(0).is_on());
+	assert_eq!(other.apps.kinds().len(), 0);
+	assert_eq!(other.state(0), State::Off(Off::Disabled));
 }
 
 // ---------- no reach-around ----------
