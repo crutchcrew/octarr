@@ -42,6 +42,8 @@ octarr-healer = { path = "crates/octarr-healer" }
 octarr-mocks = { path = "crates/octarr-mocks" }
 octarr-tentacles = { path = "crates/octarr-tentacles" }
 p256 = "0.14"
+# Generated inputs for the healer's pure modules, in tests only
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 # The tentacles' HTTP client: rustls, no client-wide timeout, no proxy from the environment
 reqwest = { version = "0.13", default-features = false, features = ["form", "multipart", "rustls"] }
 rusqlite = { version = "0.44", features = ["bundled", "backup", "hooks"] }
