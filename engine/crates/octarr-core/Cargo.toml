@@ -27,5 +27,9 @@ url.workspace = true
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 
+[features]
+# Lets tests make a `WritePermit`. Only `[dev-dependencies]` may turn this on.
+test-support = []
+
 [lints]
 workspace = true

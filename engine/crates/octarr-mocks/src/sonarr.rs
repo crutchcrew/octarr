@@ -1,0 +1,624 @@
+//! A mock Sonarr: the read side of API v3 that octarr's tentacle uses.
+//!
+//! The records are JSON values in Sonarr's own shape, so a test can bend one any way it likes:
+//! `series["status"] = json!("somethingNew")`. The functions below build records that hold every
+//! field the real app sends for them, with invented content.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddr;
+use std::ops::Deref;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::server::{self, App, Fault, Mock, lock};
+
+/// The header Sonarr reads its API key from.
+const API_KEY_HEADER: &str = "x-api-key";
+
+/// What the mock serves.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SonarrState {
+	/// The API key a request must carry in `X-Api-Key`.
+	pub api_key: String,
+	/// The version `system/status` reports.
+	pub version: String,
+	/// The series, as `SeriesResource` values.
+	pub series: Vec<Value>,
+	/// The episodes of every series, as `EpisodeResource` values.
+	pub episodes: Vec<Value>,
+	/// The episode files of every series, as `EpisodeFileResource` values.
+	pub episode_files: Vec<Value>,
+	/// The queue, as `QueueResource` values.
+	pub queue: Vec<Value>,
+	/// The quality profiles, as `QualityProfileResource` values.
+	pub quality_profiles: Vec<Value>,
+	/// The commands, as `CommandResource` values.
+	pub commands: Vec<Value>,
+	/// How far a paged list has been moved by [`Fault::ReorderPages`].
+	#[serde(skip)]
+	moved: usize,
+}
+
+impl SonarrState {
+	/// An empty Sonarr 4 that takes `api_key`.
+	#[must_use]
+	pub fn new(api_key: &str) -> Self {
+		Self {
+			api_key: api_key.to_owned(),
+			version: "4.0.15.2941".to_owned(),
+			..Self::default()
+		}
+	}
+
+	/// A small library: two series, one with a missing episode, a queue with one item of each
+	/// kind a state tracker has to tell apart, a quality profile and two commands.
+	#[must_use]
+	pub fn example(api_key: &str) -> Self {
+		let mut state = Self::new(api_key);
+		let mut blocked = queue_item(3, Some(2), Some(202), "Another Example Show S01E02");
+		blocked["status"] = json!("completed");
+		blocked["trackedDownloadStatus"] = json!("warning");
+		blocked["trackedDownloadState"] = json!("importBlocked");
+		blocked["statusMessages"] = json!([{
+			"title": "Another Example Show S01E02",
+			"messages": ["No files found are eligible for import"],
+		}]);
+		let mut failed = queue_item(4, None, None, "Unknown Example Release");
+		failed["status"] = json!("failed");
+		failed["trackedDownloadStatus"] = json!("error");
+		failed["trackedDownloadState"] = json!("failedPending");
+		failed["errorMessage"] = json!("The download is missing files");
+
+		state.series = vec![series(1, "Example Show"), series(2, "Another Example Show")];
+		state.episodes = vec![
+			episode(101, 1, 1, 1, Some(501)),
+			episode(102, 1, 1, 2, None),
+			episode(201, 2, 1, 1, Some(502)),
+			episode(202, 2, 1, 2, None),
+		];
+		state.episode_files = vec![episode_file(501, 1, 1), episode_file(502, 2, 1)];
+		state.queue = vec![
+			queue_item(1, Some(1), Some(102), "Example Show S01E02"),
+			queue_item(
+				2,
+				Some(2),
+				Some(202),
+				"Another Example Show S01E02 Second Copy",
+			),
+			blocked,
+			failed,
+		];
+		state.quality_profiles = vec![quality_profile(1, "Example Profile")];
+		state.commands = vec![
+			command(1, "RefreshSeries", "completed"),
+			command(2, "RssSync", "started"),
+		];
+
+		state
+	}
+}
+
+/// A continuing, monitored series with one season.
+#[must_use]
+pub fn series(id: i64, title: &str) -> Value {
+	json!({
+		"id": id,
+		"title": title,
+		"alternateTitles": [],
+		"sortTitle": title.to_lowercase(),
+		"status": "continuing",
+		"ended": false,
+		"overview": "An invented series for tests.",
+		"network": "Example Network",
+		"airTime": "21:00",
+		"images": [],
+		"originalLanguage": { "id": 1, "name": "English" },
+		"seasons": [
+			{ "seasonNumber": 0, "monitored": false },
+			{
+				"seasonNumber": 1,
+				"monitored": true,
+				"statistics": {
+					"episodeFileCount": 1,
+					"episodeCount": 2,
+					"totalEpisodeCount": 2,
+					"sizeOnDisk": 1_500_000_000_i64,
+					"releaseGroups": [],
+					"percentOfEpisodes": 50.0,
+				},
+			},
+		],
+		"year": 2020,
+		"path": format!("/example/tv/{title}"),
+		"qualityProfileId": 1,
+		"seasonFolder": true,
+		"monitored": true,
+		"monitorNewItems": "all",
+		"useSceneNumbering": false,
+		"runtime": 45,
+		"tvdbId": 900_000 + id,
+		"tvRageId": 0,
+		"tvMazeId": 0,
+		"tmdbId": 0,
+		"firstAired": "2020-01-05T00:00:00Z",
+		"lastAired": "2020-01-12T00:00:00Z",
+		"seriesType": "standard",
+		"cleanTitle": title.to_lowercase().replace(' ', ""),
+		"imdbId": format!("tt{:07}", 9_000_000 + id),
+		"titleSlug": title.to_lowercase().replace(' ', "-"),
+		"rootFolderPath": "/example/tv/",
+		"genres": ["Drama"],
+		"tags": [],
+		"added": "2021-03-04T05:06:07Z",
+		"ratings": { "votes": 0, "value": 0.0 },
+		"statistics": {
+			"seasonCount": 1,
+			"episodeFileCount": 1,
+			"episodeCount": 2,
+			"totalEpisodeCount": 2,
+			"sizeOnDisk": 1_500_000_000_i64,
+			"releaseGroups": [],
+			"percentOfEpisodes": 50.0,
+		},
+		"languageProfileId": 1,
+	})
+}
+
+/// A monitored episode that has aired. With a file id it has its file, without one it is missing.
+#[must_use]
+pub fn episode(id: i64, series_id: i64, season: i64, number: i64, file: Option<i64>) -> Value {
+	json!({
+		"id": id,
+		"seriesId": series_id,
+		"tvdbId": 8_000_000 + id,
+		"episodeFileId": file.unwrap_or(0),
+		"seasonNumber": season,
+		"episodeNumber": number,
+		"title": format!("Example Episode {number}"),
+		"airDate": format!("2020-01-{:02}", 5 + (number - 1) * 7),
+		"airDateUtc": format!("2020-01-{:02}T02:00:00Z", 6 + (number - 1) * 7),
+		"lastSearchTime": "2024-05-06T07:08:09Z",
+		"runtime": 45,
+		"overview": "An invented episode for tests.",
+		"hasFile": file.is_some(),
+		"monitored": true,
+		"absoluteEpisodeNumber": number,
+		"unverifiedSceneNumbering": false,
+		"images": [],
+	})
+}
+
+/// An episode file with its media info.
+#[must_use]
+pub fn episode_file(id: i64, series_id: i64, season: i64) -> Value {
+	json!({
+		"id": id,
+		"seriesId": series_id,
+		"seasonNumber": season,
+		"relativePath": format!("Season {season:02}/Example Episode.mkv"),
+		"path": format!("/example/tv/Example/Season {season:02}/Example Episode.mkv"),
+		"size": 1_500_000_000_i64,
+		"dateAdded": "2021-03-05T06:07:08Z",
+		"sceneName": "Example.Episode",
+		"releaseGroup": "EXAMPLE",
+		"languages": [{ "id": 1, "name": "English" }],
+		"quality": {
+			"quality": { "id": 3, "name": "WEBDL-1080p", "source": "web", "resolution": 1080 },
+			"revision": { "version": 1, "real": 0, "isRepack": false },
+		},
+		"customFormats": [],
+		"customFormatScore": 0,
+		"indexerFlags": 0,
+		"releaseType": "singleEpisode",
+		"mediaInfo": {
+			"id": 0,
+			"audioBitrate": 640_000,
+			"audioChannels": 5.1,
+			"audioCodec": "EAC3",
+			"audioLanguages": "eng",
+			"audioStreamCount": 1,
+			"videoBitDepth": 8,
+			"videoBitrate": 8_000_000,
+			"videoCodec": "h264",
+			"videoFps": 23.976,
+			"videoDynamicRange": "",
+			"videoDynamicRangeType": "",
+			"resolution": "1920x1080",
+			"runTime": "45:00",
+			"scanType": "Progressive",
+			"subtitles": "eng",
+		},
+		"qualityCutoffNotMet": false,
+	})
+}
+
+/// A queue item that is downloading without trouble. With no series it is an item Sonarr could
+/// not match, which the queue lists only when asked to.
+#[must_use]
+pub fn queue_item(id: i64, series_id: Option<i64>, episode_id: Option<i64>, title: &str) -> Value {
+	json!({
+		"id": id,
+		"seriesId": series_id,
+		"episodeId": episode_id,
+		"seasonNumber": series_id.map(|_| 1),
+		"languages": [{ "id": 1, "name": "English" }],
+		"quality": {
+			"quality": { "id": 3, "name": "WEBDL-1080p", "source": "web", "resolution": 1080 },
+			"revision": { "version": 1, "real": 0, "isRepack": false },
+		},
+		"customFormats": [],
+		"customFormatScore": 0,
+		"size": 1_500_000_000.0,
+		"title": title,
+		"estimatedCompletionTime": "2030-01-01T01:00:00Z",
+		"added": format!("2030-01-01T00:{:02}:00Z", id % 60),
+		"status": "downloading",
+		"trackedDownloadStatus": "ok",
+		"trackedDownloadState": "downloading",
+		"statusMessages": [],
+		"downloadId": format!("{id:040X}"),
+		"protocol": "torrent",
+		"downloadClient": "Example Client",
+		"downloadClientHasPostImportCategory": false,
+		"indexer": "Example Indexer",
+		"outputPath": format!("/example/downloads/{title}"),
+		"episodeHasFile": false,
+		"sizeleft": 750_000_000.0,
+		"timeleft": "00:30:00",
+	})
+}
+
+/// A quality profile that allows two qualities.
+#[must_use]
+pub fn quality_profile(id: i64, name: &str) -> Value {
+	json!({
+		"id": id,
+		"name": name,
+		"upgradeAllowed": true,
+		"cutoff": 3,
+		"items": [
+			{
+				"quality": { "id": 1, "name": "SDTV", "source": "television", "resolution": 480 },
+				"items": [],
+				"allowed": false,
+			},
+			{
+				"quality": { "id": 3, "name": "WEBDL-1080p", "source": "web", "resolution": 1080 },
+				"items": [],
+				"allowed": true,
+			},
+		],
+		"minFormatScore": 0,
+		"cutoffFormatScore": 0,
+		"minUpgradeFormatScore": 1,
+		"formatItems": [],
+	})
+}
+
+/// A command in `status`.
+#[must_use]
+pub fn command(id: i64, name: &str, status: &str) -> Value {
+	json!({
+		"id": id,
+		"name": name,
+		"commandName": name,
+		"message": "",
+		"body": { "name": name, "trigger": "scheduled", "sendUpdatesToClient": false },
+		"priority": "normal",
+		"status": status,
+		"result": "unknown",
+		"queued": "2030-01-01T00:00:00Z",
+		"started": "2030-01-01T00:00:01Z",
+		"ended": if status == "completed" { json!("2030-01-01T00:00:05Z") } else { Value::Null },
+		"duration": if status == "completed" { json!("00:00:04.0000000") } else { Value::Null },
+		"trigger": "scheduled",
+		"stateChangeTime": "2030-01-01T00:00:01Z",
+		"sendUpdatesToClient": false,
+		"updateScheduledTask": true,
+	})
+}
+
+/// A running mock Sonarr. It is a [`Mock`], plus a way to change what it serves.
+#[derive(Debug)]
+pub struct MockSonarr {
+	mock: Mock,
+	state: Arc<Mutex<SonarrState>>,
+}
+
+impl MockSonarr {
+	/// The state the mock serves, to read or change while it runs.
+	pub fn state(&self) -> MutexGuard<'_, SonarrState> {
+		lock(&self.state)
+	}
+}
+
+impl Deref for MockSonarr {
+	type Target = Mock;
+
+	fn deref(&self) -> &Mock {
+		&self.mock
+	}
+}
+
+/// Starts a mock Sonarr on a free loopback port.
+pub async fn start(state: SonarrState) -> io::Result<MockSonarr> {
+	start_on(SocketAddr::from(([127, 0, 0, 1], 0)), state).await
+}
+
+/// Starts a mock Sonarr on `listen`.
+pub async fn start_on(listen: SocketAddr, state: SonarrState) -> io::Result<MockSonarr> {
+	let api_key = state.api_key.clone();
+	let state = Arc::new(Mutex::new(state));
+	let routes = Router::new()
+		.route("/api/v3/system/status", get(system_status))
+		.route("/api/v3/series", get(all_series))
+		.route("/api/v3/series/{id}", get(one_series))
+		.route("/api/v3/episode", get(episodes))
+		.route("/api/v3/episodefile", get(episode_files))
+		.route("/api/v3/queue", get(queue))
+		.route("/api/v3/wanted/missing", get(wanted_missing))
+		.route("/api/v3/qualityprofile", get(quality_profiles))
+		.route("/api/v3/command", get(commands).post(start_command))
+		.route("/api/v3/command/{id}", get(one_command))
+		.fallback(not_found)
+		.with_state(Arc::clone(&state));
+	let app = App {
+		authorized: Box::new(move |headers| {
+			headers
+				.get(API_KEY_HEADER)
+				.is_some_and(|value| value.as_bytes() == api_key.as_bytes())
+		}),
+		refusal: || {
+			(
+				StatusCode::UNAUTHORIZED,
+				Json(json!({ "error": "Unauthorized" })),
+			)
+				.into_response()
+		},
+		enum_keys: &[
+			"status",
+			"seriesType",
+			"trackedDownloadStatus",
+			"trackedDownloadState",
+			"protocol",
+			"priority",
+			"result",
+			"trigger",
+			"authentication",
+		],
+	};
+
+	Ok(MockSonarr {
+		mock: server::start(listen, routes, app).await?,
+		state,
+	})
+}
+
+type Shared = State<Arc<Mutex<SonarrState>>>;
+type Params = Query<HashMap<String, String>>;
+
+async fn not_found() -> Response {
+	(
+		StatusCode::NOT_FOUND,
+		Json(json!({ "message": "NotFound" })),
+	)
+		.into_response()
+}
+
+fn bad_request(message: &str) -> Response {
+	(StatusCode::BAD_REQUEST, Json(json!({ "message": message }))).into_response()
+}
+
+async fn system_status(State(state): Shared) -> Json<Value> {
+	let state = lock(&state);
+
+	Json(json!({
+		"appName": "Sonarr",
+		"instanceName": "Sonarr",
+		"version": state.version,
+		"buildTime": "2030-01-01T00:00:00Z",
+		"isDebug": false,
+		"isProduction": true,
+		"isAdmin": false,
+		"isUserInteractive": false,
+		"startupPath": "/app/sonarr/bin",
+		"appData": "/config",
+		"osName": "alpine",
+		"osVersion": "3.20",
+		"isNetCore": true,
+		"isLinux": true,
+		"isOsx": false,
+		"isWindows": false,
+		"isDocker": true,
+		"mode": "console",
+		"branch": "main",
+		"authentication": "forms",
+		"sqliteVersion": "3.45.0",
+		"migrationVersion": 214,
+		"urlBase": "",
+		"runtimeVersion": "8.0.0",
+		"runtimeName": ".NET",
+		"startTime": "2030-01-01T00:00:00Z",
+		"packageVersion": state.version,
+		"packageAuthor": "Example",
+		"packageUpdateMechanism": "docker",
+		"databaseVersion": "3.45.0",
+		"databaseType": "sqLite",
+	}))
+}
+
+async fn all_series(State(state): Shared) -> Json<Value> {
+	Json(Value::Array(lock(&state).series.clone()))
+}
+
+fn by_id(records: &[Value], id: i64) -> Response {
+	records
+		.iter()
+		.find(|record| record["id"] == json!(id))
+		.map_or_else(
+			|| {
+				(
+					StatusCode::NOT_FOUND,
+					Json(json!({ "message": "NotFound" })),
+				)
+					.into_response()
+			},
+			|record| Json(record.clone()).into_response(),
+		)
+}
+
+async fn one_series(State(state): Shared, Path(id): Path<i64>) -> Response {
+	by_id(&lock(&state).series, id)
+}
+
+/// The records of `all` that belong to the series named by the `seriesId` parameter.
+fn of_series(all: &[Value], params: &HashMap<String, String>) -> Response {
+	let Some(series_id) = params.get("seriesId").and_then(|id| id.parse::<i64>().ok()) else {
+		return bad_request("seriesId must be provided");
+	};
+	let records: Vec<Value> = all
+		.iter()
+		.filter(|record| record["seriesId"] == json!(series_id))
+		.cloned()
+		.collect();
+
+	Json(records).into_response()
+}
+
+async fn episodes(State(state): Shared, Query(params): Params) -> Response {
+	of_series(&lock(&state).episodes, &params)
+}
+
+async fn episode_files(State(state): Shared, Query(params): Params) -> Response {
+	of_series(&lock(&state).episode_files, &params)
+}
+
+/// One page of `records`, in Sonarr's paging envelope.
+fn page(
+	mut records: Vec<Value>,
+	params: &HashMap<String, String>,
+	default_sort: &str,
+	moved: usize,
+) -> Json<Value> {
+	let number = |name: &str, default: usize| {
+		params
+			.get(name)
+			.and_then(|value| value.parse().ok())
+			.filter(|n| *n > 0)
+			.unwrap_or(default)
+	};
+	let (page, page_size) = (number("page", 1), number("pageSize", 10));
+	let total = records.len();
+
+	if total > 0 {
+		records.rotate_left(moved % total);
+	}
+
+	let records: Vec<Value> = records
+		.into_iter()
+		.skip((page - 1) * page_size)
+		.take(page_size)
+		.collect();
+
+	Json(json!({
+		"page": page,
+		"pageSize": page_size,
+		"sortKey": params.get("sortKey").map_or(default_sort, String::as_str),
+		"sortDirection": params.get("sortDirection").map_or("ascending", String::as_str),
+		"totalRecords": total,
+		"records": records,
+	}))
+}
+
+/// How far to move a paged list for this request: one more record each time the fault applies.
+fn moved(state: &mut SonarrState, fault: Option<Extension<Fault>>) -> usize {
+	if matches!(fault, Some(Extension(Fault::ReorderPages))) {
+		state.moved += 1;
+	}
+
+	state.moved
+}
+
+async fn queue(
+	State(state): Shared,
+	Query(params): Params,
+	fault: Option<Extension<Fault>>,
+) -> Json<Value> {
+	let mut state = lock(&state);
+	let unknown = params
+		.get("includeUnknownSeriesItems")
+		.is_some_and(|value| value == "true");
+	let records = state
+		.queue
+		.iter()
+		.filter(|item| unknown || !item["seriesId"].is_null())
+		.cloned()
+		.collect();
+	let moved = moved(&mut state, fault);
+
+	page(records, &params, "timeleft", moved)
+}
+
+async fn wanted_missing(
+	State(state): Shared,
+	Query(params): Params,
+	fault: Option<Extension<Fault>>,
+) -> Json<Value> {
+	let mut state = lock(&state);
+	let monitored = params.get("monitored").is_none_or(|value| value == "true");
+	let series_monitored = |episode: &Value| {
+		state
+			.series
+			.iter()
+			.find(|series| series["id"] == episode["seriesId"])
+			.is_some_and(|series| series["monitored"] == json!(true))
+	};
+	let records = state
+		.episodes
+		.iter()
+		.filter(|episode| episode["hasFile"] == json!(false))
+		.filter(|episode| {
+			(episode["monitored"] == json!(true) && series_monitored(episode)) == monitored
+		})
+		.cloned()
+		.collect();
+	let moved = moved(&mut state, fault);
+
+	page(records, &params, "episodes.airDateUtc", moved)
+}
+
+async fn quality_profiles(State(state): Shared) -> Json<Value> {
+	Json(Value::Array(lock(&state).quality_profiles.clone()))
+}
+
+async fn commands(State(state): Shared) -> Json<Value> {
+	Json(Value::Array(lock(&state).commands.clone()))
+}
+
+async fn one_command(State(state): Shared, Path(id): Path<i64>) -> Response {
+	by_id(&lock(&state).commands, id)
+}
+
+/// Starts a command, as the real app does on this route. octarr's tentacle never calls it: it is
+/// here so that a write that should not have been sent has an effect a test can see.
+async fn start_command(State(state): Shared, Json(body): Json<Value>) -> Response {
+	let mut state = lock(&state);
+	let id = i64::try_from(state.commands.len())
+		.unwrap_or(i64::MAX)
+		.saturating_add(1);
+	let name = body["name"].as_str().unwrap_or("Unknown");
+	let started = command(id, name, "queued");
+
+	state.commands.push(started.clone());
+
+	(StatusCode::CREATED, Json(started)).into_response()
+}

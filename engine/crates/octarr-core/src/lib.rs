@@ -1,5 +1,6 @@
 //! The head of octarr. Every service and tentacle builds on this crate.
 //!
+//! - [`actions`]: the permit a write to an app needs.
 //! - [`config`]: the `OCTARR_*` settings, read and checked in one place.
 //! - [`db`]: the SQLite database, its migrator and its backup.
 //! - [`jobs`]: the periodic jobs and the runner that schedules them.
@@ -11,6 +12,7 @@
 //!   engine answers itself.
 //! - [`supervisor`]: the web process as a supervised child.
 
+pub mod actions;
 pub mod config;
 pub mod db;
 pub mod jobs;

@@ -29,12 +29,19 @@ hyper-util = { version = "0.1.22", features = [
 	"http2",
 	"service",
 ] }
+# Timestamps the apps report (RFC 3339 strings, Unix seconds)
+jiff = { version = "0.2", default-features = false, features = ["serde", "std"] }
 nix = { version = "0.31", default-features = false, features = ["signal", "process"] }
 octarr-core = { path = "crates/octarr-core" }
 octarr-downloads = { path = "crates/octarr-downloads" }
 octarr-healer = { path = "crates/octarr-healer" }
+octarr-mocks = { path = "crates/octarr-mocks" }
 octarr-tentacles = { path = "crates/octarr-tentacles" }
+# The tentacles' HTTP client: rustls, no client-wide timeout, no proxy from the environment
+reqwest = { version = "0.13", default-features = false, features = ["form", "multipart", "rustls"] }
 rusqlite = { version = "0.44", features = ["bundled", "backup", "hooks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha2 = "0.10"
 subtle = "2"
 tokio = { version = "1", features = [
