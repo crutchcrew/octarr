@@ -6,8 +6,8 @@ import { CryptoHasher } from 'bun'
  * The page takes the secret out as it shows it, so a reload, the history or another tab finds
  * nothing.
  *
- * A secret is kept in this process's memory only, for a few minutes, and only the session that
- * made it can take it. A restart in between loses it: the page then says it can't be shown, and
+ * A secret is kept in this process's memory only, for a few minutes, after which it is dropped
+ * whether anyone came for it or not, and only the session that made it can take it. A restart in between loses it: the page then says it can't be shown, and
  * the reader makes another.
  */
 export interface RevealStore {
@@ -21,6 +21,8 @@ interface Kept {
 	owner: string
 	secret: string
 	until: number
+	/* Drops it when its time is up. */
+	timer: ReturnType<typeof setTimeout>
 }
 
 /** How long a secret waits for its page. The redirect follows at once; this is for a slow one. */
@@ -48,20 +50,17 @@ export function createRevealStore({
 	// A map keeps the order things were put in, so the first key is the oldest
 	const kept = new Map<string, Kept>()
 
-	function prune(at: number): void {
-		for (const [key, entry] of kept) {
-			if (entry.until <= at) {
-				kept.delete(key)
-			}
-		}
+	function drop(key: string): Kept | undefined {
+		const entry = kept.get(key)
+
+		clearTimeout(entry?.timer)
+		kept.delete(key)
+
+		return entry
 	}
 
 	return {
 		put: (owner, secret) => {
-			const at = now()
-
-			prune(at)
-
 			while (kept.size >= mostKept) {
 				const oldest = kept.keys().next()
 
@@ -69,12 +68,19 @@ export function createRevealStore({
 					break
 				}
 
-				kept.delete(oldest.value)
+				drop(oldest.value)
 			}
 
 			const key = newKey()
 
-			kept.set(key, { owner, secret, until: at + keptFor })
+			// A secret nobody comes for leaves memory when its time is up, on an idle process too.
+			// The timer doesn't keep the process alive for it
+			const timer = setTimeout(() => {
+				drop(key)
+			}, keptFor)
+
+			timer.unref()
+			kept.set(key, { owner, secret, until: now() + keptFor, timer })
 
 			return key
 		},
@@ -85,7 +91,7 @@ export function createRevealStore({
 
 			// Another session's key takes nothing, and leaves the secret for its owner
 			if (entry?.owner === owner) {
-				kept.delete(key)
+				drop(key)
 				secret = entry.until > now() ? entry.secret : undefined
 			}
 

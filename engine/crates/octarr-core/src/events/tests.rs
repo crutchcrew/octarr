@@ -516,6 +516,70 @@ async fn a_session_that_ended_after_the_gate_looked_gets_no_stream() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_opening_stream_whose_check_is_slow_gives_way_to_shutdown() {
+	let live = live(8).await;
+	let session = live.opened.session.clone();
+	// The gate saw the session, so nothing but the stream's own check reads the database
+	let router = live.streams.routes().layer(axum::middleware::from_fn(
+		move |mut request: Request, next: axum::middleware::Next| {
+			request.extensions_mut().insert(session.clone());
+			next.run(request)
+		},
+	));
+	// Every reader busy, as a slow disk leaves them
+	let (release, hold) = std::sync::mpsc::channel::<()>();
+	let hold = std::sync::Arc::new(std::sync::Mutex::new(hold));
+	let (started, mut busy) = tokio::sync::mpsc::unbounded_channel::<()>();
+	let readers: Vec<_> = (0..crate::db::DEFAULT_READERS)
+		.map(|_| {
+			let (db, hold, started) = (live.bench.db.clone(), hold.clone(), started.clone());
+
+			tokio::spawn(async move {
+				db.read(move |_| {
+					let _ = started.send(());
+					let _ = hold.lock().map(|hold| hold.recv());
+					Ok::<_, crate::db::DbError>(())
+				})
+				.await
+			})
+		})
+		.collect();
+	for _ in 0..crate::db::DEFAULT_READERS {
+		busy.recv().await;
+	}
+
+	let request = ok(Request::get(STREAM_PATH).body(Body::empty()));
+	let opening = tokio::spawn(router.oneshot(request));
+	while live.streams.open() == 0 {
+		tokio::task::yield_now().await;
+	}
+	live.events().close();
+	// No clock moves while the readers are held, so the opening is given turns, not time: plenty
+	// for one that hears the shutdown, and never enough for one that waits on the database
+	for _ in 0..10_000 {
+		if opening.is_finished() {
+			break;
+		}
+		tokio::task::yield_now().await;
+	}
+	let answered = opening.is_finished();
+	let open = live.streams.open();
+	// The readers are let go either way, so a stream that waits ends and the test with it
+	drop(release);
+	for reader in readers {
+		let _ = reader.await;
+	}
+	let response = match ok(opening.await) {
+		Ok(response) => response,
+		Err(never) => match never {},
+	};
+
+	assert!(answered, "the opening waited for the database");
+	assert_eq!(open, 0);
+	assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_change_the_hello_already_counts_is_not_sent_again() {
 	let live = live(8).await;
 

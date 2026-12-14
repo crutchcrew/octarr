@@ -438,6 +438,8 @@ fn development_comes_from_the_launch_and_never_from_a_setting() {
 	let served = serve(&[command]);
 	let switched = serve(&[command, ("OCTARR_WEB_DEV", "1")]);
 	let off = serve(&[command, ("OCTARR_WEB_DEV", "0")]);
+	// Empty is set too: only `0` says it is off
+	let empty = serve(&[command, ("OCTARR_WEB_DEV", "")]);
 	let launched = dev(&[command], base);
 	let both = dev(&[command, ("OCTARR_WEB_DEV", "1")], base);
 
@@ -451,6 +453,13 @@ fn development_comes_from_the_launch_and_never_from_a_setting() {
 		]
 	);
 	assert!(off.is_ok_and(|config| !config.web.dev));
+	assert_eq!(
+		problems(empty),
+		[
+			"OCTARR_WEB_DEV: is read by nothing: a development server runs under `octarr dev`, as \
+			 `bun run dev` starts it, and `octarr` never loosens anything for one"
+		]
+	);
 	assert!(launched.is_ok_and(|config| config.web.dev));
 	assert!(both.is_ok_and(|config| config.web.dev));
 }

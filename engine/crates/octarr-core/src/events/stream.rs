@@ -438,7 +438,15 @@ async fn open_stream(streams: &Streams, principal: Option<Principal>) -> Respons
 	// between the gate's look and this one is either seen here or heard on the bus
 	let subscription = streams.events().subscribe();
 
-	if !streams.still_open(&principal).await {
+	// Shutdown first, as for a stream already open: an opening that waits on a slow check while
+	// the engine stops would hold its place for as long as the check may take
+	let open = tokio::select! {
+		biased;
+		() = streams.events().closed() => return shutting_down(),
+		open = streams.still_open(&principal) => open,
+	};
+
+	if !open {
 		return json_answer(
 			StatusCode::UNAUTHORIZED,
 			"signed_out",
@@ -446,8 +454,7 @@ async fn open_stream(streams: &Streams, principal: Option<Principal>) -> Respons
 		);
 	}
 
-	// Shutdown began while the session was checked: its end is not heard by a stream not yet
-	// started
+	// Shutdown began as the check ended: its end is not heard by a stream not yet started
 	if streams.events().is_closed() {
 		return shutting_down();
 	}

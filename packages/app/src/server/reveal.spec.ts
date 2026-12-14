@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it, jest } from 'bun:test'
 
 import { createRevealStore, revealOwner } from './reveal'
 
 describe('a secret shown once', () => {
+	afterEach(() => {
+		jest.useRealTimers()
+	})
+
 	it('comes out once, for the session that put it there', () => {
 		const store = createRevealStore()
 		const key = store.put('alex', 'oct_secret')
@@ -16,23 +20,32 @@ describe('a secret shown once', () => {
 		expect(again).toBeUndefined()
 	})
 
-	it('is gone once its time is up', () => {
+	it('is gone once its time is up, though nobody asks', () => {
+		jest.useFakeTimers()
+
+		// A clock that never moves: only the drop at the end of its time can take it out
+		const store = createRevealStore({ now: () => 0, keptFor: 1000 })
+		const early = store.put('alex', 'early')
+		const late = store.put('alex', 'late')
+
+		jest.advanceTimersByTime(999)
+
+		const inTime = store.take('alex', early)
+
+		jest.advanceTimersByTime(1)
+
+		expect(inTime).toBe('early')
+		expect(store.take('alex', late)).toBeUndefined()
+	})
+
+	it('is not given out past its time, should its drop be late', () => {
 		let now = 0
 		const store = createRevealStore({ now: () => now, keptFor: 1000 })
-		const late = store.put('alex', 'late')
-		const pruned = store.put('alex', 'pruned')
+		const key = store.put('alex', 'late')
 
 		now = 1000
 
-		const taken = store.take('alex', late)
-
-		// Putting one more drops what ran out, unasked: with the clock turned back, it is not
-		// there to come out
-		store.put('alex', 'next')
-		now = 0
-
-		expect(taken).toBeUndefined()
-		expect(store.take('alex', pruned)).toBeUndefined()
+		expect(store.take('alex', key)).toBeUndefined()
 	})
 
 	it('keeps at most so many, dropping the oldest', () => {

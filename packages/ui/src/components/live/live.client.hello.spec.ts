@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, jest, mock, spyOn } from 'bun:test'
 
-import { retryAfterOf } from './live.backoff'
+import { httpDate, retryAfterOf } from './live.backoff'
 import { subscribe } from './live.client'
 import { fakeListener, fakeServer, settle } from './live.testing'
 
@@ -126,6 +126,17 @@ describe('live stream opening', () => {
 		expect(answer(503, '0')).toBe(1000)
 		expect(answer(503, '3600')).toBe(60_000)
 		expect(answer(503, 'Mon, 14 Dec 2026 12:00:20 GMT')).toBe(20_000)
+		expect(answer(503, 'Monday, 14-Dec-26 12:00:30 GMT')).toBe(30_000)
+		expect(answer(503, 'Mon Dec 14 12:00:40 2026')).toBe(40_000)
+		expect(answer(503, 'Mon Dec 14 12:10:00 2026')).toBe(60_000)
+		expect(answer(503, 'Sun, 13 Dec 2026 12:00:00 GMT')).toBe(1000)
+		expect(answer(503, 'Mon, 31 Feb 2026 12:00:00 GMT')).toBeUndefined()
+		expect(answer(503, 'Mon, 14 Dec 2026 12:00:20 PST')).toBeUndefined()
+		expect(answer(503, '2026-12-14T12:00:20Z')).toBeUndefined()
+		// Two digits are this century's, unless that is more than 50 years ahead
+		expect(httpDate('Sunday, 06-Nov-94 08:49:37 GMT', now)).toBe(Date.parse('1994-11-06T08:49:37Z'))
+		expect(httpDate('Sun Nov  6 08:49:37 1994', now)).toBe(Date.parse('1994-11-06T08:49:37Z'))
+		expect(httpDate('Mon, 14 Dec 2026 24:00:00 GMT', now)).toBeUndefined()
 		expect(answer(503, 'soon')).toBeUndefined()
 		expect(answer(503, '-5')).toBeUndefined()
 		expect(answer(502, '5')).toBeUndefined()

@@ -2710,19 +2710,25 @@ fn development_is_refused_where_strangers_could_reach_the_source() {
 		}
 	}
 
-	// A setting can't turn development on: wrapped around a release, it is refused
-	for arguments in [&["config", "check"][..], &[]] {
-		let refused = octarr(&settings(&[("OCTARR_WEB_DEV", "1")]))
-			.args(arguments)
-			.output()
-			.unwrap_or_else(|e| panic!("{e}"));
-		let output = String::from_utf8_lossy(&refused.stderr).into_owned();
+	// A setting can't turn development on: wrapped around a release, it is refused, set empty too
+	for value in ["1", ""] {
+		for arguments in [&["config", "check"][..], &[]] {
+			let refused = octarr(&settings(&[("OCTARR_WEB_DEV", value)]))
+				.args(arguments)
+				.output()
+				.unwrap_or_else(|e| panic!("{e}"));
+			let output = String::from_utf8_lossy(&refused.stderr).into_owned();
 
-		assert_eq!(refused.status.code(), Some(1), "{arguments:?}: {output}");
-		assert!(
-			output.contains("OCTARR_WEB_DEV: is read by nothing"),
-			"{arguments:?}: {output}"
-		);
+			assert_eq!(
+				refused.status.code(),
+				Some(1),
+				"{value:?} {arguments:?}: {output}"
+			);
+			assert!(
+				output.contains("OCTARR_WEB_DEV: is read by nothing"),
+				"{value:?} {arguments:?}: {output}"
+			);
+		}
 	}
 
 	assert!(!dir.join("data").exists());

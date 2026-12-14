@@ -1,13 +1,14 @@
 //! The `OCTARR_*` settings, read and checked in one place.
 //!
-//! An empty value counts as unset, so `OCTARR_X=` in an env file means "use the default". Every
+//! An empty value counts as unset, so `OCTARR_X=` in an env file means "use the default"; only a
+//! setting that is refused outright (`OCTARR_WEB_DEV`) is refused empty too. Every
 //! problem is collected and reported together under `Invalid configuration:`; there is no lenient
 //! mode, in development or anywhere else.
 //!
 //! [`Config`] is made of sections, one per area. A later part adds its settings as a new section
 //! (or a field of one) and its checks to [`Config::from_env`], without reshaping what is here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -57,9 +58,13 @@ impl fmt::Debug for Secret {
 	}
 }
 
-/// The environment as the validator sees it: name to value, empty values already dropped.
+/// The environment as the validator sees it: name to value, empty values already dropped, and
+/// the names that were set at all, empty or not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Env(BTreeMap<String, String>);
+pub struct Env {
+	values: BTreeMap<String, String>,
+	set: BTreeSet<String>,
+}
 
 impl Env {
 	/// The process's own environment. A variable that isn't UTF-8 is none of octarr's settings.
@@ -72,19 +77,32 @@ impl Env {
 
 	#[must_use]
 	pub fn get(&self, name: &str) -> Option<&str> {
-		self.0.get(name).map(String::as_str)
+		self.values.get(name).map(String::as_str)
+	}
+
+	/// Whether `name` was set at all, to an empty value too. Only for a setting whose mere
+	/// presence says something, as one that is refused does.
+	#[must_use]
+	pub fn is_set(&self, name: &str) -> bool {
+		self.set.contains(name)
 	}
 }
 
 impl<N: Into<String>, V: Into<String>> FromIterator<(N, V)> for Env {
 	fn from_iter<I: IntoIterator<Item = (N, V)>>(pairs: I) -> Self {
-		Self(
-			pairs
-				.into_iter()
-				.map(|(name, value)| (name.into(), value.into()))
-				.filter(|(_, value)| !value.is_empty())
-				.collect(),
-		)
+		let mut env = Self::default();
+
+		for (name, value) in pairs {
+			let (name, value): (String, String) = (name.into(), value.into());
+
+			env.set.insert(name.clone());
+
+			if !value.is_empty() {
+				env.values.insert(name, value);
+			}
+		}
+
+		env
 	}
 }
 
@@ -343,7 +361,7 @@ impl Config {
 
 		if web.dev {
 			development(&http, &web, &mut issues);
-		} else if env.get(STALE_DEV_SWITCH).is_some_and(|value| value != "0") {
+		} else if env.is_set(STALE_DEV_SWITCH) && env.get(STALE_DEV_SWITCH) != Some("0") {
 			issue(
 				&mut issues,
 				STALE_DEV_SWITCH,
@@ -575,8 +593,8 @@ fn web(env: &Env, base: &Path, public_port: u16, issues: &mut Vec<Issue>) -> Web
 	}
 }
 
-/// What turned development on before `octarr dev` did. Set to anything but `0` without it, it is
-/// refused, so a release that still has it set says so instead of seeming to run a development
+/// What turned development on before `octarr dev` did. Set to anything but `0` without it, empty
+/// included, it is refused, so a release that still has it set says so instead of seeming to run a development
 /// server.
 const STALE_DEV_SWITCH: &str = "OCTARR_WEB_DEV";
 
