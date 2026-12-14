@@ -16,6 +16,7 @@ octarr-core.workspace = true
 octarr-tentacles.workspace = true
 serde.workspace = true
 ts-rs = { workspace = true, optional = true }
+unicode-normalization.workspace = true
 
 [features]
 # The TypeScript types of what the service's API sends, for `bun run types`

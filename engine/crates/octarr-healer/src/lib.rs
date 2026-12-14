@@ -4,5 +4,6 @@
 mod service;
 
 pub mod state;
+pub mod titles;
 
 pub use self::service::{Healer, HealerStatus};

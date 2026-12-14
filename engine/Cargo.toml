@@ -70,6 +70,8 @@ ts-rs = { version = "12", default-features = false, features = [
 	"serde-compat",
 	"no-serde-warnings",
 ] }
+# Folding release titles to compare them (NFKD, NFC)
+unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 webauthn-rs = { version = "0.6.3", features = [
