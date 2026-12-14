@@ -1,0 +1,16 @@
+---
+import Pagination from './pagination.astro'
+
+interface Props {
+	page?: number
+	pageCount?: number
+}
+
+const { page = 1, pageCount = 5 } = Astro.props
+
+function getHref(target: number): string {
+	return `?page=${target}`
+}
+---
+
+<Pagination label="Queue pages" {page} {pageCount} {getHref} />

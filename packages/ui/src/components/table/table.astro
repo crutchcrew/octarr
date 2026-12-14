@@ -1,0 +1,30 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+interface Props extends HTMLAttributes<'table'> {
+	/* Names the region that scrolls sideways when the table is wider than the screen. */
+	label: string
+}
+
+const { label, class: className, ...props } = Astro.props
+
+// The wrapper takes focus, so the keyboard can scroll it where the browser doesn't do that itself
+---
+
+<div
+	data-slot="table-scroll"
+	role="region"
+	aria-label={label}
+	tabindex="0"
+	class="w-full overflow-x-auto rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+>
+	<table
+		data-slot="table"
+		class={cx('w-full caption-bottom border-collapse text-sm text-foreground', className)}
+		{...props}
+	>
+		<slot />
+	</table>
+</div>

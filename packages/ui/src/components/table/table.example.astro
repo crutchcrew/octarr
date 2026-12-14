@@ -1,0 +1,76 @@
+---
+import { Badge, type BadgeVariant } from '../badge'
+import TableBody from './table-body.astro'
+import TableCaption from './table-caption.astro'
+import TableCell from './table-cell.astro'
+import TableHead from './table-head.astro'
+import TableHeader from './table-header.astro'
+import TableRow from './table-row.astro'
+import Table from './table.astro'
+
+interface Props {
+	/* Squeezes the table into a phone's width, where it scrolls sideways. */
+	narrow?: boolean
+}
+
+const { narrow } = Astro.props
+
+interface Item {
+	title: string
+	app: string
+	status: string
+	variant: BadgeVariant
+	size: string
+}
+
+const items: Item[] = [
+	{
+		title: 'Severance S02E04',
+		app: 'Sonarr',
+		status: 'Importing',
+		variant: 'accent',
+		size: '2.1 GB',
+	},
+	{
+		title: 'Dune: Part Two',
+		app: 'Radarr',
+		status: 'Stalled',
+		variant: 'warning',
+		size: '18.4 GB',
+	},
+	{ title: 'Andor S02E01', app: 'Sonarr', status: 'Queued', variant: 'info', size: '3.7 GB' },
+	{
+		title: 'The Brutalist',
+		app: 'Radarr',
+		status: 'Failed',
+		variant: 'destructive',
+		size: '11.9 GB',
+	},
+]
+---
+
+<div class:list={['w-full', narrow ? 'max-w-80' : 'max-w-2xl']}>
+	<Table label="Queue">
+		<TableCaption>4 items in the queue.</TableCaption>
+		<TableHeader>
+			<TableRow>
+				<TableHead>Title</TableHead>
+				<TableHead>App</TableHead>
+				<TableHead>Status</TableHead>
+				<TableHead class="text-end">Size</TableHead>
+			</TableRow>
+		</TableHeader>
+		<TableBody>
+			{items.map((item) => (
+				<TableRow>
+					<TableHead scope="row">{item.title}</TableHead>
+					<TableCell class="text-muted-foreground">{item.app}</TableCell>
+					<TableCell>
+						<Badge variant={item.variant}>{item.status}</Badge>
+					</TableCell>
+					<TableCell class="text-end whitespace-nowrap tabular-nums">{item.size}</TableCell>
+				</TableRow>
+			))}
+		</TableBody>
+	</Table>
+</div>

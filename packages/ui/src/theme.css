@@ -56,6 +56,18 @@
 /* Only these roles exist: Tailwind's palette is cleared, so `bg-red-600` compiles to nothing. */
 @theme {
 	--color-*: initial;
+
+	/* The sweep across a progress bar whose value is unknown: a short fill that crosses the track. */
+	--animate-progress: progress-sweep 1.6s ease-in-out infinite;
+
+	@keyframes progress-sweep {
+		from {
+			background-position: -66.667% 0;
+		}
+		to {
+			background-position: 166.667% 0;
+		}
+	}
 }
 
 @theme inline {

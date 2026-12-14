@@ -1,0 +1,27 @@
+---
+import type { ToastType } from './toast.client'
+
+interface Props {
+	title: string
+	description?: string
+	/* What it's about: it picks the icon, and an error interrupts a screen reader. */
+	type?: Exclude<ToastType, 'loading'>
+}
+
+const { title, description, type } = Astro.props
+
+// A toast the server asks for, like the answer to a form the page came back from. The element is
+// empty and hidden, so with scripts off nothing shows: a toast is a courtesy, and what the reader
+// must not miss belongs in an alert in the page
+---
+
+<octarr-toast
+	hidden
+	data-title={title}
+	data-description={description}
+	data-type={type}
+></octarr-toast>
+
+<script>
+	import './toast.element'
+</script>

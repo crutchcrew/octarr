@@ -1,0 +1,13 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+type Props = HTMLAttributes<'td'>
+
+const { class: className, ...props } = Astro.props
+---
+
+<td data-slot="table-cell" class={cx('px-3 py-2.5 align-middle', className)} {...props}>
+	<slot />
+</td>

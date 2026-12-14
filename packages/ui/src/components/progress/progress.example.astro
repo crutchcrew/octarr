@@ -1,0 +1,41 @@
+---
+import Progress from './progress.astro'
+
+interface Props {
+	/* Renders bars whose value isn't known yet. */
+	indeterminate?: boolean
+}
+
+const { indeterminate } = Astro.props
+
+const imports = [
+	{ id: 'progress-severance', title: 'Severance S02E04', value: 12 },
+	{ id: 'progress-dune', title: 'Dune: Part Two', value: 64 },
+	{ id: 'progress-andor', title: 'Andor S02E01', value: 100 },
+]
+---
+
+<div class="flex w-full max-w-sm flex-col gap-5 text-sm">
+	{indeterminate ? (
+		<div class="flex flex-col gap-2">
+			<label for="progress-connect" class="font-medium">
+				Connecting to Sonarr
+			</label>
+			<Progress id="progress-connect" />
+		</div>
+	) : (
+		imports.map((item) => (
+			<div class="flex flex-col gap-2">
+				<div class="flex items-baseline justify-between gap-4">
+					<label for={item.id} class="font-medium">
+						{item.title}
+					</label>
+					<span class="text-muted-foreground tabular-nums" aria-hidden="true">
+						{item.value}%
+					</span>
+				</div>
+				<Progress id={item.id} value={item.value} />
+			</div>
+		))
+	)}
+</div>

@@ -1,0 +1,13 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+type Props = HTMLAttributes<'tbody'>
+
+const { class: className, ...props } = Astro.props
+---
+
+<tbody data-slot="table-body" class={cx('[&>tr:last-child]:border-b-0', className)} {...props}>
+	<slot />
+</tbody>

@@ -1,0 +1,29 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+interface Props extends Omit<HTMLAttributes<'progress'>, 'value' | 'max'> {
+	/* How far the task has come, from 0 to `max`. Leave it out while that is unknown. */
+	value?: number
+	max?: number
+}
+
+const { value, max = 100, class: className, ...props } = Astro.props
+
+// A native progress element: the browser reports its role, value and range itself, with no script.
+// Name it with `aria-label`, or give it an `id` and a label that points there. The fill is drawn by
+// the browser's own parts, and the sweep of an unknown value is the element's background
+---
+
+<progress
+	data-slot="progress"
+	{value}
+	{max}
+	class={cx(
+		'block h-2 w-full appearance-none overflow-hidden rounded-full border-none bg-muted [&::-moz-progress-bar]:rounded-full [&::-moz-progress-bar]:bg-accent [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-accent [&::-webkit-progress-value]:transition-[inline-size] [&::-webkit-progress-value]:duration-300 motion-reduce:[&::-webkit-progress-value]:transition-none',
+		'indeterminate:animate-progress indeterminate:bg-linear-to-r indeterminate:from-transparent indeterminate:via-accent indeterminate:to-transparent indeterminate:bg-size-[40%_100%] indeterminate:bg-no-repeat motion-reduce:indeterminate:animate-none motion-reduce:indeterminate:bg-center indeterminate:[&::-moz-progress-bar]:bg-transparent indeterminate:[&::-webkit-progress-value]:bg-transparent',
+		className,
+	)}
+	{...props}
+></progress>
