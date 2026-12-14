@@ -180,6 +180,9 @@ describe('the engine', () => {
 		await client.passkeys(request())
 		await client.events(request())
 		await client.publishTestEvent(request())
+		await client.tokens(request())
+		await client.createToken(request(), { name: 'ci', scopes: ['read'], expiresInDays: null })
+		await client.revokeToken(request(), { id: '0123456789abcdef' })
 
 		expect(asked).toEqual([
 			'/internal/auth/sign-in',
@@ -189,6 +192,9 @@ describe('the engine', () => {
 			'/internal/auth/passkeys',
 			'/internal/events',
 			'/internal/events/test',
+			'/internal/auth/tokens',
+			'/internal/auth/tokens/create',
+			'/internal/auth/tokens/revoke',
 		])
 	})
 

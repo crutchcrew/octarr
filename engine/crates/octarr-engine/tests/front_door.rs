@@ -20,7 +20,7 @@ use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use octarr_core::db::{Database, DbOptions, rusqlite};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 
@@ -3296,6 +3296,7 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 	assert_eq!(
 		tables(&database),
 		[
+			"api_tokens",
 			"job_leases",
 			"job_runs",
 			"passkey_challenges",
@@ -3310,7 +3311,7 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 		&engine.output(),
 		&[
 			&format!(
-				"[engine] database {} open, migrations applied: core 0001_init, core 0002_auth\n",
+				"[engine] database {} open, migrations applied: core 0001_init, core 0002_auth, core 0003_api_tokens\n",
 				database.display()
 			),
 			"[engine] jobs scheduled: core/db-maintenance, core/job-runs-prune, core/sessions-sweep\n",
@@ -3380,7 +3381,7 @@ async fn a_database_ahead_of_the_binary_stops_the_boot_before_the_web_process() 
 	sqlite(&database)
 		.execute(
 			"INSERT INTO schema_migrations (owner, version, name, checksum, applied_at)
-				VALUES ('core', 3, 'later', 'unknown', 0)",
+				VALUES ('core', 4, 'later', 'unknown', 0)",
 			[],
 		)
 		.unwrap_or_else(|e| panic!("{e}"));
@@ -3394,7 +3395,7 @@ async fn a_database_ahead_of_the_binary_stops_the_boot_before_the_web_process() 
 		&output,
 		&[
 			&format!("[engine] cannot migrate {}: ", database.display()),
-			"the database has migration 3 of core, but this binary only knows up to 2",
+			"the database has migration 4 of core, but this binary only knows up to 3",
 		],
 	);
 	// Nothing was left listening where the web process would be
@@ -3476,7 +3477,7 @@ async fn a_shutdown_stops_the_jobs_then_closes_the_database_after_the_web_proces
 			|row| row.get(0),
 		)
 		.unwrap_or_else(|e| panic!("{e}"));
-	assert_eq!((sound.as_str(), migrations), ("ok", 2));
+	assert_eq!((sound.as_str(), migrations), ("ok", 3));
 	// No job was running, so none left its lease behind
 	let leases: i64 = connection
 		.query_row("SELECT count(*) FROM job_leases", [], |row| row.get(0))
@@ -4037,4 +4038,142 @@ async fn a_shutdown_ends_open_event_streams_at_once() {
 	// Nowhere near the drain's 10 s: the streams did not hold it open
 	assert!(ended < Duration::from_secs(1), "{ended:?}");
 	assert!(stopped < Duration::from_secs(5), "{stopped:?}\n{output}");
+}
+
+// --- API tokens ---
+
+/// Makes an API token as the first account, through the route the tokens page asks.
+async fn make_token(client: &Client, engine: &Engine, scopes: &[&str]) -> (String, String) {
+	let secret = secret_of(client, engine).await;
+	let cookie = engine
+		.session()
+		.unwrap_or_else(|| panic!("not signed in"))
+		.to_owned();
+	let (_, _, body) = send(
+		client,
+		internal(engine, "tokens/create", &secret).header("cookie", cookie),
+		TestBody::whole(json!({ "name": "ci", "scopes": scopes }).to_string()),
+	)
+	.await;
+	let made: Value = serde_json::from_str(&body).unwrap_or_else(|e| panic!("{e}: {body}"));
+
+	match (made["id"].as_str(), made["token"].as_str()) {
+		(Some(id), Some(token)) => (id.to_owned(), token.to_owned()),
+		_ => panic!("no token: {body}"),
+	}
+}
+
+/// A request with `token` and no cookie, as a script sends it.
+fn with_token(engine: &Engine, method: &str, path: &str, token: &str) -> http::request::Builder {
+	Request::builder()
+		.method(method)
+		.uri(engine.url(path))
+		.header("authorization", format!("Bearer {token}"))
+}
+
+#[tokio::test]
+async fn an_api_token_reaches_the_engine_and_never_the_web_process() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let (id, token) = make_token(&client, &engine, &["read"]).await;
+
+	// The stream is the engine's, and a token with read may open it
+	let response = client
+		.request(
+			with_token(&engine, "GET", "/api/v1/events", &token)
+				.body(TestBody::empty())
+				.unwrap_or_else(|e| panic!("{e}")),
+		)
+		.await
+		.unwrap_or_else(|e| panic!("{e}"));
+	assert_eq!(response.status(), StatusCode::OK);
+	let mut stream = response.into_body();
+	let _hello = hello_version(
+		next_event(&mut stream, Duration::from_secs(2))
+			.await
+			.as_deref(),
+	);
+
+	// What no engine route takes doesn't exist for a token, and the web process never hears of it
+	let (status, headers, body) = send(
+		&client,
+		with_token(&engine, "GET", "/api/v1/no-such-thing", &token),
+		TestBody::empty(),
+	)
+	.await;
+	assert_eq!(status, StatusCode::NOT_FOUND);
+	assert_eq!(
+		header(&headers, "content-type"),
+		Some("application/json; charset=utf-8")
+	);
+	assert!(body.contains("\"code\":\"not_found\""), "{body}");
+	assert_security_headers(&headers);
+
+	// Read only: a write is refused before any route, naming the scope
+	let (status, _, body) = send(
+		&client,
+		with_token(&engine, "POST", "/api/v1/no-such-thing", &token),
+		TestBody::empty(),
+	)
+	.await;
+	assert_eq!(status, StatusCode::FORBIDDEN);
+	assert!(body.contains("\"scope\":\"act:a1\""), "{body}");
+
+	// On a page a token is nothing: the visitor is signed out
+	let (status, headers, _) = send(
+		&client,
+		with_token(&engine, "GET", "/echo", &token),
+		TestBody::empty(),
+	)
+	.await;
+	assert_eq!(status, StatusCode::SEE_OTHER);
+	assert_eq!(header(&headers, "location"), Some("/login?next=%2Fecho"));
+	assert!(!engine.output().contains("/api/v1/no-such-thing"));
+
+	// Revoking ends the stream at once, and the token with it
+	let started = Instant::now();
+	let secret = secret_of(&client, &engine).await;
+	let cookie = engine.session().unwrap_or_default().to_owned();
+	let (_, _, body) = send(
+		&client,
+		internal(&engine, "tokens/revoke", &secret).header("cookie", cookie),
+		TestBody::whole(json!({ "id": id }).to_string()),
+	)
+	.await;
+	assert!(body.contains("\"ok\":true"), "{body}");
+	let mut end = next_event(&mut stream, Duration::from_secs(2)).await;
+	while end
+		.as_deref()
+		.is_some_and(|frame| frame.starts_with("event: change"))
+	{
+		end = next_event(&mut stream, Duration::from_secs(2)).await;
+	}
+	assert_eq!(end, None);
+	assert!(
+		started.elapsed() < Duration::from_secs(1),
+		"{:?}",
+		started.elapsed()
+	);
+
+	let (status, _, body) = send(
+		&client,
+		with_token(&engine, "GET", "/api/v1/events", &token),
+		TestBody::empty(),
+	)
+	.await;
+	assert_eq!(status, StatusCode::UNAUTHORIZED);
+	assert!(body.contains("token_revoked"), "{body}");
+
+	let metrics = scrape(&client, &engine).await;
+	assert!(
+		metrics.contains("octarr_api_token_requests_total{result=\"revoked\"} 1"),
+		"{metrics}"
+	);
+	assert!(!metrics.contains(&token) && !engine.output().contains(&token));
+	assert!(
+		engine
+			.output()
+			.contains(&format!("api token {id} revoked by"))
+	);
 }

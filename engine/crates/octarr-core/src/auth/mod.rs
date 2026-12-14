@@ -38,6 +38,7 @@
 //! the `Set-Cookie` lines for the page to relay. Without the secret those routes don't exist.
 
 pub mod attempts;
+mod bearer;
 pub mod canonical;
 mod challenges;
 pub mod cookies;
@@ -48,11 +49,14 @@ pub mod origin;
 mod passkey_requests;
 pub mod passkeys;
 pub mod password;
+pub mod principal;
 pub mod routes;
 pub mod sessions;
 pub mod setup;
 #[cfg(test)]
 pub(crate) mod testing;
+mod token_routes;
+pub mod tokens;
 pub mod users;
 pub mod webauthn;
 
@@ -61,14 +65,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use self::attempts::Attempts;
+pub use self::bearer::{API_V1, TokenMetrics, is_api_v1};
 pub use self::dev::DevServer;
 pub use self::gate::{Admin, Client, FRAGMENT_HEADER, USER_HEADER, gate, user_header};
 pub(crate) use self::gate::{SIGNED_OUT, json_response};
 pub use self::passkeys::Passkey;
 pub use self::password::Cost;
 use self::password::{Hasher, password_problem};
+pub use self::principal::{Principal, RequireScope, ScopeName, api_not_found, scope};
 pub use self::sessions::Session;
 pub use self::setup::SetupCode;
+pub use self::tokens::{Scope, Scopes, TokenGrant};
 use self::users::username_problem;
 pub use self::users::{Role, User};
 use crate::config::{PublicOrigin, Secret};
@@ -185,6 +192,8 @@ pub struct Found {
 pub struct Swept {
 	pub sessions: usize,
 	pub challenges: usize,
+	/// API tokens that expired, or were revoked long enough ago.
+	pub tokens: usize,
 }
 
 /// What [`Auth`] is built from.
@@ -202,8 +211,11 @@ pub struct Options {
 	/// `OCTARR_WEB_DEV`: the web process is a development server, whose modules are open to
 	/// anyone like the built assets are, and nothing else it would serve.
 	pub web_dev: Option<DevServer>,
-	/// Where a session that opens or ends is told (`core.sessions`).
+	/// Where a session that opens or ends is told (`core.sessions`), and a token that is made
+	/// or revoked (`core.tokens`).
 	pub events: Events,
+	/// How the requests that brought an API token went.
+	pub token_metrics: TokenMetrics,
 }
 
 struct Inner {
@@ -217,6 +229,10 @@ struct Inner {
 	/// the password attempts: whatever is typed into the password form can't use up an address's
 	/// passkey attempts.
 	passkey_attempts: Attempts,
+	/// Requests with an API token that opened nothing, per address.
+	token_attempts: Attempts,
+	/// When each token in use last had its use written.
+	token_touches: tokens::Touches,
 	/// Once an account exists it stays that way, so the answer is only looked up until then.
 	account_exists: AtomicBool,
 }
@@ -255,6 +271,8 @@ impl Auth {
 				hasher,
 				attempts: Attempts::default(),
 				passkey_attempts: Attempts::default(),
+				token_attempts: Attempts::default(),
+				token_touches: tokens::Touches::default(),
 				account_exists: AtomicBool::new(false),
 			}),
 		})
@@ -563,7 +581,8 @@ impl Auth {
 			.await
 	}
 
-	/// Deletes the sessions and the passkey challenges that have expired.
+	/// Deletes the sessions and the passkey challenges that have expired, and the API tokens that
+	/// expired or were revoked long enough ago.
 	pub async fn sweep(&self) -> Result<Swept, AuthError> {
 		self.sweep_at(self.now()).await
 	}
@@ -577,12 +596,17 @@ impl Auth {
 					// Challenges first: those of a session that ended go with it anyway
 					challenges: challenges::delete_expired(tx, now)?,
 					sessions: sessions::delete_expired(tx, now)?,
+					tokens: tokens::delete_ended(tx, now)?,
 				})
 			})
 			.await?;
 
 		if swept.sessions > 0 {
 			self.sessions_changed();
+		}
+
+		if swept.tokens > 0 {
+			self.events().publish([events::TOKENS]);
 		}
 
 		Ok(swept)

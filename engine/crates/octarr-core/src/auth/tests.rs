@@ -471,7 +471,8 @@ async fn the_sweep_deletes_what_expired_and_nothing_else() {
 		ok(bench.auth.sweep().await),
 		Swept {
 			sessions: 0,
-			challenges: 1
+			challenges: 1,
+			tokens: 0,
 		}
 	);
 
@@ -481,7 +482,8 @@ async fn the_sweep_deletes_what_expired_and_nothing_else() {
 		ok(bench.auth.sweep().await),
 		Swept {
 			sessions: 1,
-			challenges: 0
+			challenges: 0,
+			tokens: 0,
 		}
 	);
 	assert_eq!(bench.number("SELECT count(*) FROM sessions").await, 1);

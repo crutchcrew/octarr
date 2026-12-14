@@ -4,6 +4,24 @@ import { timingSafeEqual } from 'node:crypto'
 
 import * as v from 'valibot'
 
+import {
+	CreatedTokenAnswer,
+	DoneAnswer,
+	EventsAnswer,
+	MovedAnswer,
+	PasskeysAnswer,
+	PublishedAnswer,
+	Refusal,
+	TokensAnswer,
+	type Done,
+	type EventsStatus,
+	type Moved,
+	type Passkey,
+	type Tokens,
+} from './engine-answers'
+
+export type { ApiToken, Done, EventsStatus, Moved, Passkey, Tokens } from './engine-answers'
+
 /** What the engine hands the web process it starts. */
 export interface EngineSettings {
 	/** `OCTARR_ENGINE_SECRET`: made up by the engine for this boot. Every request carries it, both ways. */
@@ -122,44 +140,6 @@ export interface Failure {
 	message: string
 }
 
-const Refusal = v.object({ ok: v.literal(false), status: v.number(), message: v.string() })
-
-const done = { ok: v.literal(true), setCookie: v.array(v.string()) }
-
-const DoneAnswer = v.object(done)
-
-/** Where the visitor goes next. Always a path of this site: the engine checked it. */
-const MovedAnswer = v.object({ ...done, location: v.string() })
-
-const ListedPasskey = v.object({
-	id: v.string(),
-	name: v.string(),
-	transports: v.array(v.string()),
-	/** True when the passkey is synced to the user's other devices. */
-	backedUp: v.boolean(),
-	/** Unix time in milliseconds. */
-	createdAt: v.number(),
-	lastUsedAt: v.nullable(v.number()),
-})
-
-/** A passkey as the account page lists it. */
-export type Passkey = v.InferOutput<typeof ListedPasskey>
-
-const PasskeysAnswer = v.object({ ...done, passkeys: v.array(ListedPasskey) })
-
-const EventsAnswer = v.object({ ...done, version: v.number(), streams: v.number() })
-
-const PublishedAnswer = v.object({ ...done, version: v.number() })
-
-/** The event bus as the events page shows it. */
-export type EventsStatus = v.InferOutput<typeof EventsAnswer>
-
-/** Done, with the `Set-Cookie` lines to relay. */
-export type Done = v.InferOutput<typeof DoneAnswer>
-
-/** Done, and the visitor goes on to `location`. */
-export type Moved = v.InferOutput<typeof MovedAnswer>
-
 /** Said when the engine did not answer, or not in a shape this client knows. */
 export const UNREACHABLE: Failure = {
 	ok: false,
@@ -183,7 +163,7 @@ type Fetch = (url: string, init: RequestInit) => Promise<Response>
 interface Question<Schema> {
 	route: string
 	answer: Schema
-	form?: Record<string, string | null>
+	form?: Record<string, string | number | string[] | null>
 }
 
 /**
@@ -215,6 +195,15 @@ export interface EngineClient {
 	events: (request: Request) => Promise<EventsStatus | Failure>
 	/** Publishes `core.test` on the event bus. Admins only. */
 	publishTestEvent: (request: Request) => Promise<(Done & { version: number }) | Failure>
+	/** Every API token, newest first. Admins only. */
+	tokens: (request: Request) => Promise<Tokens | Failure>
+	/** Makes an API token. `expiresInDays` null lives until it is revoked. Admins only. */
+	createToken: (
+		request: Request,
+		form: { name: string; scopes: string[]; expiresInDays: number | null },
+	) => Promise<(Done & { id: string; token: string }) | Failure>
+	/** Revokes an API token at once. Admins only. */
+	revokeToken: (request: Request, form: { id: string }) => Promise<Done | Failure>
 }
 
 export function createEngineClient(settings: EngineSettings, send: Fetch = fetch): EngineClient {
@@ -270,6 +259,11 @@ export function createEngineClient(settings: EngineSettings, send: Fetch = fetch
 		events: async (request) => ask(request, { route: 'events', answer: EventsAnswer }),
 		publishTestEvent: async (request) =>
 			ask(request, { route: 'events/test', answer: PublishedAnswer }),
+		tokens: async (request) => ask(request, { route: 'auth/tokens', answer: TokensAnswer }),
+		createToken: async (request, form) =>
+			ask(request, { route: 'auth/tokens/create', answer: CreatedTokenAnswer, form }),
+		revokeToken: async (request, form) =>
+			ask(request, { route: 'auth/tokens/revoke', answer: DoneAnswer, form }),
 	}
 }
 

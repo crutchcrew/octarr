@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use octarr_core::auth::{self, Auth, Cost, DevServer, SetupCode};
+use octarr_core::auth::{self, Auth, Cost, DevServer, SetupCode, TokenMetrics};
 use octarr_core::config::{Config, Http, Secret};
 use octarr_core::db::Database;
 use octarr_core::events::{self, Events, StreamMetrics, Streams};
@@ -59,6 +59,7 @@ pub struct Metrics {
 	pub http: HttpMetrics,
 	pub web: WebMetrics,
 	pub streams: StreamMetrics,
+	pub tokens: TokenMetrics,
 }
 
 pub fn metrics() -> Result<Metrics, RegisterError> {
@@ -76,6 +77,7 @@ pub fn metrics() -> Result<Metrics, RegisterError> {
 		http: HttpMetrics::register(&registry)?,
 		web: WebMetrics::register(&registry)?,
 		streams: StreamMetrics::register(&registry)?,
+		tokens: TokenMetrics::register(&registry)?,
 		registry,
 	})
 }
@@ -106,10 +108,16 @@ pub fn secret() -> Result<Secret, String> {
 }
 
 /// The event bus, its version starting above every earlier boot's ([`events::boot_version`]),
-/// then accounts, sessions and passkeys over the database, and the gate that asks them who a
-/// request is from. The bus goes with them ([`Auth::events`]): sign-in is its first publisher. While no account exists, the setup code goes to the log, on a line that starts with
+/// then accounts, sessions, passkeys and API tokens over the database, and the gate that asks
+/// them who a request is from. The bus goes with them ([`Auth::events`]): sign-in is its first
+/// publisher. While no account exists, the setup code goes to the log, on a line that starts with
 /// `[setup] `, unless whoever set `OCTARR_SETUP_TOKEN` already knows it.
-pub async fn auth(config: &Config, db: &Database, secret: &Secret) -> Result<Auth, String> {
+pub async fn auth(
+	config: &Config,
+	db: &Database,
+	secret: &Secret,
+	metrics: &Metrics,
+) -> Result<Auth, String> {
 	let events = events::boot_version(db)
 		.await
 		.map(Events::new)
@@ -132,6 +140,7 @@ pub async fn auth(config: &Config, db: &Database, secret: &Secret) -> Result<Aut
 				)
 			}),
 			events,
+			token_metrics: metrics.tokens.clone(),
 		},
 	)
 	.await

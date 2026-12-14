@@ -12,7 +12,7 @@
 //! `{"ok": true, …, "setCookie": […]}` when it is done, with the `Set-Cookie` lines for the page
 //! to relay and, where the visitor goes next, a `location`; or `{"ok": false, "status": …,
 //! "message": "…"}` with the status and the words the page shows. The typed client is
-//! `packages/app/src/server/engine.ts`.
+//! `packages/app/src/server/engine.ts`. The API tokens page's routes are in `token_routes.rs`.
 
 use axum::Router;
 use axum::body::Body;
@@ -30,7 +30,7 @@ use super::gate::{SIGNED_OUT, failed, json_response, refused, see_other, set_coo
 use super::next_path::safe_next_path;
 use super::origin::host_of;
 use super::webauthn::{AuthenticationBody, RegistrationBody, RelyingParty, relying_party};
-use super::{Auth, Client, Failure, Outcome, Session};
+use super::{Auth, Client, Failure, Outcome, Role, Session};
 use crate::proxy::{self, MAX_BODY_BYTES};
 use crate::server::RouteClass;
 
@@ -65,6 +65,7 @@ pub fn routes(auth: Auth) -> Router {
 		.route("/internal/auth/change-password", post(change_password))
 		.route("/internal/auth/sign-out", post(sign_out))
 		.route("/internal/auth/passkeys", post(list_passkeys))
+		.merge(super::token_routes::routes())
 		.layer(axum::middleware::map_response(classify))
 		.with_state(auth)
 }
@@ -266,7 +267,9 @@ pub(crate) fn turned_down(failure: &Failure) -> Response<Body> {
 }
 
 /// The JSON the web process sent. A body of another shape is its bug, not a visitor's doing.
-async fn sent<Body_: DeserializeOwned>(request: Request) -> Result<Body_, Response<Body>> {
+pub(crate) async fn sent<Body_: DeserializeOwned>(
+	request: Request,
+) -> Result<Body_, Response<Body>> {
 	let body = read(request).await?;
 
 	serde_json::from_slice(&body).map_err(|_| {
@@ -355,6 +358,17 @@ struct ChangePassword {
 fn signed_in(session: Option<Session>) -> Result<Session, Response<Body>> {
 	session.ok_or_else(|| turned_down(&Failure::new(401, SIGNED_OUT)))
 }
+
+/// The admin an internal request is for, or the answer for anyone else.
+pub(crate) fn admin_of(session: Option<Session>) -> Result<Session, Response<Body>> {
+	match session {
+		Some(session) if session.user.role.allows(Role::Admin) => Ok(session),
+		Some(_) => Err(turned_down(&Failure::new(403, ADMINS_ONLY))),
+		None => Err(turned_down(&Failure::new(401, SIGNED_OUT))),
+	}
+}
+
+const ADMINS_ONLY: &str = "Only an admin can do that.";
 
 /// `POST /internal/auth/change-password`.
 async fn change_password(

@@ -139,6 +139,14 @@ impl Attempts {
 		}
 	}
 
+	/// Counts a failure after the fact, for a check cheap enough to ask
+	/// [`retry_after`](Self::retry_after) first and count only what failed, so requests that
+	/// succeed together never wait for each other.
+	pub fn failed(&self, username: &str, address: &str, now: i64) {
+		// A key that has to wait already has its fill; the wait it has is the one it keeps
+		let _ = self.attempt(username, address, now);
+	}
+
 	/// Forgets the attempts, the successful one included.
 	pub fn succeeded(&self, username: &str, address: &str) {
 		self.state().forget(&key_of(username, address));

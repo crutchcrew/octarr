@@ -109,7 +109,8 @@ Then the jobs start. The head has three:
 | --------------------- | ----- | ------------------------------------------------------------------------- |
 | `core/db-maintenance` | day   | A verified copy of the database into `OCTARR_BACKUP_DIR`, then its upkeep |
 | `core/job-runs-prune` | 6 h   | Deletes the oldest of the runs on record, which are rows of the same file |
-| `core/sessions-sweep` | hour  | Deletes the sessions and the passkey challenges that have expired         |
+| `core/sessions-sweep` | hour  | Deletes expired sessions, passkey challenges and API tokens, and revoked  |
+|                       |       | tokens after 30 days                                                      |
 
 A job runs an interval after its last run ended, give or take a tenth, and never in the first 30 s
 after a boot. One that is overdue then, or has never run, runs once those 30 s have passed. Every
@@ -166,16 +167,18 @@ of the engine or the web process. In this order:
 1. A path that could be read two ways is refused with 400, whoever asks (see below).
 2. A body that declares more than 256 KiB is refused with 413. One that doesn't say is cut off
    at the limit as it streams (see Requests).
-3. A write (anything but `GET`, `HEAD` and `OPTIONS`) from another site is refused with 403. The
+3. Under `/api/v1/`, a request with an `Authorization` header is judged by its API token alone
+   (see API tokens), and the steps below don't apply to it.
+4. A write (anything but `GET`, `HEAD` and `OPTIONS`) from another site is refused with 403. The
    site is `OCTARR_PUBLIC_ORIGIN` when that is set, else the `Host` the request was sent to.
-4. The session cookie is looked up.
-5. With no account yet, every page goes to `/setup` (303). With one, `/setup` goes to `/`, or to
+5. The session cookie is looked up.
+6. With no account yet, every page goes to `/setup` (303). With one, `/setup` goes to `/`, or to
    `/login` for a signed-out visitor.
-6. A signed-out visitor gets `/login`, `/setup` and the two endpoints of the passkey button.
+7. A signed-out visitor gets `/login`, `/setup` and the two endpoints of the passkey button.
    Any other page answers 303 to `/login?next=<the page>`, and anything under `/api/` answers 401
    in JSON, never a redirect. A page asked for with `Oc-Fragment: 1` (a live region fetching its
    fragment) answers 401 with an empty body instead of the redirect.
-7. A signed-in visitor of `/login` goes on to where `next` points, when that is a path of this
+8. A signed-in visitor of `/login` goes on to where `next` points, when that is a path of this
    site.
 
 The gate decides by the path, and the web process routes by the path too, after it has tidied
@@ -287,8 +290,8 @@ and stays a number JavaScript holds exactly. Every request the engine forwards t
 carries it in `X-Octarr-Events-Version`, and the app's layout writes it as
 `<meta name="oc-live-version">`, so a page knows what it was drawn from.
 
-`GET /api/v1/events` is the stream, for a signed-in browser, over HTTP/1.1 or HTTP/2. It is an
-engine route, never proxied. It answers `text/event-stream` with `Cache-Control: private,
+`GET /api/v1/events` is the stream, for a signed-in browser or an API token with `read`, over
+HTTP/1.1 or HTTP/2. It is an engine route, never proxied. It answers `text/event-stream` with `Cache-Control: private,
 no-store` and `X-Accel-Buffering: no`, and the engine never compresses it:
 
 ```
@@ -307,12 +310,12 @@ and the version after them; it never carries the data, a region fetches its frag
 ping` comes after 20 s with nothing else. There is no `retry:` and no `id:`: a stream that breaks
 is opened again and starts with a new `hello`, and a page that missed something fetches once.
 
-- Signed out it is 401 in JSON, never a redirect. Signing out, a password change and an ended
-  session close the stream in about 150 ms; a session that runs out by itself closes at the next
-  ping, 20 s at most.
+- Signed out it is 401 in JSON, never a redirect. Signing out, a password change, an ended
+  session and a revoked token close the stream in about 150 ms; a session or token that runs out
+  by itself closes at the next ping, 20 s at most.
 - Each stream queues 8 messages. One that falls further behind is closed, and the page opens it
   again and fetches once.
-- One session may have 8 streams open, and all of them together `OCTARR_EVENT_STREAMS_MAX`. Past
+- One session or token may have 8 streams open, and all of them together `OCTARR_EVENT_STREAMS_MAX`. Past
   either the answer is 429 with `Retry-After: 10`. A stream holds its place until its connection
   ends.
 - When shutdown begins every stream ends at once and a new one gets 503 with `Retry-After: 5`.
@@ -322,6 +325,55 @@ test topic at `/internal/events/test`; both are for an admin.
 
 `/metrics` has `octarr_event_streams_open` and `octarr_event_stream_closes_total` by `reason`:
 `client` (the browser went away), `overflow`, `ended` (the session did) and `shutdown`.
+
+## API tokens
+
+A script outside the browser signs in with an API token, and only under `/api/v1/`. An admin makes
+one on Account › API tokens (`/account/tokens`), with a name, its scopes and how long it lives (7
+days to a year, or until it is revoked). The token reads `oct_<id>_<secret>`: 16 hex digits that
+name it, then 32 random bytes in base64url. It is shown once; the database keeps the id and the
+SHA-256 of the secret. Making and revoking one is logged with who did it and the token's id, never
+the secret. An admin has at most 100 tokens that are neither revoked nor expired.
+
+| Scope     | What it allows under `/api/v1/`                                             |
+| --------- | --------------------------------------------------------------------------- |
+| `read`    | `GET` and `HEAD`                                                            |
+| `act:a1`  | Any other method, and actions of the first tier: harmless to repeat or undo |
+| `act:a2`  | Actions of the second tier, which change what an app keeps                  |
+| `approve` | Approving an action that waits for a person                                 |
+
+A new token has `read` and `act:a1` unless told otherwise. Send it as `Authorization: Bearer
+<token>`. Such a request is judged by the token alone: a cookie beside it is ignored, so a bad token
+is 401 even next to a good session, and the origin rule is skipped (a browser can't send another
+site this header without asking first, and octarr allows no asking). The path and body-size rules
+still apply. Before any route, `GET` and `HEAD` need `read` and every other method `act:a1`; a route
+asks for more with `octarr_core::auth::RequireScope`, and finds who asked with `Principal` (a
+session or a token, with an id for a ledger). A path no route of the engine takes is 404: the web
+process never sees a token request.
+
+A token never gets a session, so it can't reach what needs one: the pages, `/internal/`, the
+passkey routes, and managing tokens, accounts or sessions. On any path outside `/api/v1/` the header
+opens nothing and the cookie decides.
+
+Refusals are JSON, `{"code": "…", "message": "…"}`, with a `code` to branch on:
+
+| Status | `code`              | When                                                                              |
+| ------ | ------------------- | --------------------------------------------------------------------------------- |
+| 401    | `invalid_token`     | No such token, a secret that isn't its, or not a bearer token at all              |
+| 401    | `token_revoked`     | The token was revoked                                                             |
+| 401    | `token_expired`     | The token expired                                                                 |
+| 403    | `missing_scope`     | The token lacks a scope, named in `scope`                                         |
+| 404    | `not_found`         | No route of the engine takes the path                                             |
+| 429    | `too_many_attempts` | Five tokens that opened nothing from one address in 15 minutes; see `Retry-After` |
+
+The 401s carry `WWW-Authenticate: Bearer error="invalid_token"`. A secret is compared in constant
+time, and one under an unknown id costs the same work. Only failures count toward the limit. A
+token's `last used` is written at most once a minute, after the answer. Revoking takes effect at
+once, and an event stream opened with the token ends with it. `/metrics` counts the requests as
+`octarr_api_token_requests_total` by `result`: `ok`, `unknown`, `revoked`, `expired` and `scope`.
+
+The page asks the engine at `/internal/auth/tokens`, `tokens/create` and `tokens/revoke`, for an
+admin's session only.
 
 ## Requests
 
@@ -367,7 +419,7 @@ much behind.
 `octarr_job_runs_total` (by `outcome` too: `succeeded`, `failed`, `timed_out`, `panicked` or
 `stopped`), `octarr_job_last_run_timestamp_seconds`, `octarr_job_last_duration_seconds` and
 `octarr_job_running`. `octarr_database_size_bytes` is the database file with its write-ahead log.
-The event streams have their own two (see Events).
+The event streams have their own two (see Events), and API tokens one (see API tokens).
 Other crates register their series in the same registry (`octarr_core::metrics::Registry`).
 
 ## Shutdown

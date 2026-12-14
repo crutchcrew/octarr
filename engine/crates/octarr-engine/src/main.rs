@@ -160,7 +160,7 @@ async fn run(config: Config) -> ExitCode {
 		Ok(secret) => secret,
 		Err(problem) => return failed_after(last, problem).await,
 	};
-	let auth = match boot::auth(&config, &db, &secret).await {
+	let auth = match boot::auth(&config, &db, &secret, &metrics).await {
 		Ok(auth) => auth,
 		Err(problem) => return failed_after(last, problem).await,
 	};

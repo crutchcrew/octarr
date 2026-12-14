@@ -15,7 +15,7 @@ use subtle::ConstantTimeEq as _;
 use tokio::sync::watch;
 
 use super::RouteClass;
-use crate::auth::{self, Auth, Client, Session};
+use crate::auth::{self, Auth, Client, Session, TokenGrant};
 use crate::config::{Config, Secret};
 use crate::events::Streams;
 use crate::metrics::{self, Registry};
@@ -217,6 +217,12 @@ async fn proxy(State(door): State<Arc<FrontDoor>>, request: Request) -> Response
 	// The web process has no such routes, and must never be asked for one on a visitor's behalf
 	if request.uri().path() == "/internal" || request.uri().path().starts_with("/internal/") {
 		return RouteClass::WEB.on(proxy::text(StatusCode::NOT_FOUND, "Not found\n"));
+	}
+
+	// A token is the engine's alone: the web process knows nothing of tokens, so what no route
+	// of the engine takes doesn't exist for one
+	if request.extensions().get::<TokenGrant>().is_some() {
+		return RouteClass::API.on(auth::api_not_found());
 	}
 
 	if !door.web_ready() {

@@ -77,6 +77,9 @@ pub(crate) fn options() -> Options {
 		cost: CHEAP,
 		web_dev: None,
 		events: crate::events::Events::new(0),
+		token_metrics: ok(super::TokenMetrics::register(
+			&crate::metrics::Registry::new(),
+		)),
 	}
 }
 
@@ -279,6 +282,24 @@ impl Bench {
 			Ok(Session { user, id })
 		})
 		.await
+	}
+
+	/// Creates a user with `role` and no password, opens a session for them, and returns the
+	/// token for its cookie.
+	pub(crate) async fn signed_in_as(&self, username: &'static str, role: Role) -> String {
+		let now = (self.auth.inner.clock)();
+		let token = ok(sessions::new_token());
+		let cookie = token.clone();
+
+		write(&self.db, move |tx| {
+			let user = users::create(tx, username, None, role, now)?;
+			sessions::create(tx, &token, user.id, None, now)?;
+
+			Ok(())
+		})
+		.await;
+
+		cookie
 	}
 
 	/// One integer from a read.
@@ -497,7 +518,8 @@ pub(crate) const WEB_CACHE: &str = "public, max-age=31536000, immutable";
 async fn web(request: Request) -> Response<Body> {
 	let client = request.extensions().get::<Client>();
 	let session = request.extensions().get::<Session>();
-	let seen = json!({
+	let token = request.extensions().get::<super::TokenGrant>();
+	let mut seen = json!({
 		"path": request.uri().path(),
 		"user": session.map(|session| session.user.username.clone()),
 		"address": client.map(|client| client.address.clone()),
@@ -505,6 +527,11 @@ async fn web(request: Request) -> Response<Body> {
 		"secure": client.map(|client| client.secure),
 		"userAgent": client.and_then(|client| client.user_agent.clone()),
 	});
+
+	if let Some(grant) = token {
+		seen["token"] = json!(grant.id);
+	}
+
 	let mut response = Response::new(Body::from(seen.to_string()));
 	response.headers_mut().insert(
 		header::CACHE_CONTROL,
@@ -573,10 +600,16 @@ pub(crate) struct Site {
 }
 
 pub(crate) async fn site_with(options: Options) -> Site {
+	site_with_routes(options, Router::new()).await
+}
+
+/// [`site_with`], with `extra` routes beside the engine's own, as a service would add them.
+pub(crate) async fn site_with_routes(options: Options, extra: Router) -> Site {
 	let bench = bench_with(options).await;
 	let router = Router::new()
 		.fallback(web)
 		.merge(super::routes::routes(bench.auth.clone()))
+		.merge(extra)
 		.layer(axum::middleware::from_fn_with_state(
 			bench.auth.clone(),
 			super::gate,

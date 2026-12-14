@@ -67,6 +67,8 @@ const paths = server(2)
 
 const events = server(3)
 
+const tokens = server(4)
+
 export default defineConfig({
 	testDir: './tests/e2e',
 	// The specs of a file share one server and one database, and build on each other's state
@@ -96,6 +98,17 @@ export default defineConfig({
 			testMatch: 'events.spec.ts',
 			use: { ...devices['Desktop Chrome'], baseURL: events.origin },
 		},
+		{
+			name: 'tokens',
+			testMatch: 'tokens.spec.ts',
+			use: { ...devices['Desktop Chrome'], baseURL: tokens.origin },
+		},
 	],
-	webServer: [accounts.webServer, passkeys.webServer, paths.webServer, events.webServer],
+	webServer: [
+		accounts.webServer,
+		passkeys.webServer,
+		paths.webServer,
+		events.webServer,
+		tokens.webServer,
+	],
 })

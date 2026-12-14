@@ -22,8 +22,8 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::time::MissedTickBehavior;
 
 use super::{Change, Events, SESSIONS, TEST, TOKENS};
-use crate::auth::routes::{done, turned_down};
-use crate::auth::{Auth, Failure, Role, Session};
+use crate::auth::routes::{admin_of, done};
+use crate::auth::{Auth, Principal, Session};
 use crate::metrics::{Counter, Gauge, RegisterError, Registry};
 use crate::server::RouteClass;
 
@@ -50,8 +50,6 @@ pub const RETRY_AFTER_SECONDS: &str = "10";
 
 const PING: &[u8] = b": ping\n\n";
 
-const ADMINS_ONLY: &str = "Only an admin can do that.";
-
 /// Why a stream ended, as `octarr_event_stream_closes_total` counts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Closed {
@@ -59,7 +57,7 @@ enum Closed {
 	Client,
 	/// The client read too slowly and its queue filled up.
 	Overflow,
-	/// Its session ended: signed out, expired or revoked.
+	/// Its session or token ended: signed out, expired or revoked.
 	Ended,
 	/// The engine is shutting down.
 	Shutdown,
@@ -103,7 +101,7 @@ impl StreamMetrics {
 #[derive(Debug, Default)]
 struct Counts {
 	total: usize,
-	/// By session id; an entry goes when its last stream does.
+	/// By session or token id ([`Principal::key`]); an entry goes when its last stream does.
 	by: HashMap<String, usize>,
 }
 
@@ -117,19 +115,19 @@ struct Inner {
 
 /// The streams of the bus, and what they may take.
 ///
-/// - **Who.** A request the gate let through with a session. Signed out or expired, the gate
-///   answers 401 as for anything under `/api/`.
+/// - **Who.** A request the gate let through with a session, or with an API token that has
+///   `read`. Signed out, or with a token that opens nothing, the gate answers 401.
 /// - **On open** an event `hello` with `{"version": n}`, the version then.
 /// - **A change** is an event `change` with `{"topics": [...], "version": n}` on one line. The
 ///   stream never carries HTML or data, and has no `retry:` line or event ids: after a break the
 ///   client opens it again and fetches what it shows.
 /// - **The heartbeat** is a `: ping` comment every [`HEARTBEAT`].
-/// - **The session** is checked on every heartbeat, and at once when a change names
-///   `core.sessions` or `core.tokens`, which is what signing out, a password change and a
-///   revocation publish. A stream whose session ended is closed then: within the coalescing window
-///   and one read for those, within a heartbeat for one that expired on its own.
+/// - **The session** (or the token) is checked on every heartbeat, and at once when a change
+///   names `core.sessions` or `core.tokens`, which is what signing out, a password change and a
+///   revocation publish. A stream whose session or token ended is closed then: within the
+///   coalescing window and one read for those, within a heartbeat for one that expired on its own.
 /// - **A slow client** has [`QUEUE`] frames waiting for it at most. One more and its stream ends.
-/// - **Limits.** [`PER_PRINCIPAL`] streams per session and a total, beyond which a new one is
+/// - **Limits.** [`PER_PRINCIPAL`] streams per session or token and a total, beyond which a new one is
 ///   answered 429 with `Retry-After`.
 /// - **Shutdown.** [`Events::close`] ends every stream at once and refuses new ones (503).
 #[derive(Clone)]
@@ -200,14 +198,16 @@ impl Streams {
 		})
 	}
 
-	/// Whether the stream's session is still open. A database that doesn't answer keeps it open:
-	/// the stream carries no data, and the next check asks again.
-	async fn still_open(&self, session: &Session) -> bool {
-		self.inner
-			.auth
-			.session_is_open(session)
-			.await
-			.unwrap_or(true)
+	/// Whether the stream's session is still open, or its token still good. A database that
+	/// doesn't answer keeps it open: the stream carries no data, and the next check asks again.
+	async fn still_open(&self, principal: &Principal) -> bool {
+		let auth = &self.inner.auth;
+
+		match principal {
+			Principal::Session(session) => auth.session_is_open(session).await,
+			Principal::Token(grant) => auth.token_is_valid(&grant.id).await,
+		}
+		.unwrap_or(true)
 	}
 
 	/// The stream, and the internal routes of the events page, for mounting behind the gate.
@@ -286,8 +286,9 @@ async fn stream(State(streams): State<Streams>, request: Request) -> Response<Bo
 }
 
 fn open_stream(streams: &Streams, request: &Request) -> Response<Body> {
-	// The gate let nobody signed out this far; one that got around it is told the same
-	let Some(session) = request.extensions().get::<Session>().cloned() else {
+	// The gate let nobody signed out this far, and a token only with `read`; one that got around
+	// it is told the same
+	let Some(principal) = Principal::of(request.extensions()) else {
 		return json_answer(
 			StatusCode::UNAUTHORIZED,
 			"signed_out",
@@ -306,7 +307,7 @@ fn open_stream(streams: &Streams, request: &Request) -> Response<Body> {
 		);
 	}
 
-	let Some(slot) = streams.take(&session.id) else {
+	let Some(slot) = streams.take(principal.key()) else {
 		return retry_after(
 			json_answer(
 				StatusCode::TOO_MANY_REQUESTS,
@@ -329,7 +330,7 @@ fn open_stream(streams: &Streams, request: &Request) -> Response<Body> {
 
 	tokio::spawn(forward(
 		streams.clone(),
-		session,
+		principal,
 		subscription.changes,
 		sender,
 	));
@@ -353,7 +354,7 @@ fn open_stream(streams: &Streams, request: &Request) -> Response<Body> {
 /// did. Dropping the queue's sender ends the response.
 async fn forward(
 	streams: Streams,
-	session: Session,
+	principal: Principal,
 	mut changes: tokio::sync::broadcast::Receiver<Change>,
 	sender: mpsc::Sender<Bytes>,
 ) {
@@ -377,7 +378,7 @@ async fn forward(
 				Ok(change) => {
 					let ending = change.topics.iter().any(|topic| topic == SESSIONS || topic == TOKENS);
 
-					if ending && !streams.still_open(&session).await {
+					if ending && !streams.still_open(&principal).await {
 						break Closed::Ended;
 					}
 
@@ -390,7 +391,7 @@ async fn forward(
 				Err(RecvError::Closed) => break Closed::Shutdown,
 			},
 			_ = heartbeat.tick() => {
-				if !streams.still_open(&session).await {
+				if !streams.still_open(&principal).await {
 					break Closed::Ended;
 				}
 
@@ -404,18 +405,9 @@ async fn forward(
 	streams.inner.metrics.closed.inc([closed.as_str()]);
 }
 
-/// The admin of an internal request, or the answer for anyone else.
-fn admin(session: Option<Session>) -> Result<Session, Response<Body>> {
-	match session {
-		Some(session) if session.user.role.allows(Role::Admin) => Ok(session),
-		Some(_) => Err(turned_down(&Failure::new(403, ADMINS_ONLY))),
-		None => Err(turned_down(&Failure::new(401, crate::auth::SIGNED_OUT))),
-	}
-}
-
 /// `POST /internal/events`: the version and how many streams are open, for the events page.
 async fn status(State(streams): State<Streams>, session: Option<Session>) -> Response<Body> {
-	RouteClass::AUTH.on(match admin(session) {
+	RouteClass::AUTH.on(match admin_of(session) {
 		Ok(_) => done(
 			json!({ "version": streams.events().version(), "streams": streams.open() }),
 			&[],
@@ -426,7 +418,7 @@ async fn status(State(streams): State<Streams>, session: Option<Session>) -> Res
 
 /// `POST /internal/events/test`: publishes `core.test`, to see the stream at work.
 async fn publish_test(State(streams): State<Streams>, session: Option<Session>) -> Response<Body> {
-	RouteClass::AUTH.on(match admin(session) {
+	RouteClass::AUTH.on(match admin_of(session) {
 		Ok(_) => {
 			streams.events().publish([TEST]);
 			done(json!({ "version": streams.events().version() }), &[])

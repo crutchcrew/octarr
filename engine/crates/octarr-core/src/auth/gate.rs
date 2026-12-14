@@ -10,6 +10,8 @@
 //! - `/internal/…` exists only for a request that carries the per-boot secret: anything else gets
 //!   404. With the secret, what the web process passes along is believed (the client's address,
 //!   its user agent, the scheme, its cookies), because the engine is who told it.
+//! - Under `/api/v1/` a request with an `Authorization` header is judged by its API token alone
+//!   ([`super::bearer`]). Anywhere else that header opens nothing.
 //! - A request that changes something and did not come from octarr's own pages is refused (403).
 //! - The built assets (`/_astro/…`) are open to anyone, as they were when the web process served
 //!   them itself. So are a development server's modules, when the web process is one, and no
@@ -41,6 +43,7 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 
+use super::bearer::{bearer, is_api_v1};
 use super::canonical::{is_canonical, page_of};
 use super::cookies::{self, SESSION_COOKIE};
 use super::next_path::{safe_next_path, sign_in_path};
@@ -285,7 +288,7 @@ impl Auth {
 	}
 
 	/// Who a request from outside is from.
-	fn client_of(&self, peer: Peer, headers: &HeaderMap) -> Client {
+	pub(super) fn client_of(&self, peer: Peer, headers: &HeaderMap) -> Client {
 		let options = self.options();
 		let origin_is_https = self.origin_is_https();
 		let proto = forwarded_proto(
@@ -387,6 +390,11 @@ pub async fn gate(State(auth): State<Auth>, mut request: Request, next: Next) ->
 
 	if is_internal(&path) {
 		return private(RouteClass::AUTH.on(internal(&auth, peer, request, next).await));
+	}
+
+	// A script with an API token, judged by the token alone ([`super::bearer`])
+	if is_api_v1(&path) && request.headers().contains_key(header::AUTHORIZATION) {
+		return private(RouteClass::API.on(bearer(&auth, peer, request, next).await));
 	}
 
 	// 3. Where a write came from, before any session work: a cross-site post never gets to act as
