@@ -1,0 +1,48 @@
+//! Writes the TypeScript types of what the engine's API sends into the app, where the pages read
+//! the answers with them. `bun run types` at the root runs this test with the `ts` feature and
+//! formats what it wrote; CI runs it too, and fails when the files in the repository differ.
+
+use std::path::{Path, PathBuf};
+
+use ts_rs::{Config, TS};
+
+use crate::api::{AppsAnswer, ConfigAnswer, HomeAnswer, ServicesAnswer};
+
+/// Where the types go: `OCTARR_TYPES_DIR`, or the app's `src/server/engine/api`.
+fn target() -> PathBuf {
+	std::env::var_os("OCTARR_TYPES_DIR").map_or_else(
+		|| {
+			Path::new(env!("CARGO_MANIFEST_DIR"))
+				.join("../../../packages/app/src/server/engine/api")
+		},
+		PathBuf::from,
+	)
+}
+
+#[test]
+fn write_the_api_types() -> Result<(), Box<dyn std::error::Error>> {
+	let dir = target();
+	// Every number the API sends fits a double: counts and Unix milliseconds
+	let config = Config::new().with_large_int("number").with_out_dir(&dir);
+
+	// A type that is gone takes its file with it
+	if dir.is_dir() {
+		for entry in std::fs::read_dir(&dir)? {
+			let path = entry?.path();
+
+			if path.extension().is_some_and(|extension| extension == "ts") {
+				std::fs::remove_file(path)?;
+			}
+		}
+	}
+
+	AppsAnswer::export_all(&config)?;
+	ServicesAnswer::export_all(&config)?;
+	HomeAnswer::export_all(&config)?;
+	ConfigAnswer::export_all(&config)?;
+	octarr_core::service::ServiceError::export_all(&config)?;
+	octarr_healer::HealerStatus::export_all(&config)?;
+	octarr_downloads::DownloadsStatus::export_all(&config)?;
+
+	Ok(())
+}

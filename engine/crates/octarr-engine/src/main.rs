@@ -15,6 +15,8 @@ mod jobs;
 mod reload;
 mod services;
 mod shutdown;
+#[cfg(all(test, feature = "ts"))]
+mod types;
 
 use std::io::Write as _;
 use std::process::ExitCode;

@@ -91,6 +91,26 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        working-directory: .
+        run: bun install --frozen-lockfile
+        env:
+          VP_GIT_HOOKS: 0
+
+      # The app reads the API with types generated from the engine's structs: a struct that
+      # changed without `bun run types` fails here, and so does a type file nobody checked in
+      - name: Check the API types
+        working-directory: .
+        run: |
+          bun run types
+          git diff --exit-code -- packages/app/src/server/engine/api
+          test -z "$(git status --porcelain -- packages/app/src/server/engine/api)"
+
   e2e:
     name: End-to-end tests
     runs-on: ubuntu-latest

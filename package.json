@@ -13,7 +13,8 @@
 		"prepare": "vp config --no-agent",
 		"start": "cargo run --release --locked --manifest-path engine/Cargo.toml -p octarr-engine",
 		"stories": "bun run --filter @octarr/ui dev",
-		"test": "vp run -r test"
+		"test": "vp run -r test",
+		"types": "bun run --filter @octarr/app types"
 	},
 	"devDependencies": {
 		"@astrojs/compiler-rs": "^0.6.0",
