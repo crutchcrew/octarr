@@ -9,6 +9,10 @@
 //! and can run it against a real client by writing a second fixture. A fixture that cannot make a
 //! state (a real client cannot be told to lose its files) returns `None`, and the suite marks the
 //! checks that need it as skipped.
+//!
+//! A run against a real client says so in its [`Options`]. The states no client reaches without
+//! peers are then left out by the suite itself, each by name and with the reason, so a fixture
+//! that fails to make one of the others cannot pass for one that was never meant to.
 
 use std::fmt;
 use std::time::Duration;
@@ -55,7 +59,33 @@ pub trait Fixture: Send + Sync {
 	fn writes_seen(&self) -> Option<u64>;
 }
 
-/// How patient the suite is.
+/// Which checks a run includes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scope {
+	/// Every check. For a mock, which can be put into any state.
+	#[default]
+	Everything,
+	/// The checks a real client can be brought to with no peer to download from. The others are
+	/// reported as skipped, by name.
+	RealClient,
+}
+
+impl Scope {
+	/// The names of the checks a run of this scope leaves out.
+	#[must_use]
+	pub fn left_out(self) -> Vec<&'static str> {
+		match self {
+			Self::Everything => Vec::new(),
+			Self::RealClient => STATES
+				.iter()
+				.filter(|(_, _, without_peers)| without_peers.is_err())
+				.map(|(_, name, _)| *name)
+				.collect(),
+		}
+	}
+}
+
+/// How patient the suite is, and how much it checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
 	/// The deadline of each call to the adapter.
@@ -64,6 +94,8 @@ pub struct Options {
 	pub settle: Duration,
 	/// How long to wait between two looks at the list.
 	pub poll: Duration,
+	/// Which checks the run includes.
+	pub scope: Scope,
 }
 
 impl Default for Options {
@@ -72,6 +104,21 @@ impl Default for Options {
 			call_timeout: Duration::from_secs(10),
 			settle: Duration::from_secs(30),
 			poll: Duration::from_millis(500),
+			scope: Scope::Everything,
+		}
+	}
+}
+
+impl Options {
+	/// Options for a run against a real client: only what such a client can be brought to, and
+	/// more time for it, because a real client checks files and writes to a disk.
+	#[must_use]
+	pub fn real_client() -> Self {
+		Self {
+			call_timeout: Duration::from_secs(20),
+			settle: Duration::from_secs(90),
+			poll: Duration::from_millis(500),
+			scope: Scope::RealClient,
 		}
 	}
 }
@@ -81,7 +128,8 @@ impl Default for Options {
 pub enum Verdict {
 	/// The adapter did what the trait asks.
 	Passed,
-	/// The check could not run, with the reason: the fixture cannot make a state it needs.
+	/// The check did not run, with the reason: the fixture cannot make a state it needs, or the
+	/// scope of the run leaves the check out.
 	Skipped(String),
 	/// The adapter broke the contract, with what was seen.
 	Failed(String),
@@ -170,45 +218,63 @@ fn ensure(holds: bool, what: impl FnOnce() -> String) -> Outcome {
 	}
 }
 
-/// Every state of the trait's vocabulary, with the name of its check.
-const STATES: [(TransferState, &str); 11] = [
-	(TransferState::Queued, "a queued transfer reads as queued"),
+/// Every state of the trait's vocabulary, with the name of its check, and whether a real client
+/// can be brought to it with no peer to download from: if not, why not.
+const STATES: [(TransferState, &str, Result<(), &str>); 11] = [
+	(
+		TransferState::Queued,
+		"a queued transfer reads as queued",
+		Err("it takes a queue that is full, which would hold back every other transfer of the run"),
+	),
 	(
 		TransferState::Metadata,
 		"a transfer fetching metadata reads as metadata",
+		Ok(()),
 	),
 	(
 		TransferState::Downloading,
 		"a downloading transfer reads as downloading",
+		Err("nothing downloads without a peer to download from"),
 	),
 	(
 		TransferState::Stalled,
 		"a stalled transfer reads as stalled",
+		Ok(()),
 	),
 	(
 		TransferState::Checking,
 		"a transfer being checked reads as checking",
+		Err("the check of a file small enough for a test is over before it can be seen"),
 	),
 	(
 		TransferState::Moving,
 		"a transfer being moved reads as moving",
+		Err("the move of a file small enough for a test is over before it can be seen"),
 	),
-	(TransferState::Paused, "a paused transfer reads as paused"),
+	(
+		TransferState::Paused,
+		"a paused transfer reads as paused",
+		Ok(()),
+	),
 	(
 		TransferState::Seeding,
 		"a seeding transfer reads as seeding",
+		Ok(()),
 	),
 	(
 		TransferState::Completed,
 		"a finished and stopped transfer reads as completed",
+		Ok(()),
 	),
 	(
 		TransferState::Error,
 		"a transfer with an error reads as error",
+		Err("a client cannot be told to fail"),
 	),
 	(
 		TransferState::MissingFiles,
 		"a transfer without its files reads as missing_files",
+		Err("a client notices lost files in its own time, not when a test needs it to"),
 	),
 ];
 
@@ -248,8 +314,16 @@ pub async fn run(
 		suite.status().await,
 	);
 
-	for (state, name) in STATES {
-		add(name, suite.reads_state(state).await);
+	for (state, name, without_peers) in STATES {
+		match (options.scope, without_peers) {
+			(Scope::RealClient, Err(why)) => add(
+				name,
+				Err(Stop::Skip(format!(
+					"left out of a run against a real client: {why}"
+				))),
+			),
+			_ => add(name, suite.reads_state(state).await),
+		}
 	}
 
 	add("the list is sound", suite.list_is_sound().await);
@@ -808,9 +882,11 @@ impl Suite<'_> {
 	}
 
 	async fn remove(&self, with_data: bool) -> Outcome {
+		// A finished transfer first: it has data on disk, which is what a fixture of a real client
+		// looks at to tell whether the data was kept
 		let states = [
-			TransferState::Paused,
 			TransferState::Completed,
+			TransferState::Paused,
 			TransferState::Downloading,
 		];
 		let id = self.seed_any(&states).await?;

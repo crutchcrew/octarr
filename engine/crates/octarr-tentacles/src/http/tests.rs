@@ -1062,3 +1062,149 @@ fn a_secret_scrubs_itself_out_of_text() {
 	assert_eq!(Secret::new("").scrub("nothing to hide"), "nothing to hide");
 	assert_eq!(secret.expose(), "hunter2");
 }
+
+/// What a Basic credential of `user` and [`KEY`] sends after the word `Basic`.
+fn basic(user: &str) -> String {
+	use base64::Engine as _;
+
+	base64::engine::general_purpose::STANDARD.encode(format!("{user}:{KEY}"))
+}
+
+fn basic_settings(server: &Server, user: &str) -> Result<Settings, Error> {
+	Settings::new(
+		&format!("http://{}", server.address),
+		Credential::Basic {
+			user: user.to_owned(),
+			password: Secret::new(KEY),
+		},
+	)
+}
+
+#[tokio::test]
+async fn sends_a_basic_credential_a_header_and_json_and_reads_a_header_of_the_answer() -> TestResult
+{
+	let server = Server::replying(
+		b"HTTP/1.1 409 Conflict\r\nx-example-session: abc123\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+	)
+	.await?;
+	let connector = Connector::new()?;
+	let client = connector.client(
+		TentacleId::new(Kind::Transmission, "main"),
+		basic_settings(&server, "octarr")?,
+	);
+
+	let request = Request::read(Method::POST, "/transmission/rpc")
+		.header("x-example-session", "old")
+		.json(&serde_json::json!({ "method": "example" }))
+		.accept(StatusCode::CONFLICT);
+	let shown = format!("{request:?}");
+	let response = client.send(request, far()).await?;
+
+	let requests = server.requests();
+	let sent = requests.first().ok_or("no request arrived")?;
+	assert!(
+		sent.contains(&format!("authorization: Basic {}\r\n", basic("octarr"))),
+		"{sent}"
+	);
+	assert!(sent.contains("x-example-session: old\r\n"), "{sent}");
+	assert!(
+		sent.contains("content-type: application/json\r\n"),
+		"{sent}"
+	);
+	assert!(sent.ends_with("\r\n\r\n{\"method\":\"example\"}"), "{sent}");
+	assert_eq!(response.status, StatusCode::CONFLICT);
+	assert_eq!(response.header("x-example-session"), Some("abc123"));
+	assert_eq!(response.header("X-Example-Session"), Some("abc123"));
+	assert_eq!(response.header("x-not-sent"), None);
+	// A header's value can be anything a caller passed, so only its name is printed
+	assert!(
+		shown.contains("x-example-session") && !shown.contains("old"),
+		"{shown}"
+	);
+	// A read stays a read whatever its method is
+	assert_eq!(connector.audit().snapshot().writes_sent(), 0);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_basic_credential_is_scrubbed_as_it_is_and_as_the_header_carries_it() -> TestResult {
+	let token = basic("octarr");
+	let reply: &'static str = Box::leak(
+		format!(
+			"HTTP/1.1 500 Oops\r\nconnection: close\r\n\r\nheader Basic {token} of octarr:{KEY}"
+		)
+		.into_boxed_str(),
+	);
+	let server = Server::replying(reply.as_bytes()).await?;
+	let settings = basic_settings(&server, "octarr")?;
+	let shown = format!("{settings:?}");
+	let client = Connector::new()?.client(TentacleId::new(Kind::Transmission, "main"), settings);
+
+	let result = client.send(Request::get("/"), far()).await;
+	let decoded = client.redact(Error::Decode(format!("unexpected {token} and {KEY}")));
+
+	assert_eq!(
+		result,
+		Err(Error::Status {
+			code: 500,
+			body: "header Basic [redacted] of octarr:[redacted]".to_owned(),
+		})
+	);
+	assert_eq!(
+		decoded,
+		Error::Decode("unexpected [redacted] and [redacted]".to_owned())
+	);
+	// The user is no secret and shows. The password does not
+	assert!(shown.contains("octarr") && !shown.contains(KEY), "{shown}");
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_user_name_with_a_colon_is_refused_before_anything_is_sent() -> TestResult {
+	let server = Server::replying(OK_JSON).await?;
+	let connector = Connector::new()?;
+	let client = connector.client(
+		TentacleId::new(Kind::Transmission, "main"),
+		basic_settings(&server, "oct:arr")?,
+	);
+
+	let result = client.send(Request::get("/"), far()).await;
+
+	assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
+	assert_eq!(server.requests(), Vec::<String>::new());
+	Ok(())
+}
+
+#[tokio::test]
+async fn an_error_found_in_a_good_answer_is_the_outcome_of_its_request() -> TestResult {
+	let server = Server::replying(OK_JSON).await?;
+	let connector = Connector::new()?;
+	let client = server.client(&connector)?;
+
+	let result: Result<(), Error> = client
+		.run(Request::read(Method::POST, "/rpc"), far(), |response| {
+			Err(Error::Status {
+				code: 400,
+				body: format!("refused inside a {}: {KEY}", response.status.as_u16()),
+			})
+		})
+		.await;
+
+	let snapshot = connector.audit().snapshot();
+	let row = snapshot.rows.first().ok_or("no row")?;
+	assert_eq!(
+		result,
+		Err(Error::Status {
+			code: 400,
+			body: "refused inside a 200: [redacted]".to_owned(),
+		})
+	);
+	assert_eq!(snapshot.rows.len(), 1);
+	assert_eq!(
+		(row.class, row.method.as_str(), row.outcome, row.requests),
+		(Class::Read, "POST", Outcome::Status, 1)
+	);
+	// The app answered and said no, which is nothing for a breaker
+	assert_eq!(client.breaker().snapshot().consecutive_failures, 0);
+	Ok(())
+}

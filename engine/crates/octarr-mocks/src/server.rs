@@ -65,7 +65,8 @@ pub struct Recorded {
 	pub query: String,
 	/// The body. Empty for a request whose connection was reset.
 	pub body: Vec<u8>,
-	/// Whether the request could change the app's state: for these apps, anything but a `GET`.
+	/// Whether the request could change the app's state. For most apps that is anything but a
+	/// `GET`. An app that reads over `POST` is classed by what each request asks for.
 	pub write: bool,
 	/// Whether it carried the right credential.
 	pub authorized: bool,
@@ -133,9 +134,19 @@ pub(crate) struct App {
 	pub enum_keys: &'static [&'static str],
 }
 
+/// Says whether a request could change the app's state, from its method and its body. The body is
+/// empty for a request whose connection was reset before it was read.
+pub(crate) type Classify = fn(&Method, &[u8]) -> bool;
+
+/// How most apps tell: anything but a `GET` can change something.
+fn all_but_get(method: &Method, _body: &[u8]) -> bool {
+	method != Method::GET
+}
+
 struct Gate {
 	shared: Arc<Shared>,
 	app: App,
+	writes: Classify,
 }
 
 /// A running mock: its address, its request log and its faults. Dropping it stops the server.
@@ -231,17 +242,30 @@ impl std::fmt::Debug for Mock {
 
 /// Serves `routes` on `listen` behind the request log, the credential check and the faults.
 pub(crate) async fn start(listen: SocketAddr, routes: Router, app: App) -> io::Result<Mock> {
+	start_classed(listen, routes, app, all_but_get).await
+}
+
+/// [`start`] for an app that does not tell reads from writes by the HTTP method: `writes` says
+/// which requests the log marks as writes.
+pub(crate) async fn start_classed(
+	listen: SocketAddr,
+	routes: Router,
+	app: App,
+	writes: Classify,
+) -> io::Result<Mock> {
 	let listener = TcpListener::bind(listen).await?;
 	let address = listener.local_addr()?;
 	let shared = Arc::new(Shared::default());
 	let gate = Arc::new(Gate {
 		shared: Arc::clone(&shared),
 		app,
+		writes,
 	});
 	let served = routes.layer(middleware::from_fn_with_state(gate, pass));
 	let door = Door {
 		listener,
 		shared: Arc::clone(&shared),
+		writes,
 	};
 
 	let task = tokio::spawn(async move {
@@ -261,6 +285,7 @@ pub(crate) async fn start(listen: SocketAddr, routes: Router, app: App) -> io::R
 struct Door {
 	listener: TcpListener,
 	shared: Arc<Shared>,
+	writes: Classify,
 }
 
 impl axum::serve::Listener for Door {
@@ -284,8 +309,12 @@ impl axum::serve::Listener for Door {
 					.take(path, |fault| fault == Fault::Reset)
 					.is_some()
 				{
+					// A method that is not one counts as a write: the mock cannot tell
+					let write = Method::from_bytes(method.as_bytes())
+						.map_or(true, |method| (self.writes)(&method, &[]));
+
 					lock(&self.shared.log).push(Recorded {
-						write: method != "GET",
+						write,
 						method,
 						path: path.to_owned(),
 						query: query.to_owned(),
@@ -330,7 +359,7 @@ async fn pass(State(gate): State<Arc<Gate>>, request: Request, next: Next) -> Re
 		path: path.clone(),
 		query: parts.uri.query().unwrap_or_default().to_owned(),
 		body: body.to_vec(),
-		write: parts.method != Method::GET,
+		write: (gate.writes)(&parts.method, &body),
 		authorized,
 	});
 

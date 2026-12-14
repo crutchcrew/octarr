@@ -14,6 +14,7 @@
 //!
 //! Download clients also implement [`download::DownloadClient`], and [`qbittorrent`] is the first
 //! to do it. The services are written against that trait, never against one client.
+//! [`transmission`] is the second, behind the same trait and the same conformance suite.
 //!
 //! A tentacle reads no environment variable and keeps no metrics registry: it takes its connection
 //! settings as parameters and exposes snapshots.
@@ -34,6 +35,7 @@ pub mod seerr;
 pub mod sonarr;
 mod sync;
 pub mod time;
+pub mod transmission;
 
 pub mod bazarr;
 pub mod flaresolverr;

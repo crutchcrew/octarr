@@ -937,6 +937,7 @@ name = "octarr-mocks"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64",
  "http-body",
  "serde",
  "serde_json",
@@ -947,6 +948,7 @@ dependencies = [
 name = "octarr-tentacles"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "hyper",
  "jiff",
  "octarr-core",

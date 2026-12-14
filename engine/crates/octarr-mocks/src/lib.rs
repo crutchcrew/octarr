@@ -5,6 +5,7 @@
 //!
 //! - [`sonarr`] and [`qbittorrent`] each have a state to serve, built in code or read from JSON,
 //!   and a `start` function that returns a handle.
+//! - [`transmission`] has the same, and answers with the session id a Transmission daemon asks for.
 //! - Every handle is a [`Mock`]: it keeps a log of the requests it got, so a test can prove that no
 //!   write was sent, and it takes a [`Fault`] per route.
 //! - The `octarr-mock` binary serves the same mocks from a JSON file, for end-to-end tests.
@@ -26,6 +27,7 @@ pub mod radarr;
 pub mod seerr;
 mod server;
 pub mod sonarr;
+pub mod transmission;
 
 pub mod bazarr;
 pub mod flaresolverr;

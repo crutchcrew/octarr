@@ -27,6 +27,9 @@
 //! `flaresolverr` entry has no key, and its state is a `FlareSolverrState`. For `ntfy` the
 //! `apiKey` is an access token, and an entry without one keeps the `authorization` of its
 //! `NtfyState`, which is empty in the example: anyone may publish.
+//!
+//! A `transmission` entry takes `username` and `password` in the place of `apiKey`, and its
+//! `state` has the shape of `TransmissionState`.
 
 use std::io::Write;
 use std::net::SocketAddr;
@@ -38,6 +41,7 @@ use octarr_mocks::qbittorrent::{self, QBittorrentState};
 use octarr_mocks::radarr::{self, RadarrState};
 use octarr_mocks::seerr::{self, SeerrState};
 use octarr_mocks::sonarr::{self, SonarrState};
+use octarr_mocks::transmission::{self, MockTransmission, TransmissionState};
 use serde::Deserialize;
 
 use octarr_mocks::bazarr::{self, BazarrState, MockBazarr};
@@ -54,6 +58,17 @@ struct Entry<S> {
 	state: Option<S>,
 }
 
+/// An entry for an app that takes a user and a password.
+#[derive(Deserialize)]
+struct Login<S> {
+	listen: SocketAddr,
+	#[serde(default)]
+	username: String,
+	#[serde(default)]
+	password: String,
+	state: Option<S>,
+}
+
 #[derive(Deserialize)]
 struct File {
 	sonarr: Option<Entry<SonarrState>>,
@@ -66,6 +81,7 @@ struct File {
 	flaresolverr: Option<Entry<FlareSolverrState>>,
 	gluetun: Option<Entry<GluetunState>>,
 	ntfy: Option<Entry<NtfyState>>,
+	transmission: Option<Login<TransmissionState>>,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -168,6 +184,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 	)
 	.await?;
 
+	let transmission = transmission(file.transmission, &mut lines).await?;
+
 	let mut out = std::io::stdout().lock();
 
 	for line in lines {
@@ -181,7 +199,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 	drop((sonarr, qbittorrent));
 	drop((radarr, prowlarr));
 	drop((seerr, jellyfin));
-	drop(more);
+	drop((more, transmission));
 
 	Ok(())
 }
@@ -255,4 +273,23 @@ async fn more(
 	};
 
 	Ok((bazarr, flaresolverr, gluetun, ntfy))
+}
+
+/// Starts the mock of Transmission if the file names one, and adds its line to `lines`.
+async fn transmission(
+	entry: Option<Login<TransmissionState>>,
+	lines: &mut Vec<String>,
+) -> Result<Option<MockTransmission>, Box<dyn std::error::Error>> {
+	let Some(entry) = entry else {
+		return Ok(None);
+	};
+	let mut state = entry
+		.state
+		.unwrap_or_else(|| TransmissionState::example(&entry.username, &entry.password));
+	state.username = entry.username;
+	state.password = entry.password;
+	let mock = transmission::start_on(entry.listen, state).await?;
+	lines.push(format!("transmission {}", mock.url()));
+
+	Ok(Some(mock))
 }

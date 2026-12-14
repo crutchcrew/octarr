@@ -13,6 +13,8 @@ publish = false
 # once and in one version. A crate takes what it needs with `<name>.workspace = true`.
 [workspace.dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio"] }
+# Basic credentials and the torrent files Transmission takes inside JSON
+base64 = "0.23"
 bytes = "1"
 getrandom = "0.3"
 http = "1"

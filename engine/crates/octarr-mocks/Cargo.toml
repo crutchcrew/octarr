@@ -14,6 +14,7 @@ path = "src/bin/octarr-mock.rs"
 [dependencies]
 # What the mock apps read from a request, which the engine's own listener does not need
 axum = { workspace = true, features = ["form", "json", "multipart", "query"] }
+base64.workspace = true
 http-body.workspace = true
 serde.workspace = true
 serde_json.workspace = true

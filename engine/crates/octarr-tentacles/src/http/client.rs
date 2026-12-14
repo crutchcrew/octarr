@@ -4,8 +4,10 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use octarr_core::actions::WritePermit;
-use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 use reqwest::{Method, StatusCode, Url, multipart};
 use serde::de::DeserializeOwned;
@@ -96,15 +98,29 @@ pub enum Credential {
 		/// The header's whole value.
 		value: Secret,
 	},
+	/// `Authorization: Basic <base64 of user:password>`, as RFC 7617 writes it.
+	Basic {
+		/// The user name. It is not the secret, so `Debug` shows it.
+		user: String,
+		/// The password.
+		password: Secret,
+	},
 }
 
 impl Credential {
-	fn secret(&self) -> Option<&Secret> {
+	/// `text` with the credential taken out, in every form it is sent in.
+	fn scrub(&self, text: &str) -> String {
 		match self {
-			Self::None => None,
-			Self::Bearer(secret)
-			| Self::MediaBrowser(secret)
-			| Self::Header { value: secret, .. } => Some(secret),
+			Self::None => text.to_owned(),
+			Self::Bearer(secret) | Self::Header { value: secret, .. } => secret.scrub(text),
+			// An app that echoes the header echoes the encoded form, which decodes to the token
+			Self::MediaBrowser(secret) => {
+				Secret::new(percent_encoded(secret.expose())).scrub(&secret.scrub(text))
+			}
+			// An app that echoes the header echoes the encoded form, which anyone can decode
+			Self::Basic { user, password } => {
+				Secret::new(basic_token(user, password)).scrub(&password.scrub(text))
+			}
 		}
 	}
 
@@ -126,6 +142,12 @@ impl Credential {
 				let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| UNUSABLE)?;
 				(name, value.expose().to_owned())
 			}
+			// The colon ends the user name, so one inside it would move part of it to the password
+			Self::Basic { user, .. } if user.contains(':') => return Err(UNUSABLE),
+			Self::Basic { user, password } => (
+				AUTHORIZATION,
+				format!("Basic {}", basic_token(user, password)),
+			),
 		};
 		let mut value = HeaderValue::from_str(&text).map_err(|_| UNUSABLE)?;
 		value.set_sensitive(true);
@@ -146,6 +168,11 @@ fn percent_encoded(text: &str) -> String {
 			}
 		})
 		.collect()
+}
+
+/// What a Basic credential sends after the word `Basic`.
+fn basic_token(user: &str, password: &Secret) -> String {
+	BASE64.encode(format!("{user}:{}", password.expose()))
 }
 
 /// Where one app is and how to reach it. The head builds this from its configuration: a tentacle
@@ -260,6 +287,7 @@ pub struct Request {
 	method: Method,
 	path: String,
 	query: Vec<(String, String)>,
+	headers: Vec<(&'static str, String)>,
 	form: Vec<(String, String)>,
 	files: Vec<FilePart>,
 	json: Option<Vec<u8>>,
@@ -308,6 +336,7 @@ impl Request {
 			method,
 			path,
 			query: Vec::new(),
+			headers: Vec::new(),
 			form: Vec::new(),
 			files: Vec::new(),
 			json: None,
@@ -332,6 +361,14 @@ impl Request {
 	)]
 	pub(crate) fn query(mut self, name: &str, value: impl ToString) -> Self {
 		self.query.push((name.to_owned(), value.to_string()));
+		self
+	}
+
+	/// Adds one header, for what an app asks for beside its credential, such as a session id.
+	/// `name` is in lower case.
+	#[must_use]
+	pub(crate) fn header(mut self, name: &'static str, value: impl Into<String>) -> Self {
+		self.headers.push((name, value.into()));
 		self
 	}
 
@@ -397,6 +434,14 @@ impl fmt::Debug for Request {
 			.field("method", &self.method)
 			.field("path", &self.path)
 			.field("query", &names(&self.query))
+			.field(
+				"headers",
+				&self
+					.headers
+					.iter()
+					.map(|(name, _)| *name)
+					.collect::<Vec<_>>(),
+			)
 			.field("form", &names(&self.form))
 			.field("files", &self.files.len())
 			.field("json", &self.json.is_some())
@@ -412,9 +457,16 @@ pub struct Response {
 	pub status: StatusCode,
 	/// The body, no larger than the size cap.
 	pub body: Vec<u8>,
+	headers: HeaderMap,
 }
 
 impl Response {
+	/// The value of the header `name`, when the app sent one that is text.
+	#[must_use]
+	pub(crate) fn header(&self, name: &str) -> Option<&str> {
+		self.headers.get(name)?.to_str().ok()
+	}
+
 	/// The body as text. Bytes that are not UTF-8 are replaced.
 	#[must_use]
 	pub fn text(&self) -> String {
@@ -512,8 +564,9 @@ impl Client {
 
 	/// One request from the breaker's leave to the audit's record. `finish` turns the response
 	/// into the caller's value, so a body that does not decode is counted as this request's
-	/// outcome.
-	async fn run<T>(
+	/// outcome. A tentacle whose app reports its errors inside a success status calls this itself,
+	/// so that such an error is this request's outcome too.
+	pub(crate) async fn run<T>(
 		&self,
 		request: Request,
 		deadline: Instant,
@@ -574,6 +627,15 @@ impl Client {
 			builder = builder.header(name, value);
 		}
 
+		for (name, value) in request.headers {
+			const UNUSABLE: Error = Error::Invalid("a header of the request cannot be sent");
+
+			let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| UNUSABLE)?;
+			let value = HeaderValue::from_str(&value).map_err(|_| UNUSABLE)?;
+
+			builder = builder.header(name, value);
+		}
+
 		if let Some(json) = request.json {
 			builder = builder
 				.header("content-type", "application/json")
@@ -620,6 +682,7 @@ impl Client {
 			return Err(too_large());
 		}
 
+		let headers = std::mem::take(response.headers_mut());
 		let mut body = Vec::new();
 
 		while let Some(chunk) = response.chunk().await.map_err(Error::from_transport)? {
@@ -631,16 +694,16 @@ impl Client {
 		}
 
 		if status.is_success() || accepted.contains(&status) {
-			return Ok(Response { status, body });
+			return Ok(Response {
+				status,
+				body,
+				headers,
+			});
 		}
 
 		// The credential comes out of the whole body before the body is cut: cut first, and a
 		// credential that lies across the cut would leave its start behind
-		let text = String::from_utf8_lossy(&body);
-		let text = match settings.credential.secret() {
-			Some(secret) => secret.scrub(&text),
-			None => text.into_owned(),
-		};
+		let text = settings.credential.scrub(&String::from_utf8_lossy(&body));
 
 		Err(Error::Status {
 			code: status.as_u16(),
@@ -652,17 +715,15 @@ impl Client {
 	/// through this. A tentacle that makes an error of its own from what an app sent, such as a
 	/// second decoding step, passes it through here too.
 	pub(crate) fn redact(&self, error: Error) -> Error {
-		let Some(secret) = self.inner.settings.credential.secret() else {
-			return error;
-		};
+		let credential = &self.inner.settings.credential;
 
 		match error {
-			Error::Reset(detail) => Error::Reset(secret.scrub(&detail)),
-			Error::Connect(detail) => Error::Connect(secret.scrub(&detail)),
-			Error::Decode(detail) => Error::Decode(secret.scrub(&detail)),
+			Error::Reset(detail) => Error::Reset(credential.scrub(&detail)),
+			Error::Connect(detail) => Error::Connect(credential.scrub(&detail)),
+			Error::Decode(detail) => Error::Decode(credential.scrub(&detail)),
 			Error::Status { code, body } => Error::Status {
 				code,
-				body: secret.scrub(&body),
+				body: credential.scrub(&body),
 			},
 			other => other,
 		}

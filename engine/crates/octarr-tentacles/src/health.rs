@@ -34,6 +34,8 @@ pub enum Kind {
 	Seerr,
 	/// Sonarr
 	Sonarr,
+	/// Transmission
+	Transmission,
 }
 
 impl Kind {
@@ -51,6 +53,7 @@ impl Kind {
 			Self::Radarr => "radarr",
 			Self::Seerr => "seerr",
 			Self::Sonarr => "sonarr",
+			Self::Transmission => "transmission",
 		}
 	}
 }

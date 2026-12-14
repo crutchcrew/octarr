@@ -366,3 +366,129 @@ jobs:
             -f version="$tag" -f sha="$SHA" -f title="$title"
           echo "### Nightly \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
           echo "Started Release for \`$SHA\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # The conformance suite of the download-client trait against a real client of each kind. Each
+  # image is pinned by its tag and by the digest the registry gives for that tag.
+  conformance:
+    name: Download clients (real)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: engine
+    env:
+      # A client that is not there fails the job instead of passing as a test that did nothing
+      OCTARR_TEST_REQUIRE_REAL_CLIENTS: 1
+      OCTARR_TEST_QBITTORRENT_URL: http://127.0.0.1:8080
+      OCTARR_TEST_QBITTORRENT_HOST_DIR: /tmp/octarr-conformance/qbittorrent
+      OCTARR_TEST_QBITTORRENT_CLIENT_DIR: /downloads
+      OCTARR_TEST_TRANSMISSION_URL: http://127.0.0.1:9091
+      # Not a secret: the daemon lives for this job, on this runner
+      OCTARR_TEST_TRANSMISSION_USER: octarr
+      OCTARR_TEST_TRANSMISSION_PASSWORD: only-for-this-job
+      OCTARR_TEST_TRANSMISSION_HOST_DIR: /tmp/octarr-conformance/transmission
+      OCTARR_TEST_TRANSMISSION_CLIENT_DIR: /downloads
+
+    services:
+      qbittorrent:
+        image: qbittorrentofficial/qbittorrent-nox:5.2.4-1@sha256:92bfd78d731e254ba64f62b77b0696add6447a33642ee5feda106a26b285aa7f
+        env:
+          # The image does not start without it
+          QBT_LEGAL_NOTICE: confirm
+        ports:
+          - 8080:8080
+        volumes:
+          - /tmp/octarr-conformance/qbittorrent:/downloads
+      transmission:
+        image: linuxserver/transmission:4.1.5-r0-ls374@sha256:5965c4fa29bdc5f2da0be179e12724c80c4afce1a839fcec265d534bd414c180
+        env:
+          USER: octarr
+          PASS: only-for-this-job
+        ports:
+          - 9091:9091
+        volumes:
+          - /tmp/octarr-conformance/transmission:/downloads
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Cache the build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+
+      - name: Wait for the clients
+        run: |
+          # Any answer will do: without a credential qBittorrent refuses and Transmission asks for
+          # a session id, and both mean the client is up
+          wait_for() {
+            for _ in $(seq 1 60); do
+              status=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 "$2" || true)
+              if [ "$status" != 000 ]; then
+                return 0
+              fi
+              sleep 2
+            done
+            echo "::error::$1 did not answer at $2"
+            exit 1
+          }
+          wait_for qBittorrent "$OCTARR_TEST_QBITTORRENT_URL/api/v2/app/version"
+          wait_for Transmission "$OCTARR_TEST_TRANSMISSION_URL/transmission/rpc"
+
+      # Docker made the directories as root and each client took its own for its user. The tests
+      # write the files to seed there as the runner's user
+      - name: Open the download directories
+        run: sudo chmod 0777 "$OCTARR_TEST_QBITTORRENT_HOST_DIR" "$OCTARR_TEST_TRANSMISSION_HOST_DIR"
+
+      # A new qBittorrent has no API key and logs a password for its first session. That password
+      # signs in once, to have the client make the key the tentacle uses
+      - name: Give qBittorrent an API key
+        env:
+          CONTAINER: ${{ job.services.qbittorrent.id }}
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          origin=$OCTARR_TEST_QBITTORRENT_URL
+          password=
+          for _ in $(seq 1 30); do
+            password=$(docker logs "$CONTAINER" 2>&1 | sed -n 's/.*A temporary password is provided for this session: //p' | tail -n 1 | tr -d '\r')
+            if [ -n "$password" ]; then
+              break
+            fi
+            sleep 2
+          done
+          [ -n "$password" ] || fail 'The log of qBittorrent has no temporary password'
+          echo "::add-mask::$password"
+          jar=$(mktemp)
+          login=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --cookie-jar "$jar" \
+            --data-urlencode 'username=admin' --data-urlencode "password=$password" "$origin/api/v2/auth/login")
+          [ "$login" = 200 ] || fail "The login answered $login, not 200"
+          key=$(curl --silent --show-error --cookie "$jar" --data '' "$origin/api/v2/app/rotateAPIKey" | jq --raw-output '.apiKey // empty')
+          rm -f "$jar"
+          case "$key" in
+            qbt_*) ;;
+            *) fail 'qBittorrent made no API key' ;;
+          esac
+          echo "::add-mask::$key"
+          echo "OCTARR_TEST_QBITTORRENT_API_KEY=$key" >> "$GITHUB_ENV"
+
+      - name: Run the suite against each client
+        run: cargo test --locked -p octarr-tentacles -- --ignored --nocapture against_a_real_client
+
+      # Without the line that holds the password of the first session
+      - name: Show the clients' logs
+        if: always()
+        env:
+          QBITTORRENT: ${{ job.services.qbittorrent.id }}
+          TRANSMISSION: ${{ job.services.transmission.id }}
+        run: |
+          docker logs "$QBITTORRENT" 2>&1 | grep --invert-match 'temporary password' || true
+          docker logs "$TRANSMISSION" 2>&1 || true

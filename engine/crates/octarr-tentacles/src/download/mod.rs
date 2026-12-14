@@ -13,6 +13,8 @@
 //! mock, and later against a real client.
 
 pub mod conformance;
+#[cfg(test)]
+mod tests;
 
 use std::fmt;
 use std::time::Duration;

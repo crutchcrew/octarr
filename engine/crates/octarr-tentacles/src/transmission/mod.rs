@@ -1,0 +1,749 @@
+//! The Transmission tentacle: the RPC of Transmission 4.1, behind the download-client trait.
+//!
+//! Every method, parameter and field here was checked against `docs/rpc-spec.md` and the source
+//! of Transmission 4.1.5 (RPC 6.0.1):
+//!
+//! - The RPC is spoken in its JSON-RPC 2.0 form with `snake_case` names, which 4.1 brought. The
+//!   form of before is deprecated in 4.1 and is to be removed, so nothing here is built on it. A
+//!   daemon from before 4.1 answers none of these calls: the contract probe names its version and
+//!   reports the drift.
+//! - The credential is a user and a password, sent as HTTP Basic, or nothing for a daemon that
+//!   asks for none.
+//! - Every call is a `POST`. Which one reads and which one writes is decided by its method, in
+//!   `rpc`.
+//! - A transfer is addressed by its info hash, in a list of one. Transmission also takes its own
+//!   number for a torrent, which changes when the daemon restarts, the word `recently_active`,
+//!   and no `ids` at all, which means every torrent. The adapter sends an id only when it is a
+//!   hash, and always sends one, so no action can reach more than its one transfer.
+//! - What the daemon can do is read from the RPC version it reports. A method cannot be asked for
+//!   without running it, and running one without `ids` would run it on every torrent.
+//!
+//! Where Transmission differs from the trait's words:
+//!
+//! - It has labels, not categories. A transfer's category is its first label. Setting one
+//!   replaces the first label and keeps the others, and clearing it removes the first label, so
+//!   a torrent with more labels then reads as being in the next one. A label is not registered
+//!   anywhere and brings no save path.
+//! - It starts a transfer past the queue once (`torrent_start_now`), and keeps no flag that could
+//!   be read back or cleared. So force start is a capability it does not have.
+//! - It does not say that a torrent is being moved, and it has no interface it is bound to.
+
+mod rpc;
+#[cfg(test)]
+mod tests;
+mod wire;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use octarr_core::actions::WritePermit;
+use serde_json::{Map, Value, json};
+
+use crate::cache::Cache;
+use crate::contract::{Contract, Drift, VersionRange};
+use crate::download::{
+	AddOptions, Added, Capabilities, ClientStatus, Connectability, DownloadClient, QueueMove,
+	Transfer, TransferDetail, TransferId,
+};
+use crate::health::{Base, Health, Kind, Tentacle, TentacleId};
+use crate::http::{Connector, Credential, Error, Secret, Settings};
+use crate::{BoxFuture, Instant};
+
+use rpc::{NOT_JSON_RPC, Rpc};
+use wire::{
+	AddResult, DETAIL_FIELDS, FreeSpace, LIST_FIELDS, PortTest, Session, Stats, TorrentList,
+};
+
+/// The versions of Transmission this adapter was written for.
+const VERSIONS: VersionRange = VersionRange {
+	min: &[4, 1],
+	below: &[5],
+};
+
+/// The versions of the RPC that are spoken as JSON-RPC 2.0 with these names.
+const RPC_VERSIONS: VersionRange = VersionRange {
+	min: &[6],
+	below: &[7],
+};
+
+/// The first RPC version, as the number that counted them, with `sequential_download`.
+const RPC_WITH_SEQUENTIAL: i64 = 18;
+
+/// How long a port test may take. The daemon asks a service on the internet and gives up after
+/// two minutes.
+const PORT_TEST_PATIENCE: Duration = Duration::from_secs(150);
+
+/// How long the adapter keeps what it read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+	/// How long the transfers, the speeds and the limits stay fresh.
+	pub transfers_ttl: Duration,
+	/// How long the daemon's version and what it can do stay fresh. They change when the daemon
+	/// is upgraded.
+	pub client_ttl: Duration,
+	/// How long the answer to whether peers can connect stays fresh, or `None` to never ask. For
+	/// each answer the daemon asks a port checker on the internet, so this is asked rarely.
+	pub port_test_ttl: Option<Duration>,
+}
+
+impl Default for Options {
+	fn default() -> Self {
+		Self {
+			transfers_ttl: Duration::from_secs(2),
+			client_ttl: Duration::from_secs(300),
+			port_test_ttl: Some(Duration::from_secs(600)),
+		}
+	}
+}
+
+/// What one look at the daemon as a whole gave. The parts beside the session are left out when
+/// they fail: the daemon answered, so the status is still one of a client that is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Overview {
+	session: Session,
+	stats: Option<Stats>,
+	free_space: Option<u64>,
+}
+
+/// One Transmission.
+#[derive(Debug)]
+pub struct Transmission {
+	base: Base,
+	rpc: Rpc,
+	transfers: Cache<(), Arc<Vec<Transfer>>>,
+	overview: Cache<(), Arc<Overview>>,
+	abilities: Cache<(), Capabilities>,
+	port: Option<Cache<(), Option<Connectability>>>,
+}
+
+impl Transmission {
+	/// The connection settings of a Transmission at `base_url`, the address before
+	/// `/transmission/rpc`, that takes the user and password `login`, or no credential.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] when `base_url` is not a plain HTTP or HTTPS address.
+	pub fn settings(base_url: &str, login: Option<(&str, Secret)>) -> Result<Settings, Error> {
+		let credential = match login {
+			Some((user, password)) => Credential::Basic {
+				user: user.to_owned(),
+				password,
+			},
+			None => Credential::None,
+		};
+
+		Settings::new(base_url, credential)
+	}
+
+	/// The tentacle for the Transmission the configuration calls `instance`.
+	#[must_use]
+	pub fn new(
+		connector: &Connector,
+		instance: &str,
+		settings: Settings,
+		options: Options,
+	) -> Self {
+		let base = Base::new(
+			connector,
+			TentacleId::new(Kind::Transmission, instance),
+			settings,
+		);
+		let rpc = Rpc::new(base.client());
+
+		Self {
+			transfers: cached(&rpc, options.transfers_ttl, |rpc, deadline| async move {
+				transfers(&rpc, deadline).await
+			}),
+			overview: cached(&rpc, options.transfers_ttl, |rpc, deadline| async move {
+				overview(&rpc, deadline).await
+			}),
+			abilities: cached(&rpc, options.client_ttl, |rpc, deadline| async move {
+				abilities(&rpc, deadline).await
+			}),
+			port: options.port_test_ttl.map(|ttl| {
+				cached(&rpc, ttl, |rpc, deadline| async move {
+					// Kept either way: a test that failed is not asked again before its time
+					Ok(port_test(&rpc, deadline).await)
+				})
+			}),
+			rpc,
+			base,
+		}
+	}
+
+	/// Fails with [`Error::Unsupported`], before anything is sent, unless the daemon `can`.
+	async fn require(
+		&self,
+		can: fn(&Capabilities) -> bool,
+		what: &'static str,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		if can(&self.abilities.get(&(), deadline).await?) {
+			Ok(())
+		} else {
+			Err(Error::Unsupported(what))
+		}
+	}
+
+	/// Sends one method for the one transfer `id`, with `more` beside its id.
+	async fn act(
+		&self,
+		permit: &WritePermit,
+		method: &'static str,
+		id: &TransferId,
+		more: Value,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let mut params = match more {
+			Value::Object(params) => params,
+			_ => Map::new(),
+		};
+
+		// Set last, so nothing in `more` can stand in the place of the one transfer
+		params.insert("ids".to_owned(), json!([hash_of(id)?]));
+
+		let _expire = Expire(&self.transfers);
+
+		self.rpc
+			.write(permit, method, Value::Object(params), deadline)
+			.await
+			.map(drop)
+	}
+
+	/// Sends one `torrent_add` and reads the transfer's id from the answer. A torrent the daemon
+	/// has already is answered with that torrent, and is not an error.
+	async fn add(
+		&self,
+		permit: &WritePermit,
+		mut params: Map<String, Value>,
+		options: &AddOptions,
+		deadline: Instant,
+	) -> Result<Added, Error> {
+		if let Some(category) = options.category.as_deref().filter(|name| !name.is_empty()) {
+			params.insert("labels".to_owned(), json!([label_of(category)?]));
+		}
+
+		if let Some(save_path) = &options.save_path {
+			params.insert("download_dir".to_owned(), json!(save_path));
+		}
+
+		if let Some(paused) = options.paused {
+			params.insert("paused".to_owned(), json!(paused));
+		}
+
+		let _expire = Expire(&self.transfers);
+		let answer = self
+			.rpc
+			.write(permit, "torrent_add", Value::Object(params), deadline)
+			.await?;
+		let added: AddResult = serde_json::from_value(answer).unwrap_or_default();
+
+		Ok(Added { id: added.id() })
+	}
+
+	/// Whether peers can connect, as far as it is known now. It never waits: the test takes the
+	/// daemon as long as the port checker takes to answer, so it runs on its own and its answer
+	/// shows in a later status.
+	async fn connectability(&self) -> Option<Connectability> {
+		let port = self.port.as_ref()?;
+		let patience = Instant::now() + PORT_TEST_PATIENCE;
+
+		tokio::select! {
+			biased;
+			// A fresh answer is there at once. Otherwise this starts a test, which goes on in the
+			// cache's own task after this future is dropped
+			tested = port.get(&(), patience) => tested.ok().flatten(),
+			() = std::future::ready(()) => port.peek(&()).value.flatten(),
+		}
+	}
+}
+
+impl Tentacle for Transmission {
+	fn id(&self) -> &TentacleId {
+		self.base.id()
+	}
+
+	fn health(&self) -> Health {
+		self.base.health()
+	}
+
+	fn probe(&self, deadline: Instant) -> BoxFuture<'_, Health> {
+		Box::pin(self.base.probe(self, deadline))
+	}
+}
+
+impl Contract for Transmission {
+	fn version(&self, deadline: Instant) -> BoxFuture<'_, Result<String, Error>> {
+		Box::pin(async move {
+			let fields = json!({ "fields": ["version"] });
+
+			match self
+				.rpc
+				.read::<Session>("session_get", fields, deadline)
+				.await
+			{
+				Ok(session) => Ok(session.version),
+				// A daemon from before 4.1: it still says what it is in the form of its time
+				Err(Error::Decode(why)) if why == NOT_JSON_RPC => {
+					Ok(self.rpc.old_session(deadline).await?.version)
+				}
+				Err(error) => Err(error),
+			}
+		})
+	}
+
+	fn check<'a>(
+		&'a self,
+		version: &'a str,
+		deadline: Instant,
+	) -> BoxFuture<'a, Result<Vec<Drift>, Error>> {
+		Box::pin(async move {
+			// Another build can have another RPC
+			self.abilities.invalidate(&());
+
+			let fields = json!({ "fields": ["rpc_version", "rpc_version_semver"] });
+			let (semver, number) = match self
+				.rpc
+				.read::<Session>("session_get", fields, deadline)
+				.await
+			{
+				Ok(session) => (session.rpc_version_semver, session.rpc_version),
+				Err(Error::Decode(why)) if why == NOT_JSON_RPC => {
+					let session = self.rpc.old_session(deadline).await?;
+
+					(session.rpc_version_semver, session.rpc_version)
+				}
+				Err(error) => return Err(error),
+			};
+			// Before 4.0 the RPC version was one number
+			let rpc_version = if semver.is_empty() {
+				number.to_string()
+			} else {
+				semver
+			};
+
+			Ok([
+				VERSIONS.drift("version", version),
+				RPC_VERSIONS.drift("RPC version", &rpc_version),
+			]
+			.into_iter()
+			.flatten()
+			.collect())
+		})
+	}
+}
+
+impl DownloadClient for Transmission {
+	fn capabilities(&self, deadline: Instant) -> BoxFuture<'_, Result<Capabilities, Error>> {
+		Box::pin(async move { self.abilities.get(&(), deadline).await })
+	}
+
+	fn list(&self, deadline: Instant) -> BoxFuture<'_, Result<Vec<Transfer>, Error>> {
+		Box::pin(async move { Ok(self.transfers.get(&(), deadline).await?.to_vec()) })
+	}
+
+	fn detail<'a>(
+		&'a self,
+		id: &'a TransferId,
+		deadline: Instant,
+	) -> BoxFuture<'a, Result<TransferDetail, Error>> {
+		Box::pin(async move {
+			let hash = hash_of(id)?;
+			let fields: Vec<&str> = LIST_FIELDS.into_iter().chain(DETAIL_FIELDS).collect();
+			let params = json!({ "ids": [hash], "fields": fields });
+			let listed: TorrentList = self.rpc.read("torrent_get", params, deadline).await?;
+
+			// Found by its id, not taken as the first: a daemon that read the ids another way
+			// would list other torrents
+			let Some(torrent) = listed
+				.torrents
+				.into_iter()
+				.find(|torrent| torrent.hash_string.eq_ignore_ascii_case(&hash))
+			else {
+				return Err(Error::Status {
+					code: 404,
+					body: "no such transfer".to_owned(),
+				});
+			};
+
+			Ok(TransferDetail {
+				files: torrent.files(),
+				trackers: Some(torrent.trackers()),
+				peers: torrent.peers(),
+				transfer: torrent
+					.into_transfer(self.id())
+					.map_err(|error| self.base.client().redact(error))?,
+			})
+		})
+	}
+
+	fn status(&self, deadline: Instant) -> BoxFuture<'_, ClientStatus> {
+		Box::pin(async move {
+			let client = self.id().clone();
+			let overview = match self.overview.get(&(), deadline).await {
+				Ok(overview) => overview,
+				Err(error) => return ClientStatus::unreachable(client, &error),
+			};
+			let session = &overview.session;
+
+			ClientStatus {
+				client,
+				reachable: true,
+				error: None,
+				version: Some(session.version.clone()).filter(|version| !version.is_empty()),
+				download_speed: overview.stats.map(Stats::download_speed),
+				upload_speed: overview.stats.map(Stats::upload_speed),
+				download_limit: session.download_limit(),
+				upload_limit: session.upload_limit(),
+				alternative_speeds: session.alternative_speeds(),
+				free_space: overview.free_space,
+				listen_port: session.listen_port(),
+				// The daemon binds an address, which the RPC does not tell, never an interface
+				bound_interface: None,
+				connectability: self.connectability().await,
+			}
+		})
+	}
+
+	fn pause<'a>(
+		&'a self,
+		permit: &'a WritePermit,
+		id: &'a TransferId,
+		deadline: Instant,
+	) -> BoxFuture<'a, Result<(), Error>> {
+		Box::pin(self.act(permit, "torrent_stop", id, Value::Null, deadline))
+	}
+
+	fn resume<'a>(
+		&'a self,
+		permit: &'a WritePermit,
+		id: &'a TransferId,
+		deadline: Instant,
+	) -> BoxFuture<'a, Result<(), Error>> {
+		Box::pin(self.act(permit, "torrent_start", id, Value::Null, deadline))
+	}
+
+	fn remove_keeping_data<'a>(
+		&'a self,
+		permit: &'a WritePermit,
+		id: &'a TransferId,
+		deadline: Instant,
+	) -> BoxFuture<'a, Result<(), Error>> {
+		let keep = json!({ "delete_local_data": false });
+
+		Box::pin(self.act(permit, "torrent_remove", id, keep, deadline))
+	}
+
+	fn remove_with_data<'a>(
+		&'a self,
+		permit: &'a WritePermit,
+		id: &'a TransferId,
+		deadline: Instant,
+	) -> BoxFuture<'a, Result<(), Error>> {
+		let delete = json!({ "delete_local_data": true });
+
+		Box::pin(self.act(permit, "torrent_remove", id, delete, deadline))
+	}
+
+	fn recheck<'a>(
+		&'a self,
+		permit: &'a WritePermit,
+		id: &'a TransferId,
+		deadline: Instant,
+	) -> BoxFuture<'a, Result<(), Error>> {
+		Box::pin(self.act(permit, "torrent_verify", id, Value::Null, deadline))
+	}
+
+	fn reorder<'a>(
+		&'a self,
+		permit: &'a WritePermit,
+		id: &'a TransferId,
+		to: QueueMove,
+		deadline: Instant,
+	) -> BoxFuture<'a, Result<(), Error>> {
+		Box::pin(async move {
+			let method = match to {
+				QueueMove::Top => "queue_move_top",
+				QueueMove::Up => "queue_move_up",
+				QueueMove::Down => "queue_move_down",
+				QueueMove::Bottom => "queue_move_bottom",
+			};
+
+			// Before the capability is read, so an id that is no hash sends nothing at all
+			hash_of(id)?;
+			self.require(
+				|can| can.reorder,
+				"this Transmission has no queue to reorder",
+				deadline,
+			)
+			.await?;
+			self.act(permit, method, id, Value::Null, deadline).await
+		})
+	}
+
+	fn force_start<'a>(
+		&'a self,
+		_permit: &'a WritePermit,
+		_id: &'a TransferId,
+		_forced: bool,
+		_deadline: Instant,
+	) -> BoxFuture<'a, Result<(), Error>> {
+		// `torrent_start_now` starts a transfer past the queue once. Nothing reads back that it
+		// did, and nothing puts the transfer back under the queue's limits but stopping it
+		Box::pin(async {
+			Err(Error::Unsupported(
+				"Transmission keeps no force start to set or clear",
+			))
+		})
+	}
+
+	fn set_category<'a>(
+		&'a self,
+		permit: &'a WritePermit,
+		id: &'a TransferId,
+		category: &'a str,
+		deadline: Instant,
+	) -> BoxFuture<'a, Result<(), Error>> {
+		Box::pin(async move {
+			let hash = hash_of(id)?;
+			let category = if category.is_empty() {
+				None
+			} else {
+				Some(label_of(category)?)
+			};
+
+			self.require(
+				|can| can.categories,
+				"this Transmission has no labels",
+				deadline,
+			)
+			.await?;
+
+			// `torrent_set` replaces every label, so the ones that stay have to be sent back. The
+			// two steps are not one: a label another program adds between them is lost
+			let params = json!({ "ids": [hash], "fields": ["hash_string", "labels"] });
+			let listed: TorrentList = self.rpc.read("torrent_get", params, deadline).await?;
+			let Some(torrent) = listed
+				.torrents
+				.into_iter()
+				.find(|torrent| torrent.hash_string.eq_ignore_ascii_case(&hash))
+			else {
+				return Err(Error::Status {
+					code: 404,
+					body: "no such transfer".to_owned(),
+				});
+			};
+			let others = torrent
+				.labels
+				.into_iter()
+				.skip(1)
+				.filter(|label| Some(label.as_str()) != category);
+			let labels: Vec<String> = category
+				.map(str::to_owned)
+				.into_iter()
+				.chain(others)
+				.collect();
+
+			self.act(
+				permit,
+				"torrent_set",
+				id,
+				json!({ "labels": labels }),
+				deadline,
+			)
+			.await
+		})
+	}
+
+	fn add_magnet<'a>(
+		&'a self,
+		permit: &'a WritePermit,
+		magnet: &'a str,
+		options: &'a AddOptions,
+		deadline: Instant,
+	) -> BoxFuture<'a, Result<Added, Error>> {
+		Box::pin(async move {
+			// `filename` is also an address the daemon fetches, or a file on the daemon's own
+			// disk. Only a magnet link gets past this, so neither can be sent in its place
+			if !magnet.starts_with("magnet:?") || magnet.chars().any(char::is_whitespace) {
+				return Err(Error::Invalid("not one magnet link"));
+			}
+
+			self.require(
+				|can| can.add_magnet,
+				"this Transmission cannot add torrents",
+				deadline,
+			)
+			.await?;
+
+			let mut params = Map::new();
+			params.insert("filename".to_owned(), json!(magnet));
+
+			self.add(permit, params, options, deadline).await
+		})
+	}
+
+	fn add_torrent_file<'a>(
+		&'a self,
+		permit: &'a WritePermit,
+		file: &'a [u8],
+		options: &'a AddOptions,
+		deadline: Instant,
+	) -> BoxFuture<'a, Result<Added, Error>> {
+		Box::pin(async move {
+			self.require(
+				|can| can.add_torrent_file,
+				"this Transmission cannot add torrents",
+				deadline,
+			)
+			.await?;
+
+			let mut params = Map::new();
+			params.insert("metainfo".to_owned(), json!(BASE64.encode(file)));
+
+			self.add(permit, params, options, deadline).await
+		})
+	}
+
+	fn add_nzb<'a>(
+		&'a self,
+		_permit: &'a WritePermit,
+		_file: &'a [u8],
+		_options: &'a AddOptions,
+		_deadline: Instant,
+	) -> BoxFuture<'a, Result<Added, Error>> {
+		Box::pin(async {
+			Err(Error::Unsupported(
+				"Transmission does not download from usenet",
+			))
+		})
+	}
+}
+
+/// Expires the transfers when it is dropped. An action arms one before its request leaves, so the
+/// transfers are read again whether the action ended, failed, or was dropped by a caller that
+/// stopped waiting: in each case the daemon may have done what it was asked.
+struct Expire<'a>(&'a Cache<(), Arc<Vec<Transfer>>>);
+
+impl Drop for Expire<'_> {
+	fn drop(&mut self) {
+		self.0.invalidate(&());
+	}
+}
+
+/// The transfer's id as Transmission takes it: the torrent's info hash, in lower case.
+///
+/// The RPC reads a number as the daemon's own id for a torrent and `recently_active` as every
+/// torrent that changed lately. Only a hash gets past this, so neither can be sent in the place
+/// of one transfer's id.
+fn hash_of(id: &TransferId) -> Result<String, Error> {
+	let hash = id.as_str();
+
+	if wire::is_hash(hash) {
+		Ok(hash.to_ascii_lowercase())
+	} else {
+		Err(Error::Invalid(
+			"a Transmission transfer id is a torrent hash of 40 hex digits",
+		))
+	}
+}
+
+/// A category as a label the daemon keeps as it is written. It strips a label's ends and refuses
+/// one with a comma, so such a category would never read back.
+fn label_of(category: &str) -> Result<&str, Error> {
+	if category.is_empty() || category != category.trim() || category.contains(',') {
+		return Err(Error::Invalid(
+			"a Transmission label has no comma and no space at its ends",
+		));
+	}
+
+	Ok(category)
+}
+
+/// A cache of one value read with `load`.
+fn cached<V, F, Fut>(rpc: &Rpc, ttl: Duration, load: F) -> Cache<(), V>
+where
+	V: Clone + PartialEq + Send + Sync + 'static,
+	F: Fn(Rpc, Instant) -> Fut + Send + Sync + 'static,
+	Fut: Future<Output = Result<V, Error>> + Send + 'static,
+{
+	let rpc = rpc.clone();
+
+	Cache::new(ttl, move |&(), deadline| {
+		Box::pin(load(rpc.clone(), deadline))
+	})
+}
+
+/// Every transfer. `torrent_get` without `ids` lists every torrent, which is what a read of the
+/// list means.
+async fn transfers(rpc: &Rpc, deadline: Instant) -> Result<Arc<Vec<Transfer>>, Error> {
+	let params = json!({ "fields": LIST_FIELDS });
+	let listed: TorrentList = rpc.read("torrent_get", params, deadline).await?;
+	let transfers = listed
+		.torrents
+		.into_iter()
+		.map(|torrent| torrent.into_transfer(rpc.client().id()))
+		.collect::<Result<Vec<_>, _>>()
+		// The error is made from what the daemon sent
+		.map_err(|error| rpc.client().redact(error))?;
+
+	Ok(Arc::new(transfers))
+}
+
+/// The daemon as a whole: its session, then its speeds and the free space where it saves.
+async fn overview(rpc: &Rpc, deadline: Instant) -> Result<Arc<Overview>, Error> {
+	let fields = json!({ "fields": Session::FIELDS });
+	let session: Session = rpc.read("session_get", fields, deadline).await?;
+	let stats = rpc.read("session_stats", json!({}), deadline).await.ok();
+	let free_space = if session.download_dir.is_empty() {
+		None
+	} else {
+		let path = json!({ "path": session.download_dir });
+
+		rpc.read::<FreeSpace>("free_space", path, deadline)
+			.await
+			.ok()
+			.and_then(FreeSpace::bytes)
+	};
+
+	Ok(Arc::new(Overview {
+		session,
+		stats,
+		free_space,
+	}))
+}
+
+/// What this daemon's RPC allows.
+///
+/// Every method the adapter uses is older than JSON-RPC 2.0 in Transmission, so a daemon that
+/// answers this read has them, but for `sequential_download`, which came with RPC version 18.
+/// The queue can always be reordered: a torrent has a place in it whether or not the queue limits
+/// anything.
+async fn abilities(rpc: &Rpc, deadline: Instant) -> Result<Capabilities, Error> {
+	let fields = json!({ "fields": ["rpc_version"] });
+	let session: Session = rpc.read("session_get", fields, deadline).await?;
+
+	Ok(Capabilities {
+		reorder: true,
+		force_start: false,
+		sequential: session.rpc_version >= RPC_WITH_SEQUENTIAL,
+		file_priority: true,
+		// As labels, which are not the same thing: see the top of this file
+		categories: true,
+		speed_limits: true,
+		add_magnet: true,
+		add_torrent_file: true,
+		add_nzb: false,
+	})
+}
+
+/// Asks the daemon whether its peer port can be reached from outside. A test that fails, such as
+/// on a daemon that cannot reach the port checker, is an answer of "not known".
+async fn port_test(rpc: &Rpc, deadline: Instant) -> Option<Connectability> {
+	rpc.read::<PortTest>("port_test", json!({}), deadline)
+		.await
+		.ok()
+		.and_then(PortTest::connectability)
+}
