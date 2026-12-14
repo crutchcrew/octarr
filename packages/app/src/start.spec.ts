@@ -1,5 +1,6 @@
-import { file, resolveSync, Transpiler } from 'bun'
+import { file, Glob, resolveSync, Transpiler } from 'bun'
 import { describe, expect, it } from 'bun:test'
+import { statSync } from 'node:fs'
 import { dirname, join, posix, relative } from 'node:path'
 
 /** The repository's root, which the Dockerfile's sources are relative to. */
@@ -10,6 +11,9 @@ const entry = join(root, 'packages', 'app', 'src', 'start.ts')
 
 /** The line that copies the one module `server/engine.ts` imports, which the mutations move. */
 const ANSWERS = 'COPY packages/app/src/server/engine-answers.ts ./src/server/engine-answers.ts\n'
+
+/** The app's source, as the Dockerfile names paths: from the repository's root. */
+const APP_SOURCE = 'packages/app/src'
 
 /** Said of a module that is not where Bun will look for it. */
 const MISSING =
@@ -24,7 +28,32 @@ function instructions(dockerfile: string): string[] {
 		.filter((line) => line !== '' && !line.startsWith('#'))
 }
 
-/** Where one `COPY` of the repository puts each of its sources, image path to source. */
+/** Whether `path` is `parent` or lies inside it; both from the repository's root. */
+function within(path: string, parent: string): boolean {
+	return parent === '.' || path === parent || path.startsWith(`${parent}/`)
+}
+
+/**
+ * Where a directory `source` puts the app's source files it holds, when it is copied to
+ * `target`: the directory's contents land in the target, as Docker copies them. Only the files
+ * under the app's source are listed, so the repository's root doesn't walk its dependencies.
+ */
+function copiedDirectory(source: string, target: string): [string, string][] {
+	const scanned = within(source, APP_SOURCE) ? source : APP_SOURCE
+
+	// A directory that neither holds the app's source nor lies inside it copies none of it
+	if (!within(scanned, source)) {
+		return []
+	}
+
+	return [...new Glob('**/*').scanSync({ cwd: join(root, scanned), dot: true })].map((found) => {
+		const path = posix.join(scanned, found)
+
+		return [posix.join(target, posix.relative(source, path)), path]
+	})
+}
+
+/** Where one `COPY` of the repository puts each file, image path to repository path. */
 function copied(words: string[], workdir: string): [string, string][] {
 	// A copy from another stage brings nothing of the repository
 	if (words.some((word) => word.startsWith('--from='))) {
@@ -33,15 +62,23 @@ function copied(words: string[], workdir: string): [string, string][] {
 
 	const operands = words.filter((word) => !word.startsWith('--'))
 	const destination = operands.at(-1) ?? ''
-	const sources = operands.slice(0, -1)
+	const sources = operands.slice(0, -1).map((source) => posix.normalize(source).replace(/\/$/u, ''))
 	const intoDirectory = sources.length > 1 || destination.endsWith('/')
 
-	return sources.map((source) => [
-		intoDirectory
-			? posix.join(posix.resolve(workdir, destination), posix.basename(source))
-			: posix.resolve(workdir, destination),
-		source,
-	])
+	return sources.flatMap((source): [string, string][] => {
+		if (statSync(join(root, source), { throwIfNoEntry: false })?.isDirectory() === true) {
+			return copiedDirectory(source, posix.resolve(workdir, destination))
+		}
+
+		return [
+			[
+				intoDirectory
+					? posix.join(posix.resolve(workdir, destination), posix.basename(source))
+					: posix.resolve(workdir, destination),
+				source,
+			],
+		]
+	})
 }
 
 /** What the final stage of a Dockerfile puts into the image. */
@@ -134,7 +171,7 @@ async function problems(dockerfile: string): Promise<string[]> {
 	)
 
 	const stray = [...copies].flatMap(([target, source]) =>
-		source.startsWith('packages/app/src/') && !wanted.has(target)
+		within(source, APP_SOURCE) && !wanted.has(target)
 			? [`${source} is copied to ${target}, where nothing loads it`]
 			: [],
 	)
@@ -179,5 +216,38 @@ describe('the start wrapper in the image', () => {
 			MISSING,
 			'packages/app/src/server/engine-answers.ts is copied to /app/packages/app/misplaced.ts, where nothing loads it',
 		])
+	})
+
+	it('counts the app’s source copied as a directory as stray', async () => {
+		const text = await readDockerfile()
+		const added = text.replace(ANSWERS, `${ANSWERS}COPY packages/app/src ./extra-src\n`)
+
+		const found = await problems(added)
+
+		expect(added).not.toBe(text)
+		expect(found).toContain(
+			'packages/app/src/start.ts is copied to /app/packages/app/extra-src/start.ts, where nothing loads it',
+		)
+		expect(found).toContain(
+			'packages/app/src/server/engine.ts is copied to /app/packages/app/extra-src/server/engine.ts, where nothing loads it',
+		)
+	})
+
+	it('counts what a parent directory brings of the app’s source as stray', async () => {
+		const text = await readDockerfile()
+		const added = text.replace(ANSWERS, `${ANSWERS}COPY packages/app ./\nCOPY . /repository/\n`)
+
+		const found = await problems(added)
+
+		expect(added).not.toBe(text)
+		expect(found).toContain(
+			'packages/app/src/pages/index.astro is copied to /app/packages/app/src/pages/index.astro, where nothing loads it',
+		)
+		expect(found).toContain(
+			'packages/app/src/start.ts is copied to /repository/packages/app/src/start.ts, where nothing loads it',
+		)
+		expect(found).not.toContain(
+			'packages/app/src/start.ts is copied to /app/packages/app/src/start.ts, where nothing loads it',
+		)
 	})
 })

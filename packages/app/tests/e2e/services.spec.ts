@@ -147,18 +147,44 @@ test.describe('services', () => {
 	test('why a service is off goes away from the open page once it is back on', async ({ page }) => {
 		await signIn(page)
 		await page.goto('/downloads/')
+		await expect(page).toHaveURL(/\/apps\?service=downloads/u)
 		await expect(page.locator('[data-off="downloads"]')).toContainText('Downloads is off')
 
+		// From here on the page must stay the one it is: no navigation of the main frame, and the
+		// mark put on its document still there at the end
+		const navigations: string[] = []
+		const fragments: URL[] = []
+
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) {
+				navigations.push(frame.url())
+			}
+		})
+		page.on('request', (request) => {
+			if (request.headers()['oc-fragment'] === '1') {
+				fragments.push(new URL(request.url()))
+			}
+		})
+		await page.evaluate(() => {
+			document.documentElement.dataset.kept = 'yes'
+		})
+
 		const { ports, keys } = SERVICES
+		const variable = Object.keys(keys).find((name) => name.startsWith('QBITTORRENT')) ?? ''
 
 		await write(
 			join(SERVICES.dir, 'config', 'torrents.toml'),
-			`[[apps]]\nkind = "qbittorrent"\nname = "qbittorrent"\nurl = "http://127.0.0.1:${ports.qbittorrent}"\nkey_env = "${Object.keys(keys).find((name) => name.startsWith('QBITTORRENT')) ?? ''}"\n`,
+			`[[apps]]\nkind = "qbittorrent"\nname = "qbittorrent"\nurl = "http://127.0.0.1:${ports.qbittorrent}"\nkey_env = "${variable}"\n`,
 		)
 
-		// The same page, not reloaded: the live region asks for the service it was opened with
 		await expect(page.locator('[data-app="qbittorrent"]')).toHaveCount(1, { timeout: 20_000 })
 		await expect(page.locator('[data-off="downloads"]')).toHaveCount(0)
-		await expect(page).toHaveURL(/\/apps\?service=downloads/u)
+		await expect(page.locator('html')).toHaveAttribute('data-kept', 'yes')
+		expect(navigations).toEqual([])
+		// The region asked for the same service it was opened with, every time
+		expect(fragments.length).toBeGreaterThan(0)
+		expect(fragments.map((url) => `${url.pathname}${url.search}`)).toEqual(
+			fragments.map(() => '/apps?service=downloads'),
+		)
 	})
 })
