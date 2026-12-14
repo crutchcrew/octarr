@@ -23,10 +23,24 @@ docker compose up -d
 docker compose logs octarr   # the line that begins with [setup] has the setup code
 ```
 
-octarr is then at http://localhost:7575, and its database is in the `octarr` volume, mounted at
-`/data`. The container runs as a non-root user on a read-only filesystem, with no capabilities.
-The port is open to this machine only: set `OCTARR_BIND_IP=0.0.0.0` in `.env` to open it to your
-network, and `OCTARR_PUBLIC_ORIGIN` when a reverse proxy is in front.
+octarr is then at http://localhost:7575, and its databases and their daily backups are in the
+`octarr` volume, mounted at `/data`. The container runs as a non-root user on a read-only
+filesystem, with no capabilities. The port is open to this machine only: set
+`OCTARR_BIND_IP=0.0.0.0` in `.env` to open it to your network, and `OCTARR_PUBLIC_ORIGIN` when a
+reverse proxy is in front.
+
+The container runs the [engine](#the-engine), which runs the app, restarts it when it dies or
+hangs, and answers with a page that reloads itself in the meantime.
+
+- **Health.** The container's health check is `octarr healthcheck`. From outside, `/healthz`
+  answers 200 while the engine is up, and `/readyz` 200 once the app and the database answer too.
+- **Stopping.** On a stop octarr finishes the requests in flight and closes its database, which
+  can take up to 28 s. `compose.yaml` gives it 30 s. With `docker run`, pass `--stop-timeout 30`:
+  Docker's own 10 s would kill it in the middle.
+- **Metrics.** Set `OCTARR_METRICS_TOKEN` in `.env` to 32 characters or more, and `/metrics`
+  answers a scraper that sends it as a bearer token. Without it `/metrics` answers 404.
+- **Port.** The engine listens on 7575 inside the container, or on `OCTARR_PORT`. It doesn't read
+  `PORT`.
 
 ## Configuration
 
@@ -44,8 +58,8 @@ network, and `OCTARR_PUBLIC_ORIGIN` when a reverse proxy is in front.
 
 The Rust engine in [`engine/`](engine/README.md) is octarr's front door: it listens, runs the app
 above as its web process on a loopback port, restarts it when it dies or hangs, and proxies to it.
-The image doesn't ship it yet. It reads the settings above, checks them all at start, and has
-these of its own:
+The image runs it. It reads the settings above, checks them all at start, and has these of its
+own:
 
 | Variable                          | Default            | What it does                                                               |
 | --------------------------------- | ------------------ | -------------------------------------------------------------------------- |

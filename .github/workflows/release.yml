@@ -83,12 +83,14 @@ jobs:
 
       # Nothing is published from a commit that hasn't passed the jobs main requires. A nightly that
       # checks.yml started always has; one started by hand, or a release tag, may not. Not the whole
-      # Checks run: its "Start nightly release" job doesn't count.
+      # Checks run: its "Start nightly release" job doesn't count. The image is published for both
+      # platforms, so both legs of the container job are required, under the names its matrix gives
+      # them in checks.yml.
       - name: Require passing checks
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for check in 'Check, test and build' 'End-to-end tests' 'Container image'; do
+          for check in 'Check, test and build' 'End-to-end tests' 'Container image' 'Container image (arm64, emulated)'; do
             passed=$(gh api -X GET "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs" -f check_name="$check" -f status=completed \
               --jq '[.check_runs[] | select(.conclusion == "success")] | length')
             if [ "$passed" = "0" ]; then
@@ -170,27 +172,32 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract Bun version from package.json
-        id: bun-version
+      - name: Read the pinned Bun and Rust versions
+        id: pins
         run: |
-          bun_version=$(jq -r '.packageManager | sub("^bun@"; "")' package.json)
-          echo "version=$bun_version" >> "$GITHUB_OUTPUT"
+          echo "bun=$(jq -r '.packageManager | sub("^bun@"; "")' package.json)" >> "$GITHUB_OUTPUT"
+          echo "rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' engine/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
 
+      # The layers come from the cache the Checks workflow filled when it built this commit for
+      # each platform, the engine's compiled dependencies among them. Nothing is written back: the
+      # stamped version makes the app's layers of every release different.
       - name: Build and push image
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           build-args: |
-            BUN_VERSION=${{ steps.bun-version.outputs.version }}
+            BUN_VERSION=${{ steps.pins.outputs.bun }}
+            RUST_VERSION=${{ steps.pins.outputs.rust }}
           push: true
           tags: ${{ steps.version.outputs.tags }}
           labels: |
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             org.opencontainers.image.revision=${{ env.SHA }}
             org.opencontainers.image.created=${{ steps.version.outputs.created }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: |
+            type=gha,scope=image-amd64
+            type=gha,scope=image-arm64
 
       - name: Create the nightly's prerelease
         if: github.event_name == 'workflow_dispatch'

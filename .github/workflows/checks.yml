@@ -148,9 +148,23 @@ jobs:
           path: packages/app/playwright-report/
           retention-days: 7
 
+  # The image as it is published: built for each platform and started the way compose.yaml starts
+  # it. The runner is amd64, so the arm64 image is built and run under emulation, which is how
+  # Release builds it too. Release requires both jobs by the names the matrix gives them here:
+  # change a suffix and its list of required checks must change with it.
   container:
-    name: Container image
+    name: Container image${{ matrix.suffix }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            suffix: ''
+          - arch: arm64
+            suffix: ' (arm64, emulated)'
+    env:
+      PLATFORM: linux/${{ matrix.arch }}
 
     steps:
       - name: Checkout
@@ -158,18 +172,45 @@ jobs:
         with:
           persist-credentials: false
 
-      # For the runner's platform only: Release builds the published platforms
-      - name: Build the image
+      - name: Set up QEMU
+        if: matrix.arch != 'amd64'
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: ${{ matrix.arch }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Read the pinned Bun and Rust versions
+        id: pins
         run: |
-          bun_version=$(jq -r '.packageManager | sub("^bun@"; "")' package.json)
-          docker build --build-arg BUN_VERSION="$bun_version" --tag octarr:checks .
+          echo "bun=$(jq -r '.packageManager | sub("^bun@"; "")' package.json)" >> "$GITHUB_OUTPUT"
+          echo "rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' engine/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      # Every stage's layers go to the cache, one scope per platform: a run that leaves the
+      # engine's manifests alone reuses its compiled dependencies, and Release reuses all of it.
+      # A cache that can't be written doesn't fail the build.
+      - name: Build the image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ env.PLATFORM }}
+          build-args: |
+            BUN_VERSION=${{ steps.pins.outputs.bun }}
+            RUST_VERSION=${{ steps.pins.outputs.rust }}
+          load: true
+          tags: octarr:checks
+          cache-from: type=gha,scope=image-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=image-${{ matrix.arch }},ignore-error=true
 
       # Locked down as in compose.yaml: only the /data volume is writable
       - name: Start it hardened
         run: |
-          docker run --detach --name octarr --read-only --cap-drop=ALL --security-opt=no-new-privileges \
-            --memory=512m --health-interval=2s --publish 127.0.0.1:7575:7575 octarr:checks
+          docker run --detach --name octarr --platform "$PLATFORM" --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges --memory=512m --health-interval=2s \
+            --publish 127.0.0.1:7575:7575 octarr:checks
 
+      # The image's own health check: `octarr healthcheck`
       - name: Wait for it to be healthy
         run: |
           for _ in $(seq 1 30); do
@@ -189,12 +230,26 @@ jobs:
             exit 1
           }
           origin=http://127.0.0.1:7575
-          health=$(curl --silent --output /dev/null --write-out '%{http_code}' "$origin/healthz")
+          status() {
+            curl --silent --output /dev/null --write-out '%{http_code}' "$origin$1" || true
+          }
+          # The engine is healthy before the web process has answered: ready is when both are up
+          ready() {
+            for _ in $(seq 1 60); do
+              if [ "$(status /readyz)" = 200 ]; then
+                return 0
+              fi
+              sleep 1
+            done
+            return 1
+          }
+          health=$(status /healthz)
           [ "$health" = 200 ] || fail "/healthz answered $health, not 200"
+          ready || fail "/readyz answered $(status /readyz), not 200"
           # A fresh install sends every page to the first-run setup
           home=$(curl --silent --output /dev/null --write-out '%{http_code} %{redirect_url}' "$origin/")
           [ "$home" = "303 $origin/setup" ] || fail "/ answered $home, not 303 to /setup"
-          # The first request at boot opened the database and logged the setup code
+          # The web process's first request to itself at boot logged the setup code
           docker logs octarr 2>&1 | grep -q '^\[setup\] ' || fail 'The log has no [setup] line'
           docker exec octarr test -s /data/octarr.db || fail 'No database in /data'
           user=$(docker exec octarr id -u)
@@ -202,6 +257,54 @@ jobs:
           # /tmp takes anyone's files unless the root filesystem is read-only
           if docker exec octarr touch /tmp/probe 2> /dev/null; then
             fail 'The root filesystem is writable'
+          fi
+          # No token is set, so there are no metrics to read
+          metrics=$(status /metrics)
+          [ "$metrics" = 404 ] || fail "/metrics answered $metrics without a token, not 404"
+
+      # The engine restarts a web process that died; the container itself must not restart for it.
+      # The web process is found by its place, the child of tini's child, not by its name: under
+      # emulation a process can carry the emulator's.
+      - name: Kill the web process
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          origin=http://127.0.0.1:7575
+          state() {
+            docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' octarr
+          }
+          web() {
+            docker exec octarr sh -c 'pgrep -P "$(pgrep -P 1)"' || true
+          }
+          before=$(state)
+          old=$(web)
+          [ -n "$old" ] || fail 'The engine has no web process'
+          docker exec octarr kill -KILL "$old"
+          for _ in $(seq 1 60); do
+            new=$(web)
+            home=$(curl --silent --output /dev/null --write-out '%{http_code}' "$origin/" || true)
+            if [ -n "$new" ] && [ "$new" != "$old" ] && [ "$home" = 303 ]; then
+              break
+            fi
+            sleep 1
+          done
+          [ -n "$new" ] && [ "$new" != "$old" ] || fail 'The web process was not started again'
+          [ "$home" = 303 ] || fail "/ answered $home after the web process was killed, not 303"
+          [ "$(state)" = "$before" ] || fail "The container restarted: $before, then $(state)"
+
+      # The engine drains and exits 0 by itself; 137 would be the kill at the end of the grace period
+      - name: Stop it
+        run: |
+          start=$(date +%s)
+          docker stop -t 30 octarr
+          seconds=$(( $(date +%s) - start ))
+          code=$(docker inspect --format '{{.State.ExitCode}}' octarr)
+          echo "Stopped in $seconds s with exit code $code"
+          if [ "$code" != 0 ] || [ "$seconds" -ge 30 ]; then
+            echo "::error::docker stop took $seconds s and the container exited with $code, not 0 inside 30 s"
+            exit 1
           fi
 
       - name: Show the container's log

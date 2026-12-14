@@ -16,6 +16,22 @@ services:
       OCTARR_TRUST_PROXY: ${OCTARR_TRUST_PROXY:-}
       # Setup code for creating the first account. Unset, octarr makes one up and logs it.
       OCTARR_SETUP_TOKEN: ${OCTARR_SETUP_TOKEN:-}
+      # Bearer token for /metrics and the details of /readyz, 32 characters at least. Unset,
+      # /metrics answers 404.
+      OCTARR_METRICS_TOKEN: ${OCTARR_METRICS_TOKEN:-}
+      # The rest have defaults that suit a container. Uncomment one to change it.
+      # How many of the daily database backups to keep, and where. The folder must be in a volume.
+      # OCTARR_BACKUP_KEEP: 7
+      # OCTARR_BACKUP_DIR: /data/backups
+      # Loopback port of the web process inside the container. Must differ from the engine's 7575.
+      # OCTARR_WEB_PORT: 7576
+      # How long the web process has to answer after a start, in milliseconds.
+      # OCTARR_WEB_STARTUP_TIMEOUT_MS: 60000
+      # The watchdog: how often the web process is checked (0 turns it off), how long a check
+      # waits, and how many misses in a row restart it.
+      # OCTARR_WEB_LIVENESS_INTERVAL_MS: 10000
+      # OCTARR_WEB_LIVENESS_TIMEOUT_MS: 5000
+      # OCTARR_WEB_LIVENESS_FAILURES: 3
     # The image runs as a non-root user (10001) and writes only to /data, so the rest stays locked.
     read_only: true
     cap_drop:
@@ -23,7 +39,17 @@ services:
     security_opt:
       - no-new-privileges:true
     mem_limit: 512m
-    # Inherits the image's /healthz healthcheck and OCTARR_DATA_DIR=/data.
+    # On a stop octarr finishes the requests in flight, stops its web process and closes the
+    # database, which can take up to 28 s. The default of 10 s would kill it in the middle.
+    stop_grace_period: 30s
+    # The image's own check, spelled out: the engine asks itself for /healthz. OCTARR_DATA_DIR is
+    # /data in the image.
+    healthcheck:
+      test: ['CMD', 'octarr', 'healthcheck']
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
 
 volumes:
   octarr:
