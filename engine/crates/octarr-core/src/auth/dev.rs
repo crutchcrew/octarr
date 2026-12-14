@@ -14,7 +14,7 @@
 use std::ffi::OsString;
 use std::fs::Metadata;
 use std::io::{ErrorKind, Read as _};
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use super::canonical::{decode, is_canonical};
@@ -230,13 +230,25 @@ impl DevServer {
 /// Whether `file` starts the way a SQLite database or its write-ahead log does. That holds for a
 /// copy, a renamed backup or the database of some other program, which no setting and no name
 /// gives away. A file that can't be read may be one.
+///
+/// The file is opened without waiting, and what was opened is asked again whether it is a file:
+/// one swapped for a named pipe since it was looked at would otherwise hold the request until
+/// something writes to the pipe. Such a thing is no module either.
 fn holds_sqlite(file: &Path) -> bool {
 	let mut start = Vec::with_capacity(SQLITE_DATABASE.len());
-	let read = std::fs::File::open(file).and_then(|opened| {
-		opened
-			.take(u64::try_from(SQLITE_DATABASE.len()).unwrap_or(u64::MAX))
-			.read_to_end(&mut start)
-	});
+	let read = std::fs::OpenOptions::new()
+		.read(true)
+		.custom_flags(nix::libc::O_NONBLOCK)
+		.open(file)
+		.and_then(|opened| {
+			if !opened.metadata()?.is_file() {
+				return Err(ErrorKind::InvalidInput.into());
+			}
+
+			opened
+				.take(u64::try_from(SQLITE_DATABASE.len()).unwrap_or(u64::MAX))
+				.read_to_end(&mut start)
+		});
 
 	read.is_err()
 		|| start.starts_with(SQLITE_DATABASE)

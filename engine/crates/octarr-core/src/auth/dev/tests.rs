@@ -10,6 +10,18 @@ fn wrong<'a>(dev: &DevServer, opens: bool, paths: &'a [String]) -> Vec<&'a str> 
 		.collect()
 }
 
+/// Whether the permissions set on `path`, or on a folder above it, keep this user out of it.
+/// They don't keep root out, which is who runs the tests in some containers.
+fn denies(path: &Path) -> bool {
+	let opened = if path.is_dir() || path.extension().is_none() {
+		std::fs::metadata(path).map(|_| ())
+	} else {
+		std::fs::File::open(path).map(|_| ())
+	};
+
+	opened.is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
 fn owned(paths: &[&str]) -> Vec<String> {
 	paths.iter().map(|&path| path.to_owned()).collect()
 }
@@ -326,22 +338,43 @@ fn a_backup_directory_that_cannot_be_seen_keeps_every_file() {
 		&data,
 		std::fs::Permissions::from_mode(0o000),
 	));
-	let unseen = std::fs::metadata(checkout.app.join("data/backups"));
+	// A user the permissions don't hold for (root, in a container) sees the folder all the same
+	let denied = denies(&checkout.app.join("data/backups"));
 	let answers = [dev.opens("/src/lib/later.ts"), dev.opens("/src/main.css")];
 	crate::auth::testing::ok(std::fs::set_permissions(
 		&data,
 		std::fs::Permissions::from_mode(0o755),
 	));
 
-	assert_eq!(
-		unseen.map_err(|error| error.kind()).err(),
-		Some(std::io::ErrorKind::PermissionDenied),
-		"the test needs a user the permissions hold for"
-	);
-	assert_eq!(answers, [false, false]);
+	// The backup's second name is refused whether the folder could be seen or not
+	assert!(!answers[0]);
+	// A module is refused only while the folder can't be seen
+	assert_eq!(answers[1], !denied);
 	// Seen again, a module is one
 	assert!(dev.opens("/src/main.css"));
 	assert!(!dev.opens("/src/lib/later.ts"));
+}
+
+#[test]
+fn a_named_pipe_among_the_modules_is_refused_at_once() {
+	let checkout = Checkout::new();
+	let pipe = checkout.app.join("src/lib/pipe.ts");
+	let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+	assert!(made.is_ok_and(|status| status.success()), "mkfifo");
+
+	// Asked straight, as if the file had been swapped for a pipe since it was looked at: with
+	// nothing to write to the pipe, an open that waits would never return
+	let (answer, answered) = std::sync::mpsc::channel();
+	std::thread::spawn(move || {
+		let _ = answer.send(holds_sqlite(&pipe));
+	});
+
+	// A guard, not a clock: with the fix the answer is there at once
+	assert_eq!(
+		answered.recv_timeout(std::time::Duration::from_secs(5)),
+		Ok(true)
+	);
+	assert!(!checkout.dev().opens("/src/lib/pipe.ts"));
 }
 
 #[test]
@@ -382,9 +415,11 @@ fn a_sqlite_file_is_kept_whatever_it_is_called_and_with_one_name() {
 		"/src/lib/log.ts",
 		"/src/lib/other-log.ts",
 		"/@id/src/lib/renamed.ts",
-		"/src/lib/locked.ts",
 	]);
 	let refused = wrong(&dev, false, &kept);
+	// A user the permissions don't hold for reads it, and finds a module
+	let locked = denies(&source.join("locked.ts"));
+	let locked_opens = dev.opens("/src/lib/locked.ts");
 
 	crate::auth::testing::ok(std::fs::set_permissions(
 		source.join("locked.ts"),
@@ -396,6 +431,7 @@ fn a_sqlite_file_is_kept_whatever_it_is_called_and_with_one_name() {
 		1
 	);
 	assert_eq!(refused, Vec::<&str>::new());
+	assert_eq!(locked_opens, !locked);
 
 	// Text that only starts like one, a module shorter than the magic and an empty one are
 	// modules still
