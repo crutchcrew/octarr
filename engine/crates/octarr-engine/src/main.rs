@@ -226,7 +226,15 @@ async fn run(config: Config) -> ExitCode {
 	// 6. The services, mounted, and the apps from the config directory, which turn each one on
 	//    or off. A configuration with a problem leaves every app out until it is fixed: the
 	//    Apps page says what the problem is.
-	let mut mounted = match services::mount(registrar, &config, &db, &metrics.registry).await {
+	let mut mounted = match services::mount(
+		registrar,
+		&config,
+		&db,
+		&metrics.registry,
+		auth.events().clone(),
+	)
+	.await
+	{
 		Ok(mounted) => mounted,
 		Err(problem) => return failed_after(last, problem).await,
 	};

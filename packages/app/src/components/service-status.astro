@@ -1,10 +1,9 @@
 ---
 import { Alert } from '@octarr/ui/alert'
 import { Card } from '@octarr/ui/card'
+import { Time } from '@octarr/ui/time'
 
 import type { Kind } from '#/server/engine/api/kind'
-
-import Moment from '#/components/moment.astro'
 
 interface Props {
 	/* The service's id, as its API is named. */
@@ -37,7 +36,7 @@ const { id, status, apps, failure } = Astro.props
 			</div>
 			<div class="flex flex-col">
 				<dt class="text-muted-foreground">Last heartbeat</dt>
-				<dd>{status.lastBeatAt === null ? 'Not yet' : <Moment at={status.lastBeatAt} />}</dd>
+				<dd>{status.lastBeatAt === null ? 'Not yet' : <Time datetime={status.lastBeatAt} />}</dd>
 			</div>
 		</dl>
 		<div class="flex flex-col gap-1 text-sm">

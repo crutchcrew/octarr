@@ -428,7 +428,9 @@ Something that changes what a page shows says so on the event bus, `octarr_core:
 and dashes, each starting with a letter, 64 characters at most; the first word is the owner
 (`core`, `healer`, `downloads`). Publishing never waits and never fails: a topic that isn't one is
 logged and dropped. The head publishes `core.sessions` when a session opens or ends, `core.jobs`
-when a job run ends and `core.test` from the button on `/account/events`.
+when a job run ends, `core.apps` when a configuration of the apps runs or is turned down and after
+every probe of them, and `core.test` from the button on `/account/events`. Home and Apps listen to
+`core.apps`, Home to `core.jobs` too.
 
 Every publish moves one number, the version, up by one. Topics published within 150 ms of each
 other go out as one change, with the version of the last. Each boot counts itself in the database

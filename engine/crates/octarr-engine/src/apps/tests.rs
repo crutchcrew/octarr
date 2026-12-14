@@ -177,3 +177,28 @@ async fn the_services_get_the_new_clients_before_anything_can_read_the_new_regis
 	);
 	Ok(())
 }
+
+#[tokio::test]
+async fn tells_the_pages_when_the_apps_change() -> Result<(), Box<dyn std::error::Error>> {
+	let metrics = Registry::new();
+	let events = Events::new(0);
+	let registry = AppRegistry::new(&metrics)?.telling(events.clone());
+
+	let applied = registry.apply(
+		config(&[sonarr("one", "http://one.example", "key-1")])?,
+		|_| {},
+	);
+	let after_apply = events.version();
+	registry.reject(vec!["apps.toml: a problem".to_owned()]);
+	let after_reject = events.version();
+	registry.settle();
+	let after_settle = events.version();
+	registry.settle();
+
+	assert!(applied.is_ok());
+	assert_eq!(
+		(after_apply, after_reject, after_settle, events.version()),
+		(1, 2, 3, 3)
+	);
+	Ok(())
+}

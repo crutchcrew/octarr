@@ -12,6 +12,7 @@ use std::time::Duration;
 use octarr_core::apps::{Apps, Kind};
 use octarr_core::config::files::{App, AppsConfig, Credential};
 use octarr_core::db::unix_ms;
+use octarr_core::events::{self, Events};
 use octarr_core::jobs::{Job, JobError};
 use octarr_core::metrics::{Gauge, RegisterError, Registry};
 use octarr_tentacles::contract::ContractStatus;
@@ -216,6 +217,8 @@ pub struct AppRegistry {
 	connector: Connector,
 	state: RwLock<Snapshot>,
 	metrics: AppMetrics,
+	/// Where the pages hear that the apps changed ([`events::APPS`]), when anyone listens.
+	events: Option<Events>,
 }
 
 impl AppRegistry {
@@ -252,7 +255,24 @@ impl AppRegistry {
 					)
 					.map_err(register)?,
 			},
+			events: None,
 		})
+	}
+
+	/// The same registry, telling `events` whenever what it holds changes.
+	#[must_use]
+	pub fn telling(self, events: Events) -> Self {
+		Self {
+			events: Some(events),
+			..self
+		}
+	}
+
+	/// Says the apps changed, after the lock is let go.
+	fn changed(&self) {
+		if let Some(events) = &self.events {
+			events.publish([events::APPS]);
+		}
 	}
 
 	/// What the registry holds now.
@@ -379,6 +399,8 @@ impl AppRegistry {
 		state.loaded_at = unix_ms();
 		state.entries = entries;
 		state.rejected = None;
+		drop(state);
+		self.changed();
 
 		Ok(changes)
 	}
@@ -392,14 +414,21 @@ impl AppRegistry {
 			at: unix_ms(),
 			problems,
 		});
+		self.changed();
 	}
 
 	/// Forgets a configuration that was turned down: the files are back to the running one.
 	pub fn settle(&self) {
-		self.state
+		let was = self
+			.state
 			.write()
 			.unwrap_or_else(PoisonError::into_inner)
-			.rejected = None;
+			.rejected
+			.take();
+
+		if was.is_some() {
+			self.changed();
+		}
 	}
 
 	/// Probes every app at once, each by `deadline`, and keeps what they said.
@@ -444,6 +473,9 @@ impl AppRegistry {
 			);
 			entry.checked = Some((health, unix_ms()));
 		}
+
+		// Once for the round: what each app said, and when, is on the pages
+		self.changed();
 	}
 
 	/// The job that probes every app each minute.

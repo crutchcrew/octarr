@@ -67,6 +67,8 @@ pub const SESSIONS: &str = "core.sessions";
 pub const JOBS: &str = "core.jobs";
 /// An API token was made, revoked or removed.
 pub const TOKENS: &str = "core.tokens";
+/// The apps changed: a configuration ran or was turned down, or a probe of them ended.
+pub const APPS: &str = "core.apps";
 /// What the events page publishes on request, to see the stream at work.
 pub const TEST: &str = "core.test";
 

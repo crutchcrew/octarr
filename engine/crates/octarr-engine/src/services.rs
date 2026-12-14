@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::Router;
 use octarr_core::config::Config;
 use octarr_core::db::Database;
+use octarr_core::events::Events;
 use octarr_core::jobs::{Job, JobsHandle};
 use octarr_core::metrics::Registry;
 use octarr_core::server::PageRedirect;
@@ -92,6 +93,7 @@ pub async fn mount(
 	config: &Config,
 	db: &Database,
 	registry: &Registry,
+	events: Events,
 ) -> Result<Mounted, String> {
 	let (services, jobs) = registrar
 		.mount(&Head {
@@ -100,7 +102,7 @@ pub async fn mount(
 			summaries: SummaryThreads::Own(SUMMARY_THREADS),
 		})
 		.map_err(|problem| format!("cannot mount the services: {problem}"))?;
-	let apps = Arc::new(AppRegistry::new(registry)?);
+	let apps = Arc::new(AppRegistry::new(registry)?.telling(events));
 	let reloader = Arc::new(
 		Reloader::new(
 			config.apps.config_dir.clone(),
