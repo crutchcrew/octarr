@@ -40,7 +40,8 @@ const { id, name, ask } = Astro.props
 				Revoke
 			</Button>
 		</AlertDialogTrigger>
-		<AlertDialogContent>
+		{/* The dialog sits in a right-aligned table cell, and its text would follow that */}
+		<AlertDialogContent class="text-start">
 			<form method="post" class="flex flex-col gap-4">
 				<input type="hidden" name="intent" value="revoke" />
 				<input type="hidden" name="id" value={id} />

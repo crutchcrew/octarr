@@ -15,6 +15,7 @@ use subtle::ConstantTimeEq as _;
 use tokio::sync::watch;
 
 use super::RouteClass;
+use super::policy::{self, PagePolicy};
 use crate::auth::{self, Auth, Client, Session, TokenGrant};
 use crate::config::{Config, Secret};
 use crate::events::Streams;
@@ -226,7 +227,13 @@ async fn proxy(State(door): State<Arc<FrontDoor>>, request: Request) -> Response
 	}
 
 	if !door.web_ready() {
-		return RouteClass::WEB.on(proxy::unavailable(StatusCode::SERVICE_UNAVAILABLE));
+		let mut response = proxy::unavailable(StatusCode::SERVICE_UNAVAILABLE);
+		response.extensions_mut().insert(PagePolicy {
+			style_hashes: vec![proxy::unavailable_style_hash()],
+			..PagePolicy::default()
+		});
+
+		return RouteClass::WEB.on(response);
 	}
 
 	// The gate put both there. A request that came around it (only a test can make that) is
@@ -243,15 +250,27 @@ async fn proxy(State(door): State<Arc<FrontDoor>>, request: Request) -> Response
 
 	// The page writes it down, so its live regions can tell a change they missed
 	let version = HeaderValue::from(door.streams.events().version());
+	// A nonce for this response alone, which the page puts on what it writes inline
+	let page = PagePolicy {
+		nonce: policy::new_nonce(),
+		dev_port: door.config.web.dev.then_some(door.config.web.port),
+		style_hashes: Vec::new(),
+	};
+	let mut engine = vec![(proxy::EVENTS_VERSION_HEADER, version)];
 
-	RouteClass::WEB.on(door
+	if let Some(nonce) = page
+		.nonce
+		.as_deref()
+		.and_then(|nonce| HeaderValue::try_from(nonce).ok())
+	{
+		engine.push((policy::NONCE_HEADER, nonce));
+	}
+
+	let mut response = door
 		.upstream
-		.forward_with(
-			request,
-			&address,
-			proto,
-			user.as_deref(),
-			&[(proxy::EVENTS_VERSION_HEADER, version)],
-		)
-		.await)
+		.forward_with(request, &address, proto, user.as_deref(), &engine)
+		.await;
+	response.extensions_mut().insert(page);
+
+	RouteClass::WEB.on(response)
 }

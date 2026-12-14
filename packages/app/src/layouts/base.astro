@@ -7,7 +7,11 @@ interface Props {
 
 const { title } = Astro.props
 
-const { eventsVersion } = Astro.locals
+const { eventsVersion, nonce } = Astro.locals
+
+// Astro's types know no nonce on a meta tag, which is where the component SDK looks for it
+const nonceMeta: Record<string, string> | null =
+	nonce === null ? null : { property: 'csp-nonce', nonce }
 ---
 
 <!doctype html>
@@ -16,6 +20,8 @@ const { eventsVersion } = Astro.locals
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<title>{title}</title>
+		{/* Where the component SDK finds the nonce for the styles it adds */}
+		{nonceMeta !== null && <meta {...nonceMeta} />}
 		{/* What the page's live regions compare their stream's first version with */}
 		{eventsVersion !== null && <meta name="oc-live-version" content={eventsVersion} />}
 	</head>

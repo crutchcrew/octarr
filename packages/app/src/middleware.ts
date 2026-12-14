@@ -1,6 +1,7 @@
 import { defineMiddleware } from 'astro:middleware'
 
 import { markFragmentResponse } from '#/lib/fragment'
+import { nonceOf } from '#/lib/nonce'
 import { cameThroughEngine, engineSettings, eventsVersionOf, userOf } from '#/server/engine'
 
 /*
@@ -24,6 +25,7 @@ export const onRequest = defineMiddleware(async ({ request, url, locals }, next)
 
 	locals.user = userOf(request)
 	locals.eventsVersion = eventsVersionOf(request)
+	locals.nonce = nonceOf(request)
 
 	const response = await next()
 

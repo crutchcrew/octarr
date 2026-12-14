@@ -5,6 +5,7 @@
 //! or the web process behind the proxy. That is where the security headers go on and where the
 //! request is counted.
 
+pub mod policy;
 mod routes;
 
 use std::convert::Infallible;
@@ -32,14 +33,26 @@ pub use routes::{FrontDoor, ReadyCheck, router};
 /// What the engine puts on every response, replacing the same header from the web process. The
 /// web process sets none of them itself.
 ///
-/// The Content-Security-Policy is not among them: the web process writes its own, with the hashes
-/// of the page it rendered.
-pub const SECURITY_HEADERS: [(&str, &str); 3] = [
+/// The Content-Security-Policy is not among them: it goes on HTML alone, with the nonce of the
+/// page ([`policy`]).
+pub const SECURITY_HEADERS: [(&str, &str); 6] = [
 	// Same-origin referrers keep paths from leaking to sites octarr links to
 	("referrer-policy", "same-origin"),
 	("x-content-type-options", "nosniff"),
 	// No other site may frame octarr, so nothing can be laid over its buttons
 	("x-frame-options", "DENY"),
+	// A window octarr opens, or that opens octarr, gets no handle on the other
+	("cross-origin-opener-policy", "same-origin"),
+	// No other site may load octarr's responses into its own pages, scripts and images included
+	("cross-origin-resource-policy", "same-origin"),
+	// The browser features octarr never uses are off, for it and anything it might embed. Passkeys
+	// are its own to ask for
+	(
+		"permissions-policy",
+		"accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), \
+		 microphone=(), payment=(), usb=(), publickey-credentials-create=(self), \
+		 publickey-credentials-get=(self)",
+	),
 ];
 
 /// Puts [`SECURITY_HEADERS`] on a response.
@@ -139,6 +152,8 @@ pub async fn handle(
 	};
 
 	secure(response.headers_mut());
+	let page = response.extensions().get::<policy::PagePolicy>().cloned();
+	policy::apply(response.headers_mut(), page.as_ref());
 
 	let route = response
 		.extensions()

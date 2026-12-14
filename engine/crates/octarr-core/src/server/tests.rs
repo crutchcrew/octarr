@@ -358,6 +358,21 @@ async fn a_request_for_the_web_process_gets_the_engines_page_while_it_is_down() 
 			Some("text/html; charset=utf-8")
 		);
 		assert!(body.contains("octarr is starting"), "{body}");
+		// Its one inline style is allowed by its hash, and nothing else inline is
+		let style = body
+			.split_once("<style>")
+			.and_then(|(_, rest)| rest.split_once("</style>"))
+			.map_or("", |(style, _)| style);
+		let policy = header(&response, "content-security-policy").unwrap_or_default();
+		assert!(
+			policy.contains(&format!(
+				"style-src 'self' {};",
+				super::policy::hash_source(style)
+			)),
+			"{policy}"
+		);
+		assert!(policy.contains("script-src 'self';"), "{policy}");
+		assert!(!policy.contains("nonce"), "{policy}");
 	}
 }
 

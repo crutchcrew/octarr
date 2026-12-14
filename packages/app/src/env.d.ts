@@ -12,6 +12,8 @@ declare global {
 			user: User | null
 			/** The event bus's version when the engine forwarded the request, as digits. */
 			eventsVersion: string | null
+			/** The nonce the engine named in this page's policy, for what the page writes inline. */
+			nonce: string | null
 		}
 	}
 }

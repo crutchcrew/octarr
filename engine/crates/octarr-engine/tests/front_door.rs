@@ -102,6 +102,32 @@ impl http_body::Body for TestBody {
 
 // ---------- the fake child ----------
 
+/// A page that says which nonce it was handed, under a policy of its own that would let anything
+/// run.
+fn page_of_its_own_policy(request: &Request<Incoming>) -> Response<TestBody> {
+	let nonce = request
+		.headers()
+		.get("x-octarr-nonce")
+		.and_then(|value| value.to_str().ok())
+		.unwrap_or_default()
+		.to_owned();
+	let mut response = Response::new(TestBody::whole(nonce));
+	let headers = response.headers_mut();
+	headers.insert(
+		http::header::CONTENT_TYPE,
+		http::HeaderValue::from_static("text/html; charset=utf-8"),
+	);
+	headers.insert(
+		"content-security-policy",
+		http::HeaderValue::from_static("script-src * 'unsafe-inline' 'unsafe-eval'"),
+	);
+	headers.insert(
+		"content-security-policy-report-only",
+		http::HeaderValue::from_static("default-src 'none'"),
+	);
+	response
+}
+
 async fn child_routes(request: Request<Incoming>) -> Result<Response<TestBody>, Infallible> {
 	let path = request.uri().path().to_owned();
 	let mut response = Response::new(TestBody::empty());
@@ -183,6 +209,7 @@ async fn child_routes(request: Request<Incoming>) -> Result<Response<TestBody>, 
 				http::HeaderValue::from_static("SAMEORIGIN"),
 			);
 		}
+		"/page" => return Ok(page_of_its_own_policy(&request)),
 		"/stream" => {
 			// One chunk now, the next after a second: the client must see the first before the
 			// second exists
@@ -848,6 +875,18 @@ fn assert_security_headers(headers: &HeaderMap) {
 			.iter()
 			.collect::<Vec<_>>(),
 		["DENY"]
+	);
+	assert_eq!(
+		header(headers, "cross-origin-opener-policy"),
+		Some("same-origin")
+	);
+	assert_eq!(
+		header(headers, "cross-origin-resource-policy"),
+		Some("same-origin")
+	);
+	assert!(
+		header(headers, "permissions-policy")
+			.is_some_and(|policy| policy.contains("publickey-credentials-get=(self)"))
 	);
 }
 
@@ -4176,4 +4215,57 @@ async fn an_api_token_reaches_the_engine_and_never_the_web_process() {
 			.output()
 			.contains(&format!("api token {id} revoked by"))
 	);
+}
+
+// --- The content security policy ---
+
+#[tokio::test]
+async fn every_page_gets_the_engines_policy_with_a_nonce_of_its_own() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+
+	let mut nonces = Vec::new();
+
+	for _ in 0..2 {
+		let (status, headers, handed) = get(&client, &engine, "/page").await;
+		let policy = header(&headers, "content-security-policy").unwrap_or_default();
+
+		assert_eq!(status, StatusCode::OK);
+		assert_security_headers(&headers);
+		assert_eq!(headers.get_all("content-security-policy").iter().count(), 1);
+		assert_eq!(
+			header(&headers, "content-security-policy-report-only"),
+			None
+		);
+		assert_eq!(header(&headers, "x-octarr-nonce"), None);
+		assert_eq!(header(&headers, "cache-control"), Some("private, no-store"));
+		// The web process asked for anything to run; the engine's policy is what the browser gets
+		assert_eq!(
+			policy,
+			format!(
+				"default-src 'none'; script-src 'self' 'nonce-{handed}'; \
+				 style-src 'self' 'nonce-{handed}'; img-src 'self' data:; font-src 'self'; \
+				 connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; \
+				 frame-ancestors 'none'; frame-src 'none'; object-src 'none'"
+			)
+		);
+		assert_eq!(handed.len(), 24, "{handed}");
+		nonces.push(handed);
+	}
+
+	assert_ne!(nonces[0], nonces[1]);
+
+	// A nonce a client sent is not the one the page is handed
+	let (_, _, handed) = send(
+		&client,
+		engine.get("/page").header("x-octarr-nonce", "Y2hvc2Vu"),
+		TestBody::empty(),
+	)
+	.await;
+	assert_ne!(handed, "Y2hvc2Vu");
+
+	// What isn't a page has no policy, the web process's included
+	let (_, headers, _) = get(&client, &engine, "/echo").await;
+	assert_eq!(header(&headers, "content-security-policy"), None);
 }

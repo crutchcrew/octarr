@@ -78,8 +78,10 @@ test.describe('API tokens', () => {
 		const trigger = page.getByRole('button', { name: 'Revoke dialog' })
 		const dialog = page.getByRole('alertdialog', { name: 'Revoke dialog?' })
 
+		await expect(trigger).toHaveAttribute('aria-haspopup', 'dialog')
 		await trigger.click()
 		await expect(dialog).toBeVisible()
+		await expect(dialog).toHaveAttribute('aria-modal', 'true')
 		await expect(dialog).toHaveAccessibleDescription(
 			"Scripts that use it stop working at once. You can't undo this.",
 		)
@@ -114,6 +116,7 @@ test.describe('API tokens', () => {
 		await expect(page.getByRole('alertdialog')).toHaveCount(0)
 		await expect(page.getByText('Revoke plain?')).toBeHidden()
 		await expect(trigger).toHaveAttribute('type', 'submit')
+		await expect(trigger).not.toHaveAttribute('aria-haspopup')
 
 		await trigger.click()
 		await expect(page).toHaveURL(/\/account\/tokens\?revoke=[0-9a-f]{16}$/u)

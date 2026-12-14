@@ -15,6 +15,10 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - API tokens for scripts: an admin makes one on Account › API tokens, with its scopes and an
   optional expiry, and sees it once. A token works only under `/api/v1/`, as
   `Authorization: Bearer <token>`, and can be revoked at once.
+- A strict Content-Security-Policy on every page: scripts and styles only from octarr itself, or
+  inline with a nonce made for that page, and no frames, plugins or other origins. Responses also
+  carry `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy` and a `Permissions-Policy`
+  that leaves only passkeys on.
 - A container image for amd64 and arm64, `ghcr.io/crutchcrew/octarr`, with a `compose.yaml` that
   runs it as a non-root user on a read-only filesystem with no capabilities. Everything it writes
   goes to the volume at `/data`.

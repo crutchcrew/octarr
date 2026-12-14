@@ -94,6 +94,17 @@ p { margin: 0; opacity: 0.7; }
 </html>
 "#;
 
+/// The `'sha256-…'` source of the unavailable page's one inline style, for its policy.
+#[must_use]
+pub fn unavailable_style_hash() -> String {
+	let style = UNAVAILABLE_PAGE
+		.split_once("<style>")
+		.and_then(|(_, rest)| rest.split_once("</style>"))
+		.map_or("", |(style, _)| style);
+
+	crate::server::policy::hash_source(style)
+}
+
 /// Whether every `Connection` field is what it must be, a list of header names. One that is not
 /// cannot be told apart from one that names a header to drop, so its request is refused rather
 /// than forwarded with headers the client meant for the engine alone.

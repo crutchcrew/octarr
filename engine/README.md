@@ -33,7 +33,7 @@ That is `OCTARR_WEB_COMMAND='bun --bun astro dev --ignore-lock' OCTARR_WEB_DEV=1
 octarr-engine`, from the app package. `--ignore-lock` keeps the development server in the foreground, as the engine's
 child, wherever it is started from. The reload socket is the one thing that goes around the
 engine: the browser opens it on the web process's own port. A change under `engine/` takes a
-restart.
+restart. Astro's development toolbar is off: see the policy under Requests.
 
 To run the built app instead, as a release does:
 
@@ -385,8 +385,8 @@ TLS is the job of a reverse proxy in front.
 - `Host` passes through unchanged (from `:authority` for an HTTP/2 client).
 - Every `X-Octarr-*`, `X-Forwarded-*` and `Forwarded` header a client sent is removed. The engine
   then adds `X-Octarr-Engine` (the secret), `X-Octarr-User` (when signed in),
-  `X-Octarr-Events-Version` (see Events), `X-Forwarded-For` (one address), `X-Forwarded-Proto` and
-  `X-Forwarded-Host`.
+  `X-Octarr-Events-Version` (see Events), `X-Octarr-Nonce` (see below), `X-Forwarded-For` (one
+  address), `X-Forwarded-Proto` and `X-Forwarded-Host`.
 - No `X-Octarr-*` header leaves with a response of the web process: they are the engine's to
   send it, and one that came back would carry the secret or the user out.
 - A request body over 256 KiB gets 413. The app's adapter has the same limit
@@ -399,7 +399,43 @@ TLS is the job of a reverse proxy in front.
 - A request whose `Connection` field isn't a list of header names gets 400: the engine can't tell
   which headers it was asked to drop.
 - Every response, the engine's own and the web process's, leaves with
-  `Referrer-Policy: same-origin`, `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`.
+  `Referrer-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin` and a
+  `Permissions-Policy` that turns off the camera, microphone, location, motion sensors, payment
+  and USB, and keeps passkeys (`publickey-credentials-create` and `-get`) to octarr's own origin.
+
+### Content-Security-Policy
+
+The engine writes the policy on every HTML response, its own pages and the web process's, and
+drops any `Content-Security-Policy` or `Content-Security-Policy-Report-Only` the web process sent.
+A `<meta>` policy in a page can only add to the header's, so the web process can make a page
+stricter and never looser. On a page of the web process, signed in or not:
+
+```text
+default-src 'none'; script-src 'self' 'nonce-<n>'; style-src 'self' 'nonce-<n>';
+img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self';
+form-action 'self'; base-uri 'none'; frame-ancestors 'none'; frame-src 'none'; object-src 'none'
+```
+
+- `<n>` is 16 random bytes in base64, new for every page, sent to the web process in
+  `X-Octarr-Nonce` and named in that response's policy only. Pages are `no-store`, so a nonce is
+  never served twice. A nonce a client sends is removed with its other `X-Octarr-*` headers.
+- The app's layout writes it in `<meta property="csp-nonce" nonce>`. The component SDK reads it
+  there and puts it on the `<style>` it writes. Everything else ships as files: Astro inlines no
+  stylesheet (`inlineStylesheets: 'never'`) and Vite no asset (`assetsInlineLimit: 0`), and the
+  app writes no inline script or `style` attribute.
+- The engine's own "starting" page has no nonce and no script: its one inline style is named by
+  its hash, and it reloads with `<meta http-equiv="refresh">`. JSON, the event stream and files
+  get no policy.
+- With `OCTARR_WEB_DEV=1` the development server needs three things more, and gets nothing else:
+  `style-src 'self' 'unsafe-inline'` (Vite injects every imported stylesheet inline; the nonce
+  leaves `style-src`, as it would switch `'unsafe-inline'` off), `connect-src` adds
+  `ws://localhost:<web port>` and `ws://127.0.0.1:<web port>` for the reload socket, and
+  `worker-src 'self' blob:` lets Vite's client wait for a restarted server in a worker it makes
+  from a blob. Scripts keep the nonce. Astro's development toolbar is off, as it configures itself
+  with an inline script that has no nonce.
+- There is no reporting endpoint. A violation shows in the browser's console, and the end-to-end
+  suite fails on one (`packages/app/tests/e2e/policy.spec.ts`).
 
 ### Health and metrics
 
@@ -463,7 +499,8 @@ time.
   (401 without), compared in constant time. With it unset, `/metrics` is 404 for everyone and
   `/readyz` gives no details. Where a request comes from opens nothing: a proxy on the same
   machine connects from loopback like a local scraper does. The web process never sees the token.
-- **No Content-Security-Policy from the engine yet.** The app's own passes through.
+- **The engine owns the Content-Security-Policy.** The web process can't loosen it: the engine
+  replaces its header, and picks the nonce itself.
 
 ## Logs
 
