@@ -39,7 +39,8 @@ const FAILED: ActionOutcome = { ok: false, message: undefined, redirect: undefin
  */
 export interface Operation {
 	url: URL
-	body: FormData | URLSearchParams
+	/* The fields, encoded the way the form or the pressed button says. */
+	body: FormData | URLSearchParams | string
 	/*
 	 * The same for the same address, encoding and fields, whichever form they came from. A file
 	 * is known by the very `File` it is and what it says of itself: the same file read again
@@ -57,6 +58,11 @@ const files = new WeakMap<File, number>()
 let filesSeen = 0
 
 function fileToken(file: File): string {
+	// A file input nobody chose a file in gives a new empty file on every read: it is no file
+	if (file.name === '' && file.size === 0) {
+		return 'none'
+	}
+
 	let id = files.get(file)
 
 	if (id === undefined) {
@@ -75,20 +81,48 @@ const ENCODINGS = new Set([
 	'text/plain',
 ])
 
-function encodingOf(form: HTMLFormElement): string {
-	const named = form.enctype.trim().toLowerCase()
+/*
+ * How the fields are encoded: as the pressed button says, or else the form. The attributes, as
+ * the browser reads them: the form's property hides behind a control named `enctype`, and knows
+ * nothing of the button. A value the browser does not know is the one it uses instead.
+ */
+function encodingOf(form: HTMLFormElement, submitter: HTMLElement | null): string {
+	const named = submitter?.getAttribute('formenctype') ?? form.getAttribute('enctype') ?? ''
+	const type = named.toLowerCase()
 
-	return ENCODINGS.has(named) ? named : 'application/x-www-form-urlencoded'
+	return ENCODINGS.has(type) ? type : 'application/x-www-form-urlencoded'
+}
+
+/* The browser's `text/plain` encoding: a `name=value` line for every field, a file by its name. */
+function plainText(data: FormData): string {
+	return Array.from(data, ([name, value]) => {
+		const text = value instanceof File ? value.name : value
+
+		return `${name}=${text}\r\n`
+	}).join('')
+}
+
+/* An address up to its `#`, which is where the document it names ends. */
+function withoutFragment(href: string): string {
+	const hash = href.indexOf('#')
+
+	return hash === -1 ? href : href.slice(0, hash)
 }
 
 /**
- * Whether going to an address leaves this document: only its `#fragment` differs, so the page
- * stays as it is and scrolls.
+ * Whether going to an address stays in this document: it has a `#`, and only what comes after it
+ * differs from where the page is, so the page stays as it is and scrolls.
  */
 export function isSameDocument(address: string): boolean {
 	const url = sameOrigin(address)
 
-	return url !== undefined && url.pathname === location.pathname && url.search === location.search
+	// Without a `#` the browser loads the address, even this page's own. A `?` with nothing after
+	// it is another address than none
+	return (
+		address.includes('#') &&
+		url !== undefined &&
+		withoutFragment(url.href) === withoutFragment(location.href)
+	)
 }
 
 /** Where the form posts, or undefined when that is another origin, which is never fetched. */
@@ -145,6 +179,19 @@ async function readOutcome(response: Response): Promise<ActionOutcome> {
 	}
 }
 
+/* The body the browser would send in the encoding given, which fetch then labels to match. */
+function bodyOf(
+	enctype: string,
+	data: FormData,
+	fields: URLSearchParams,
+): FormData | URLSearchParams | string {
+	if (enctype === 'multipart/form-data') {
+		return data
+	}
+
+	return enctype === 'text/plain' ? plainText(data) : fields
+}
+
 /**
  * Reads the operation off the form: its fields the way the browser would post them, with the
  * confirmation set. Undefined for a form that posts to another origin, which is never fetched,
@@ -173,11 +220,11 @@ export function operationOf(
 			entries.push(value instanceof File ? [name, 'file', fileToken(value)] : [name, value])
 		}
 
-		const enctype = encodingOf(form)
+		const enctype = encodingOf(form, submitter)
 
 		return {
 			url,
-			body: enctype === 'multipart/form-data' ? data : fields,
+			body: bodyOf(enctype, data, fields),
 			key: JSON.stringify([url.href, enctype, entries]),
 		}
 	} catch {

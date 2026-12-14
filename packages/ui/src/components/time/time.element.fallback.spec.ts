@@ -70,4 +70,24 @@ describe('oc-time without a time', () => {
 		expect(gone).toBe('Unknown time')
 		expect(time.textContent).toBe('2 hours ago')
 	})
+
+	it('leaves markup the server put in place of its own text, though it says the same', async () => {
+		freeze()
+
+		const time = mount(180_000)
+
+		time.setAttribute('datetime', 'next Tuesday')
+		await settle()
+		// A region fetched again brings the same words, as markup of its own
+		time.replaceChildren(document.createTextNode('next Tuesday'))
+		await settle()
+
+		const served = time.firstChild
+
+		time.setAttribute('datetime', 'when the queue is empty')
+		await settle()
+
+		expect(time.textContent).toBe('next Tuesday')
+		expect(time.firstChild).toBe(served)
+	})
 })

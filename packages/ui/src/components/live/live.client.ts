@@ -1,3 +1,4 @@
+import { backoff } from './live.backoff'
 import { parseChange } from './live.change'
 import { EventParser, type StreamEvent } from './live.events'
 import { pageOf } from './live.page'
@@ -54,6 +55,8 @@ export interface StreamListener {
 }
 
 interface Stream {
+	/* The document whose stream this is. */
+	doc: Document
 	listeners: Set<StreamListener>
 	status: StreamStatus
 	/* Ends the request there is, as it waits for its answer and as it is read. */
@@ -64,25 +67,12 @@ interface Stream {
 	failures: number
 	/* Whether the stream broke since it last opened. */
 	broken: boolean
+	/* Waits for the document to load, while it does: one for the document, however many join. */
+	onLoad: (() => void) | undefined
 }
 
-const FIRST_WAIT = 1000
-
-const LONGEST_WAIT = 30_000
-
-/* The page's one stream, while a region listens. */
-let stream: Stream | undefined
-
-/**
- * How long to wait before the next attempt: a second, doubling with every failure up to half a
- * minute, and a random half of that taken off. Without the randomness every open page would come
- * back at the same instant after the server restarts.
- */
-export function backoff(failures: number): number {
-	const ceiling = Math.min(LONGEST_WAIT, FIRST_WAIT * 2 ** failures)
-
-	return ceiling / 2 + (Math.random() * ceiling) / 2
-}
+/* Every document's one stream, while a region in it listens. */
+const streams = new WeakMap<Document, Stream>()
 
 function setStatus(current: Stream, status: StreamStatus): void {
 	current.status = status
@@ -180,16 +170,17 @@ function ignore(): void {
 }
 
 function connect(current: Stream): void {
-	const { url } = pageOf()
+	const page = pageOf(current.doc)
+	const { url } = page
 
 	// One request at a time, and none during a wait: the wait is what a break costs, and a region
 	// that joins meanwhile does not shorten it
 	if (
-		stream !== current ||
+		streams.get(current.doc) !== current ||
 		url === undefined ||
 		current.abort !== undefined ||
 		current.timer !== undefined ||
-		pageOf().ended
+		page.ended
 	) {
 		return
 	}
@@ -207,7 +198,7 @@ function connect(current: Stream): void {
 		abort.abort()
 
 		if (end === 'ended') {
-			pageOf().ended = true
+			page.ended = true
 			setStatus(current, 'ended')
 
 			return
@@ -228,25 +219,27 @@ function connect(current: Stream): void {
 	})
 }
 
-/* A stream opened while the page loads holds one of the few connections a browser gives an
-   origin, which the page's own files still need. */
-function onLoad(): void {
-	if (stream !== undefined) {
-		connect(stream)
-	}
-}
-
+/*
+ * A stream opened while its document loads holds one of the few connections a browser gives an
+ * origin, which the page's own files still need.
+ */
 function start(current: Stream): void {
-	if (document.readyState === 'complete') {
+	const view = current.doc.defaultView
+
+	if (current.doc.readyState === 'complete') {
 		connect(current)
-	} else {
-		// The same function every time, so the page has one such listener however many regions join
-		addEventListener('load', onLoad, { once: true })
+	} else if (view !== null && current.onLoad === undefined) {
+		current.onLoad = () => {
+			current.onLoad = undefined
+			connect(current)
+		}
+
+		view.addEventListener('load', current.onLoad, { once: true })
 	}
 }
 
-function create(): Stream {
-	const { url, ended } = pageOf()
+function create(doc: Document): Stream {
+	const { url, ended } = pageOf(doc)
 
 	let status: StreamStatus = url === undefined ? 'offline' : 'connecting'
 
@@ -255,24 +248,26 @@ function create(): Stream {
 	}
 
 	return {
+		doc,
 		listeners: new Set(),
 		status,
 		abort: undefined,
 		timer: undefined,
 		failures: 0,
 		broken: false,
+		onLoad: undefined,
 	}
 }
 
 /**
- * Listens to the page's stream, and asks for it with the first listener. The function it returns
- * stops listening, and ends the request after the last one.
+ * Listens to the stream of a document, the page's own unless another is named, and asks for it
+ * with the document's first listener. The function it returns stops listening, and ends the
+ * request after the last one.
  */
-export function subscribe(listener: StreamListener): () => void {
-	stream ??= create()
+export function subscribe(listener: StreamListener, doc: Document = document): () => void {
+	const joined = streams.get(doc) ?? create(doc)
 
-	const joined = stream
-
+	streams.set(doc, joined)
 	joined.listeners.add(listener)
 	listener.status(joined.status)
 	start(joined)
@@ -280,14 +275,18 @@ export function subscribe(listener: StreamListener): () => void {
 	return () => {
 		joined.listeners.delete(listener)
 
-		if (joined.listeners.size > 0 || stream !== joined) {
+		if (joined.listeners.size > 0 || streams.get(doc) !== joined) {
 			return
 		}
 
-		const { abort } = joined
+		const { abort, onLoad } = joined
 
-		stream = undefined
-		removeEventListener('load', onLoad)
+		streams.delete(doc)
+
+		if (onLoad !== undefined) {
+			doc.defaultView?.removeEventListener('load', onLoad)
+		}
+
 		clearTimeout(joined.timer)
 		joined.timer = undefined
 		joined.abort = undefined

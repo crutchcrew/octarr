@@ -178,6 +178,39 @@ describe('oc-confirm-action question', () => {
 		expect(request).not.toHaveBeenCalled()
 	})
 
+	it('posts a form whose optional file input was left empty', async () => {
+		const request = spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
+		const { form, button, dialog } = mountAction()
+
+		form.setAttribute('action', '/downloads/remove?case=no-file')
+		withFileInput(form)
+		dialog.api.open.mockResolvedValue({ returnValue: 'confirm' })
+		button.click()
+		await settle()
+
+		expect(request).toHaveBeenCalledTimes(1)
+	})
+
+	it('posts nothing when the button’s own encoding changed under the open dialog', async () => {
+		const request = spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
+		const { button, dialog } = mountAction()
+		const answer = Promise.withResolvers<Answer>()
+
+		dialog.api.open.mockReturnValue(answer.promise)
+		button.click()
+		dialog.open = true
+		button.setAttribute('formenctype', 'multipart/form-data')
+		await settle()
+
+		const closed = !dialog.open
+
+		answer.resolve({ returnValue: 'confirm' })
+		await settle()
+
+		expect(closed).toBe(true)
+		expect(request).not.toHaveBeenCalled()
+	})
+
 	it('posts a file that was read again unchanged', async () => {
 		const request = spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
 		const { form, button, dialog } = mountAction()

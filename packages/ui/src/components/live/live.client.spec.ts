@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, jest, mock, spyOn } from 'bun:test'
 
-import { backoff, subscribe } from './live.client'
+import { backoff } from './live.backoff'
+import { subscribe } from './live.client'
 import { fakeListener, fakeServer, settle } from './live.testing'
 
 function setReadyState(state: DocumentReadyState): void {

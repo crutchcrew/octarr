@@ -96,7 +96,7 @@ class LiveElement extends HTMLElement {
 
 		this.stopped = false
 		this.failed = this.source() === undefined
-		this.leave = subscribe(this.listener)
+		this.leave = subscribe(this.listener, this.ownerDocument)
 
 		document.addEventListener('visibilitychange', this.drain)
 		this.addEventListener('oc-confirm-action:done', this.onDone)

@@ -24,6 +24,8 @@ function localeOf(element: Element): string | undefined {
  */
 interface Written {
 	datetime: string
+	/* The very text node it wrote. Text the server sent is never the element's, whatever it says. */
+	node: Text
 	text: string
 	title: string | null
 }
@@ -108,8 +110,13 @@ class TimeElement extends HTMLElement implements Ticking {
 		const title = formatFull(then, locale)
 
 		// Written only when it differs: a write the observer hears as its own would never end
-		if (time.textContent !== view.text) {
-			time.textContent = view.text
+		let node = this.owned(time)
+
+		if (node === undefined) {
+			node = document.createTextNode(view.text)
+			time.replaceChildren(node)
+		} else if (node.data !== view.text) {
+			node.data = view.text
 		}
 
 		if (time.getAttribute('title') !== title) {
@@ -117,7 +124,19 @@ class TimeElement extends HTMLElement implements Ticking {
 		}
 
 		this.due = view.due
-		this.written = { datetime, text: view.text, title }
+		this.written = { datetime, node, text: view.text, title }
+	}
+
+	/* The text node this element wrote, while it is all the `<time>` holds and says what it wrote. */
+	private owned(time: HTMLElement): Text | undefined {
+		const { written } = this
+
+		return written !== undefined &&
+			time.childNodes.length === 1 &&
+			time.firstChild === written.node &&
+			written.node.data === written.text
+			? written.node
+			: undefined
 	}
 
 	/* Whether the `<time>` still reads what this element wrote for the `datetime` it has. */
@@ -127,7 +146,7 @@ class TimeElement extends HTMLElement implements Ticking {
 		return (
 			time !== null &&
 			time.getAttribute('datetime') === this.written?.datetime &&
-			time.textContent === this.written.text &&
+			this.owned(time) !== undefined &&
 			time.getAttribute('title') === this.written.title
 		)
 	}
@@ -139,6 +158,7 @@ class TimeElement extends HTMLElement implements Ticking {
 	 */
 	private retract(time: HTMLElement | null, datetime: string): void {
 		const { written } = this
+		const node = time === null ? undefined : this.owned(time)
 
 		this.written = undefined
 
@@ -150,17 +170,18 @@ class TimeElement extends HTMLElement implements Ticking {
 			time.removeAttribute('title')
 		}
 
-		if (time.textContent !== written.text) {
+		// Markup the server put in its place stays, though it may say the same
+		if (node === undefined) {
 			return
 		}
 
 		const text = datetime === '' ? UNKNOWN_TIME : datetime
 
-		if (time.textContent !== text) {
-			time.textContent = text
+		if (node.data !== text) {
+			node.data = text
 		}
 
-		this.written = { datetime, text, title: null }
+		this.written = { datetime, node, text, title: null }
 	}
 }
 

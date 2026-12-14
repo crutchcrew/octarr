@@ -40,6 +40,56 @@ describe('confirmed action key', () => {
 		expect(operationOf(form, button)?.key).not.toBe(first)
 	})
 
+	it('keys a file input nobody chose a file in the same on every read', () => {
+		const { form, button } = mountAction()
+
+		withFileInput(form)
+
+		const first = operationOf(form, button)?.key
+		const again = operationOf(form, button)?.key
+
+		expect(first).toBeDefined()
+		expect(again).toBe(first)
+	})
+
+	it('encodes the fields as the pressed button says, over the form', async () => {
+		const request = spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}))
+		const { form, button } = mountAction()
+		const plain = operationOf(form, button)?.key
+
+		button.setAttribute('formenctype', 'multipart/form-data')
+
+		const operation = operationOf(form, button)
+		const outcome = operation && (await submitConfirmed(operation))
+
+		expect(operation?.key).not.toBe(plain)
+		expect(outcome?.ok).toBe(true)
+		expect(request.mock.calls[0]?.[1]?.body).toBeInstanceOf(FormData)
+	})
+
+	it('reads the form’s own encoding, which a control named enctype cannot hide', () => {
+		const { form, button } = mountAction()
+
+		form.setAttribute('enctype', 'multipart/form-data')
+		form.insertAdjacentHTML('beforeend', '<input name="enctype" value="text/plain">')
+		// What the browser's form does with a control of that name: the property is the control
+		Object.defineProperty(form, 'enctype', { value: form.querySelector('[name="enctype"]') })
+
+		const operation = operationOf(form, button)
+
+		expect(operation?.body).toBeInstanceOf(FormData)
+	})
+
+	it('sends a text/plain form as lines of text, as the browser would', () => {
+		const { form, button } = mountAction()
+
+		form.setAttribute('enctype', 'TEXT/PLAIN')
+
+		const operation = operationOf(form, button)
+
+		expect(operation?.body).toBe('confirmed=true\r\ndownload=dune\r\n')
+	})
+
 	it('sends two files of one name side by side, and the same file once', async () => {
 		const answer = Promise.withResolvers<Response>()
 		const request = spyOn(globalThis, 'fetch').mockReturnValueOnce(answer.promise)
@@ -72,6 +122,11 @@ describe('confirmed action key', () => {
 	it.each([
 		['/#removed', true],
 		['#removed', true],
+		['#', true],
+		['/#', true],
+		['/', false],
+		['http://octarr.test/', false],
+		['/?#removed', false],
 		['/?page=2#removed', false],
 		['/downloads#removed', false],
 		['https://elsewhere.test/#removed', false],
