@@ -542,13 +542,16 @@ where
 			let left = interval.saturating_sub(polled.elapsed());
 
 			tokio::select! {
-				() = sleep(left) => break,
+				// A change that comes as the wait ends is read first: the wait was measured
+				// with the interval from before it, and may not be over with the new one
+				biased;
 				changed = every.changed() => {
 					// Only a poller that was taken away has no sender
 					if changed.is_err() {
 						return;
 					}
 				}
+				() = sleep(left) => break,
 			}
 		}
 	}

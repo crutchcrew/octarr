@@ -555,6 +555,39 @@ async fn a_faster_subscriber_that_joins_during_a_wait_shortens_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_change_of_pace_that_ties_with_the_end_of_a_wait_is_read_first() {
+	// Without the order in the poller's wait, which of the two it takes is drawn at random, so
+	// one round would pass half the time. Enough rounds leave no chance of that
+	for round in 0..32 {
+		let app = Arc::new(App::default());
+		let cache = app.cache_for(Duration::from_secs(1));
+		let _slow = cache.subscribe(&"a", Duration::from_secs(40));
+		let fast = cache.subscribe(&"a", Duration::from_secs(10));
+		// The fast subscriber leaves a moment before the poller's wait of 10 seconds ends
+		let leaves = tokio::spawn(async move {
+			sleep(Duration::from_millis(9_999)).await;
+			drop(fast);
+		});
+		sleep(Duration::from_secs(1)).await;
+
+		// One step over both moments: the clock's timers fire in the order of their times, so
+		// the subscriber is gone and the wait has ended before the poller runs again
+		tokio::time::advance(Duration::from_secs(9)).await;
+		sleep(Duration::from_secs(29)).await;
+		let before_slow_is_due = app.requests();
+		sleep(Duration::from_secs(2)).await;
+		let after = app.requests();
+
+		assert!(leaves.is_finished());
+		assert_eq!(
+			(before_slow_is_due, after),
+			(1, 2),
+			"round {round}: at 0 and at 40 seconds, not at 10"
+		);
+	}
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_subscription_that_finds_the_poller_ended_starts_it_again() {
 	let app = Arc::new(App::default());
 	let cache = app.cache_for(Duration::from_secs(1));
