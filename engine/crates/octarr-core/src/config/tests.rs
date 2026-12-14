@@ -63,6 +63,7 @@ fn has_a_default_for_everything() {
 		scratch.0.join("data/octarr.db")
 	);
 	assert_eq!(config.storage.backup_dir, scratch.0.join("data/backups"));
+	assert_eq!(config.storage.backups_kept, 7);
 	assert_eq!(config.metrics.token, None);
 	assert_eq!(config.web.port, 7576);
 	assert_eq!(config.web.dir, scratch.0);
@@ -81,6 +82,7 @@ fn reads_every_setting() {
 			("OCTARR_DATA_DIR", "/var/lib/octarr"),
 			("OCTARR_DATABASE_PATH", "elsewhere/app.db"),
 			("OCTARR_BACKUP_DIR", "/backups"),
+			("OCTARR_BACKUP_KEEP", "30"),
 			("OCTARR_PUBLIC_ORIGIN", "https://octarr.example/some/path"),
 			("OCTARR_TRUST_PROXY", "10.0.0.2, fd00::/8"),
 			("OCTARR_METRICS_TOKEN", TOKEN),
@@ -104,6 +106,7 @@ fn reads_every_setting() {
 		scratch.0.join("elsewhere/app.db")
 	);
 	assert_eq!(config.storage.backup_dir, PathBuf::from("/backups"));
+	assert_eq!(config.storage.backups_kept, 30);
 
 	let origin = config
 		.http
@@ -164,6 +167,7 @@ fn reports_every_problem_together() {
 			("OCTARR_PORT", "70000"),
 			("OCTARR_PUBLIC_ORIGIN", "ftp://octarr.example"),
 			("OCTARR_TRUST_PROXY", "proxy.lan, 10.0.0.0/33"),
+			("OCTARR_BACKUP_KEEP", "0"),
 			("OCTARR_METRICS_TOKEN", "short"),
 			("OCTARR_WEB_PORT", "0"),
 			("OCTARR_WEB_DIR", "missing"),
@@ -186,6 +190,7 @@ fn reports_every_problem_together() {
 			"OCTARR_TRUST_PROXY: \"10.0.0.0/33\" has a prefix length that doesn't fit its address"
 				.to_owned(),
 			"OCTARR_PORT: \"70000\" is not a port number from 1 to 65535".to_owned(),
+			"OCTARR_BACKUP_KEEP: \"0\" is not a whole number of at least 1".to_owned(),
 			"OCTARR_METRICS_TOKEN: must have at least 32 characters".to_owned(),
 			"OCTARR_WEB_PORT: \"0\" is not a port number from 1 to 65535".to_owned(),
 			format!(

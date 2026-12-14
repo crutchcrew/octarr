@@ -129,8 +129,8 @@ pub struct Serving {
 }
 
 /// Starts answering. `services` are the routes of everything the engine answers itself beside
-/// its own three, and `checks` what `/readyz` waits for beside the web process; both are empty
-/// until the parts that fill them arrive.
+/// its own three, empty until the first service arrives, and `checks` what `/readyz` waits for
+/// beside the web process.
 pub fn serve(
 	listener: TcpListener,
 	config: Arc<Config>,

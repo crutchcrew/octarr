@@ -10,7 +10,7 @@ browser ──▶ octarr (OCTARR_PORT, 7575) ──▶ bun src/start.ts (127.0.0
 
 | Crate              | What it holds                                                                       |
 | ------------------ | ----------------------------------------------------------------------------------- |
-| `octarr-core`      | Configuration, logs, metrics, the client address, the proxy, the supervisor, routes |
+| `octarr-core`      | Configuration, logs, metrics, the proxy, the supervisor, routes, the database, jobs |
 | `octarr-engine`    | The `octarr` binary: the boot and shutdown sequences that wire the rest together    |
 | `octarr-tentacles` | Clients for the apps octarr reaches into                                            |
 | `octarr-healer`    | The healer service                                                                  |
@@ -60,8 +60,9 @@ does anything else, reports every problem together under `Invalid configuration:
 | `OCTARR_HOST`                     | `127.0.0.1`              | Address or host name the engine listens on                                 |
 | `OCTARR_PORT`                     | `7575`                   | Port the engine listens on                                                 |
 | `OCTARR_DATA_DIR`                 | `data`                   | Folder for what octarr writes                                              |
-| `OCTARR_DATABASE_PATH`            | `<data dir>/octarr.db`   | Database file, when it should live outside the data folder                 |
-| `OCTARR_BACKUP_DIR`               | `<data dir>/backups`     | Folder for database backups                                                |
+| `OCTARR_DATABASE_PATH`            | `<data dir>/octarr.db`   | The engine's database file, when it should live outside the data folder    |
+| `OCTARR_BACKUP_DIR`               | `<data dir>/backups`     | Folder for the daily backups of that database                              |
+| `OCTARR_BACKUP_KEEP`              | `7`                      | How many of those backups to keep, 1 at least                              |
 | `OCTARR_PUBLIC_ORIGIN`            | from the request         | URL browsers use, such as `https://octarr.example`. Set it behind a proxy  |
 | `OCTARR_TRUST_PROXY`              | none                     | Addresses or networks of your proxies, comma-separated, such as `10.0.0.2` |
 | `OCTARR_METRICS_TOKEN`            | none                     | Bearer token for `/metrics` and the details of `/readyz`, 32 characters up |
@@ -75,21 +76,51 @@ does anything else, reports every problem together under `Invalid configuration:
 
 Relative paths become absolute against the engine's working directory.
 
+## The database and the jobs
+
+The engine keeps its state in one SQLite file, `OCTARR_DATABASE_PATH`. At boot it creates the data
+folder when that is missing (for its owner only), opens the file, and applies the migrations the
+file lacks, all before it listens and before the web process is started. When it can't, it prints
+one line saying why and exits 1 with nothing running: a folder it can't write to, a file written by
+a newer octarr, a recorded migration that has changed since.
+
+Then the jobs start. The head has two:
+
+| Job                   | Every | What it does                                                              |
+| --------------------- | ----- | ------------------------------------------------------------------------- |
+| `core/db-maintenance` | day   | A verified copy of the database into `OCTARR_BACKUP_DIR`, then its upkeep |
+| `core/job-runs-prune` | 6 h   | Deletes the oldest of the runs on record, which are rows of the same file |
+
+A job runs an interval after its last run ended, give or take a tenth, and never in the first 30 s
+after a boot. Every run is one line in the log with how it ended and how long it took, and a row in
+`job_runs`.
+
+`octarr config check` reads the settings and nothing else: it doesn't open the database.
+
 ## The web process
 
 The engine starts the web process in a process group of its own and signals the whole group. Its
 output passes through to the engine's.
 
-It gets the engine's environment without `OCTARR_METRICS_TOKEN`, and with these set:
+It gets the engine's environment without `OCTARR_METRICS_TOKEN`, `OCTARR_BACKUP_DIR` and
+`OCTARR_BACKUP_KEEP`, and with these set:
 
-| Variable                                                       | Value                             |
-| -------------------------------------------------------------- | --------------------------------- |
-| `OCTARR_ENGINE_SECRET`                                         | 32 random bytes as hex, per boot  |
-| `OCTARR_ENGINE_URL`                                            | `http://127.0.0.1:<OCTARR_PORT>`  |
-| `OCTARR_HOST`                                                  | `127.0.0.1`                       |
-| `OCTARR_PORT`                                                  | `<OCTARR_WEB_PORT>`               |
-| `OCTARR_TRUST_PROXY`                                           | `127.0.0.1,::1`                   |
-| `OCTARR_DATA_DIR`, `OCTARR_DATABASE_PATH`, `OCTARR_BACKUP_DIR` | The paths as the engine made them |
+| Variable               | Value                            |
+| ---------------------- | -------------------------------- |
+| `OCTARR_ENGINE_SECRET` | 32 random bytes as hex, per boot |
+| `OCTARR_ENGINE_URL`    | `http://127.0.0.1:<OCTARR_PORT>` |
+| `OCTARR_HOST`          | `127.0.0.1`                      |
+| `OCTARR_PORT`          | `<OCTARR_WEB_PORT>`              |
+| `OCTARR_TRUST_PROXY`   | `127.0.0.1,::1`                  |
+| `OCTARR_DATA_DIR`      | The path as the engine made it   |
+| `OCTARR_DATABASE_PATH` | `<data dir>/accounts.db`         |
+
+The web process never opens the engine's database. The app still keeps its accounts in a SQLite
+file of its own, so for now the engine points it at `accounts.db` in the data folder. This is
+temporary: the file and the setting go away when the engine takes over login. Until then a data
+folder from running the app without the engine has the app's accounts in `octarr.db`, where the
+engine's database goes: the engine refuses to start on that file and says to move it to
+`accounts.db`.
 
 - **Boot.** A web process that exits before it first answers `/healthz` is a boot failure: the
   engine exits with its code. So is one that runs but has not answered within the startup timeout:
@@ -129,16 +160,23 @@ of a reverse proxy in front.
 
 ### Health and metrics
 
-| Route      | Answer                                                                                    |
-| ---------- | ----------------------------------------------------------------------------------------- |
-| `/healthz` | 200 when the engine is up, whatever the web process does                                  |
-| `/readyz`  | 200 when the web process has answered, else 503. JSON details with the metrics token only |
-| `/metrics` | Prometheus text. See who may read it below                                                |
+| Route      | Answer                                                                          |
+| ---------- | ------------------------------------------------------------------------------- |
+| `/healthz` | 200 when the engine is up, whatever the web process does                        |
+| `/readyz`  | 200 when the web process has answered and the database answers a read, else 503 |
+| `/metrics` | Prometheus text. See who may read it below                                      |
+
+With the metrics token `/readyz` answers in JSON, with each check by name. The engine asks the
+database for a trivial read every 5 s and `/readyz` reports the last answer, so it can be that
+much behind.
 
 `/metrics` has `octarr_build_info`, `octarr_http_requests_total` and
 `octarr_http_request_duration_seconds` (both by route class and status class, never by path),
-`octarr_web_up` and `octarr_web_restarts_total`. Other crates register their series in the same
-registry (`octarr_core::metrics::Registry`).
+`octarr_web_up` and `octarr_web_restarts_total`. For each job, by `owner` and `job`, it has
+`octarr_job_runs_total` (by `outcome` too: `succeeded`, `failed`, `timed_out`, `panicked` or
+`stopped`), `octarr_job_last_run_timestamp_seconds`, `octarr_job_last_duration_seconds` and
+`octarr_job_running`. `octarr_database_size_bytes` is the database file with its write-ahead log.
+Other crates register their series in the same registry (`octarr_core::metrics::Registry`).
 
 ## Shutdown
 
@@ -150,7 +188,10 @@ On SIGTERM, SIGINT or SIGHUP, in this order:
 2. Stop the web process with SIGTERM, kill it if it is still there after 10 s, and wait for the
    kill to take: 12 s at most for all of it. One the watchdog was already stopping is killed at
    once.
-3. Run the last steps, which close what the boot opened: up to 5 s.
+3. Run the last steps, which close what the boot opened, up to 6 s for all of them: stop the
+   jobs, where a run in progress gets 2 s to finish and is cut after that, then close the
+   database. Nothing else has the file open by then, so the close checkpoints the write-ahead log
+   and leaves one file.
 
 That is under 30 s in the worst case, so give a container that long to stop. A second signal skips
 the wait of the step in progress. The exit code is 0 after a clean stop, and 1 when the web process
@@ -181,4 +222,4 @@ had to be killed.
 ## Logs
 
 One line per event on stderr, `[engine] ` and a message. The web process's lines follow in the
-same stream, as it wrote them. There is no access log.
+same stream, as it wrote them. There is no access log. A job's run is one line when it ends.

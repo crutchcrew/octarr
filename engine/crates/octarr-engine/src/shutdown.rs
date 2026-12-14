@@ -7,6 +7,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
+use octarr_core::jobs::STOP_GRACE;
 use octarr_core::log;
 
 /// How long requests in flight get to finish once the listener stopped accepting.
@@ -15,14 +16,23 @@ pub const DRAIN_REQUESTS: Duration = Duration::from_secs(10);
 /// supervisor's `KILL_RESERVE` to exit on its own, then it is killed and the rest is for reaping
 /// it.
 pub const STOP_WEB: Duration = Duration::from_secs(12);
-/// How long the last steps get, all of them together.
-pub const LAST_STEPS: Duration = Duration::from_secs(5);
+/// How long the jobs still running get to finish once they were told of the shutdown. The ones
+/// that don't are cut, and the runner takes up to `STOP_GRACE` more to put that on record.
+pub const STOP_JOBS: Duration = Duration::from_secs(2);
+/// How long the last steps get, all of them together: stopping the jobs, then what is left of it
+/// for closing the database.
+pub const LAST_STEPS: Duration = Duration::from_secs(6);
 /// The whole shutdown, from the signal to the exit, takes less than this.
 pub const BUDGET: Duration = Duration::from_secs(30);
 
 const _: () = assert!(
 	DRAIN_REQUESTS.as_secs() + STOP_WEB.as_secs() + LAST_STEPS.as_secs() < BUDGET.as_secs(),
 	"the phases of a shutdown must fit its budget"
+);
+
+const _: () = assert!(
+	STOP_JOBS.as_secs() + STOP_GRACE.as_secs() < LAST_STEPS.as_secs(),
+	"stopping the jobs must leave time to close the database"
 );
 
 type Step = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -39,13 +49,6 @@ impl LastSteps {
 	}
 
 	/// Adds a step. `name` says what it does, for the log when it doesn't get to finish.
-	#[cfg_attr(
-		not(test),
-		expect(
-			dead_code,
-			reason = "the front door opens nothing that needs closing; the database is the first to add a step"
-		)
-	)]
 	pub fn add(&mut self, name: &'static str, step: impl Future<Output = ()> + Send + 'static) {
 		self.0.push((name, Box::pin(step)));
 	}
@@ -124,13 +127,13 @@ mod tests {
 		let record = Record::default();
 		let mut last = LastSteps::new();
 		last.add("database", step(&record, "database", 1));
-		last.add("jobs", step(&record, "jobs", 4));
+		last.add("jobs", step(&record, "jobs", 5));
 		last.add("services", step(&record, "services", 2));
 		let started = tokio::time::Instant::now();
 
 		last.run(LAST_STEPS).await;
 
-		// The second step ran out of time after three of its four seconds; the third never began
+		// The second step ran out of time after four of its five seconds; the third never began
 		assert_eq!(recorded(&record), ["services"]);
 		assert_eq!(started.elapsed(), LAST_STEPS);
 	}

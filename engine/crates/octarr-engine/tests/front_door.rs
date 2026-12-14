@@ -5,7 +5,7 @@
 
 use std::convert::Infallible;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -18,6 +18,7 @@ use http_body::Frame;
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use octarr_core::db::{Database, DbOptions, rusqlite};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 
@@ -298,14 +299,20 @@ struct Engine {
 	web_port: u16,
 	dir: PathBuf,
 	settings: Vec<(&'static str, String)>,
+	/// Whether its directory outlives it, for a test that looks at what the engine left.
+	kept: bool,
 }
 
 impl Engine {
 	/// Starts an engine with `extra` settings on top of its own, running `command` as the web
 	/// process (the fake child when `None`).
 	fn start(extra: &[(&'static str, &str)], command: Option<String>) -> Self {
+		Self::start_in(scratch(), extra, command)
+	}
+
+	/// The same in a directory the test has prepared: the engine's data is in its `data`.
+	fn start_in(dir: PathBuf, extra: &[(&'static str, &str)], command: Option<String>) -> Self {
 		let (port, web_port) = free_ports();
-		let dir = scratch();
 		let mut settings = vec![
 			(FAKE_CHILD, "1".to_owned()),
 			("OCTARR_HOST", "127.0.0.1".to_owned()),
@@ -345,7 +352,14 @@ impl Engine {
 			web_port,
 			dir,
 			settings,
+			kept: false,
 		}
+	}
+
+	/// Leaves the engine's directory in place when the engine is gone; the test removes it.
+	fn keep(mut self) -> Self {
+		self.kept = true;
+		self
 	}
 
 	fn url(&self, path: &str) -> String {
@@ -407,7 +421,10 @@ impl Drop for Engine {
 
 		let _ = self.process.kill();
 		let _ = self.process.wait();
-		let _ = std::fs::remove_dir_all(&self.dir);
+
+		if !self.kept {
+			let _ = std::fs::remove_dir_all(&self.dir);
+		}
 	}
 }
 
@@ -676,11 +693,11 @@ async fn proxies_a_page_and_says_who_asked() {
 		format!("OCTARR_PORT={}\n", engine.web_port),
 		"OCTARR_TRUST_PROXY=127.0.0.1,::1\n".to_owned(),
 		format!("OCTARR_DATA_DIR={}\n", data.display()),
+		// Its own file, not the engine's
 		format!(
 			"OCTARR_DATABASE_PATH={}\n",
-			data.join("octarr.db").display()
+			data.join("accounts.db").display()
 		),
-		format!("OCTARR_BACKUP_DIR={}\n", data.join("backups").display()),
 		// The rest of the engine's environment is the child's too
 		format!("OCTARR_WEB_PORT={}\n", engine.web_port),
 	] {
@@ -1295,7 +1312,10 @@ async fn metrics_need_the_token_when_one_is_set() {
 		header(&headers, "content-type"),
 		Some("application/json; charset=utf-8")
 	);
-	assert_eq!(body, "{\"status\":\"ready\",\"checks\":{\"web\":true}}\n");
+	assert_eq!(
+		body,
+		"{\"status\":\"ready\",\"checks\":{\"web\":true,\"database\":true}}\n"
+	);
 	let (_, _, body) = get(&client, &engine.url("/readyz")).await;
 	assert_eq!(body, "ready\n");
 
@@ -1347,6 +1367,8 @@ async fn drains_requests_then_stops_the_web_process_then_exits() {
 			"[engine] SIGTERM received: draining requests, then stopping the web process",
 			"fake-child: SIGTERM",
 			"[engine] web process exited with code 0",
+			"[engine] jobs stopped",
+			"[engine] database closed",
 			"[engine] stopped in ",
 		],
 	);
@@ -1582,6 +1604,444 @@ async fn a_second_signal_hurries_the_shutdown() {
 	hanging.abort();
 }
 
+// ---------- the database and the jobs ----------
+
+/// Where an engine started in `dir` keeps its database.
+fn database_in(dir: &Path) -> PathBuf {
+	dir.join("data").join("octarr.db")
+}
+
+/// A database at `path` as an engine leaves it: every table of the head, cleanly closed.
+async fn engines_database(path: &Path) {
+	std::fs::create_dir_all(
+		path.parent()
+			.unwrap_or_else(|| panic!("{}", path.display())),
+	)
+	.unwrap_or_else(|e| panic!("{e}"));
+
+	let db = Database::open(path, DbOptions::default())
+		.await
+		.unwrap_or_else(|e| panic!("{e}"));
+	db.migrate(&[]).await.unwrap_or_else(|e| panic!("{e}"));
+	db.close().await.unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// Opens a database file directly, beside whatever engine has it open.
+fn sqlite(path: &Path) -> rusqlite::Connection {
+	rusqlite::Connection::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// The names of the tables in the database at `path`, sorted.
+fn tables(path: &Path) -> Vec<String> {
+	let connection = sqlite(path);
+	let mut statement = connection
+		.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+		.unwrap_or_else(|e| panic!("{e}"));
+
+	statement
+		.query_map([], |row| row.get(0))
+		.and_then(Iterator::collect)
+		.unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The size of the file beside the database whose name ends in `suffix`, when there is one.
+fn beside(database: &Path, suffix: &str) -> Option<u64> {
+	let mut path = database.as_os_str().to_owned();
+	path.push(suffix);
+
+	std::fs::metadata(path).ok().map(|file| file.len())
+}
+
+/// Asserts that a boot failed with one line that has every one of `parts`, and that the web
+/// process was never started.
+fn assert_refused_to_boot(code: Option<i32>, output: &str, parts: &[&str]) {
+	assert_eq!(code, Some(1), "{output}");
+	assert_eq!(output.lines().count(), 1, "{output}");
+	assert!(output.starts_with("[engine] "), "{output}");
+
+	for part in parts {
+		assert!(output.contains(part), "no {part:?} in:\n{output}");
+	}
+
+	assert!(!output.contains("fake-child"), "{output}");
+}
+
+#[tokio::test]
+async fn opens_and_migrates_the_database_before_the_web_process_starts() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+
+	let database = database_in(&engine.dir);
+	assert_eq!(
+		tables(&database),
+		["job_leases", "job_runs", "schema_migrations", "settings"]
+	);
+	assert_in_order(
+		&engine.output(),
+		&[
+			&format!(
+				"[engine] database {} open, migrations applied: core 0001_init\n",
+				database.display()
+			),
+			"[engine] jobs scheduled: core/db-maintenance, core/job-runs-prune\n",
+			"fake-child: listening on ",
+		],
+	);
+
+	// Ready means the database answers too, and the details say so
+	let (status, _, body) = send(
+		&client,
+		Request::get(engine.url("/readyz")).header("authorization", format!("Bearer {TOKEN}")),
+		TestBody::empty(),
+	)
+	.await;
+	assert_eq!(
+		(status, body.as_str()),
+		(
+			StatusCode::OK,
+			"{\"status\":\"ready\",\"checks\":{\"web\":true,\"database\":true}}\n"
+		)
+	);
+
+	// Both jobs are known to the metrics before either has run, and nothing runs at boot
+	let metrics = scrape(&client, &engine).await;
+
+	for line in [
+		"octarr_job_running{owner=\"core\",job=\"db-maintenance\"} 0\n",
+		"octarr_job_running{owner=\"core\",job=\"job-runs-prune\"} 0\n",
+	] {
+		assert!(metrics.contains(line), "no {line:?} in:\n{metrics}");
+	}
+	assert!(!metrics.contains("octarr_job_runs_total{"), "{metrics}");
+
+	let size: f64 = metrics
+		.lines()
+		.find_map(|line| line.strip_prefix("octarr_database_size_bytes "))
+		.and_then(|size| size.parse().ok())
+		.unwrap_or_else(|| panic!("no octarr_database_size_bytes in:\n{metrics}"));
+	assert!(size >= 4096.0, "{size}");
+
+	// A second boot finds the schema there and applies nothing
+	engine.signal("TERM");
+	let dir = engine.dir.clone();
+	let (code, output) = engine.keep().wait(Duration::from_secs(10));
+	assert_eq!(code, Some(0), "{output}");
+
+	let engine = Engine::start_in(dir, &[], None);
+	until_ready(&client, &engine).await;
+	assert!(
+		engine.output().contains(&format!(
+			"[engine] database {} open, schema up to date\n",
+			database.display()
+		)),
+		"{}",
+		engine.output()
+	);
+}
+
+#[tokio::test]
+async fn a_database_ahead_of_the_binary_stops_the_boot_before_the_web_process() {
+	let dir = scratch();
+	let database = database_in(&dir);
+	engines_database(&database).await;
+	// What a newer octarr leaves behind: a migration this binary has never heard of
+	sqlite(&database)
+		.execute(
+			"INSERT INTO schema_migrations (owner, version, name, checksum, applied_at)
+				VALUES ('core', 2, 'later', 'unknown', 0)",
+			[],
+		)
+		.unwrap_or_else(|e| panic!("{e}"));
+
+	let engine = Engine::start_in(dir, &[], None);
+	let web_port = engine.web_port;
+	let (code, output) = engine.wait(Duration::from_secs(10));
+
+	assert_refused_to_boot(
+		code,
+		&output,
+		&[
+			&format!("[engine] cannot migrate {}: ", database.display()),
+			"the database has migration 2 of core, but this binary only knows up to 1",
+		],
+	);
+	// Nothing was left listening where the web process would be
+	assert!(
+		std::net::TcpStream::connect(("127.0.0.1", web_port)).is_err(),
+		"{output}"
+	);
+}
+
+#[tokio::test]
+async fn the_apps_own_database_at_the_engines_path_stops_the_boot() {
+	let dir = scratch();
+	let database = database_in(&dir);
+	std::fs::create_dir_all(dir.join("data")).unwrap_or_else(|e| panic!("{e}"));
+	// The app's file from before the engine: the same table name, another shape
+	sqlite(&database)
+		.execute_batch(
+			"CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);
+			CREATE TABLE users (id TEXT PRIMARY KEY);
+			INSERT INTO schema_migrations VALUES ('0001_init', 0);",
+		)
+		.unwrap_or_else(|e| panic!("{e}"));
+
+	let engine = Engine::start_in(dir.clone(), &[], None);
+	let (code, output) = engine.keep().wait(Duration::from_secs(10));
+
+	assert_refused_to_boot(
+		code,
+		&output,
+		&[
+			&format!(
+				"{} holds the tables of the app from when it ran without the engine",
+				database.display()
+			),
+			&format!(
+				"move the file to {}",
+				dir.join("data").join("accounts.db").display()
+			),
+		],
+	);
+	// The file is as it was
+	assert_eq!(tables(&database), ["schema_migrations", "users"]);
+
+	let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_shutdown_stops_the_jobs_then_closes_the_database_after_the_web_process() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+
+	let database = database_in(&engine.dir);
+	let dir = engine.dir.clone();
+	// While the engine runs the database is in WAL mode, with its log beside it
+	assert!(beside(&database, "-wal").is_some(), "{}", engine.output());
+
+	let signalled = Instant::now();
+	engine.signal("TERM");
+	let (code, output) = engine.keep().wait(Duration::from_secs(10));
+	let took = signalled.elapsed();
+
+	assert_eq!(code, Some(0), "{output}");
+	assert_in_order(
+		&output,
+		&[
+			"fake-child: SIGTERM\n",
+			"[engine] web process exited with code 0\n",
+			"[engine] jobs stopped\n",
+			"[engine] database closed\n",
+			"[engine] stopped in ",
+		],
+	);
+	assert!(took < Duration::from_secs(5), "{took:?}");
+
+	// A clean close checkpoints the log into the file and removes it, and the shared memory
+	// with it: the one file is the whole database
+	assert_eq!(beside(&database, "-wal"), None);
+	assert_eq!(beside(&database, "-shm"), None);
+
+	let connection = sqlite(&database);
+	let sound: String = connection
+		.query_row("PRAGMA integrity_check", [], |row| row.get(0))
+		.unwrap_or_else(|e| panic!("{e}"));
+	let migrations: i64 = connection
+		.query_row(
+			"SELECT count(*) FROM schema_migrations WHERE owner = 'core'",
+			[],
+			|row| row.get(0),
+		)
+		.unwrap_or_else(|e| panic!("{e}"));
+	assert_eq!((sound.as_str(), migrations), ("ok", 1));
+	// No job was running, so none left its lease behind
+	let leases: i64 = connection
+		.query_row("SELECT count(*) FROM job_leases", [], |row| row.get(0))
+		.unwrap_or_else(|e| panic!("{e}"));
+	assert_eq!(leases, 0);
+
+	drop(connection);
+	let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn the_web_process_gets_a_database_of_its_own_and_nothing_of_the_engines() {
+	let dir = scratch();
+	let database = dir.join("elsewhere").join("engine.db");
+	let backups = dir.join("copies");
+	let engine = Engine::start_in(
+		dir.clone(),
+		&[
+			("OCTARR_DATABASE_PATH", &database.display().to_string()),
+			("OCTARR_BACKUP_DIR", &backups.display().to_string()),
+			("OCTARR_BACKUP_KEEP", "3"),
+		],
+		None,
+	);
+	let client = client();
+	until_ready(&client, &engine).await;
+
+	// The engine's file is where it was told to be, in a directory it made
+	assert!(database.is_file(), "{}", engine.output());
+
+	let (_, _, env) = get(&client, &engine.url("/env")).await;
+	let line = format!(
+		"OCTARR_DATABASE_PATH={}\n",
+		dir.join("data").join("accounts.db").display()
+	);
+	assert!(env.contains(&line), "no {line:?} in:\n{env}");
+	assert_eq!(env.matches("OCTARR_DATABASE_PATH=").count(), 1, "{env}");
+
+	for engines in [
+		"engine.db",
+		"OCTARR_BACKUP_DIR",
+		"OCTARR_BACKUP_KEEP",
+		"copies",
+	] {
+		assert!(!env.contains(engines), "{engines:?} in:\n{env}");
+	}
+}
+
+#[test]
+fn a_data_directory_that_cannot_be_made_stops_the_boot() {
+	let dir = scratch();
+	let file = dir.join("file");
+	std::fs::write(&file, "in the way").unwrap_or_else(|e| panic!("{e}"));
+	let data = file.join("data");
+
+	let engine = Engine::start_in(
+		dir,
+		&[("OCTARR_DATA_DIR", &data.display().to_string())],
+		None,
+	);
+	let (code, output) = engine.wait(Duration::from_secs(10));
+
+	assert_refused_to_boot(
+		code,
+		&output,
+		&[&format!(
+			"[engine] cannot create the data directory {}: ",
+			data.display()
+		)],
+	);
+}
+
+#[test]
+fn a_data_directory_that_cannot_be_written_stops_the_boot() {
+	use std::os::unix::fs::PermissionsExt as _;
+
+	let dir = scratch();
+	let data = dir.join("data");
+	std::fs::create_dir_all(&data).unwrap_or_else(|e| panic!("{e}"));
+	std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o555))
+		.unwrap_or_else(|e| panic!("{e}"));
+
+	// Whoever may write anywhere (root) can't have a directory closed to them this way
+	if std::fs::write(data.join("probe"), "").is_ok() {
+		let _ = std::fs::remove_dir_all(dir);
+		return;
+	}
+
+	let engine = Engine::start_in(dir, &[], None);
+	let (code, output) = engine.wait(Duration::from_secs(10));
+
+	assert_refused_to_boot(
+		code,
+		&output,
+		&[
+			&format!("[engine] cannot open {}", data.join("octarr.db").display()),
+			&format!("octarr must be able to write to {}\n", data.display()),
+		],
+	);
+}
+
+/// A job that is overdue runs half a minute after the boot, however overdue: the one wait in real
+/// time here that long, for the one proof that a run of the real runner reaches the log, the
+/// metrics and the backup directory.
+#[tokio::test]
+async fn an_overdue_job_runs_and_shows_in_the_log_and_the_metrics() {
+	let dir = scratch();
+	let database = database_in(&dir);
+	engines_database(&database).await;
+	// Both jobs last ran two days ago, for a second and a half
+	sqlite(&database)
+		.execute(
+			"INSERT INTO job_runs (owner, job, started_at, ended_at, duration_ms, outcome)
+				SELECT 'core', job, ended - 1500, ended, 1500, 'succeeded'
+				FROM (SELECT (unixepoch() - 2 * 86400) * 1000 AS ended),
+					(SELECT 'db-maintenance' AS job UNION ALL SELECT 'job-runs-prune')",
+			[],
+		)
+		.unwrap_or_else(|e| panic!("{e}"));
+
+	let engine = Engine::start_in(dir, &[("OCTARR_BACKUP_KEEP", "2")], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+
+	// What the database remembers is in the metrics before anything runs
+	let metrics = scrape(&client, &engine).await;
+
+	for line in [
+		"octarr_job_last_duration_seconds{owner=\"core\",job=\"db-maintenance\"} 1.5\n",
+		"octarr_job_last_duration_seconds{owner=\"core\",job=\"job-runs-prune\"} 1.5\n",
+	] {
+		assert!(metrics.contains(line), "no {line:?} in:\n{metrics}");
+	}
+	assert!(!metrics.contains("octarr_job_runs_total{"), "{metrics}");
+
+	let started = Instant::now();
+	let finished = |output: &str| {
+		output.contains("[engine] job core/db-maintenance succeeded in ")
+			&& output.contains("[engine] job core/job-runs-prune succeeded in ")
+	};
+
+	while !finished(&engine.output()) {
+		assert!(
+			started.elapsed() < Duration::from_secs(50),
+			"the jobs never ran:\n{}",
+			engine.output()
+		);
+		tokio::time::sleep(Duration::from_millis(100)).await;
+	}
+
+	let metrics = scrape(&client, &engine).await;
+
+	for line in [
+		"octarr_job_runs_total{owner=\"core\",job=\"db-maintenance\",outcome=\"succeeded\"} 1\n",
+		"octarr_job_runs_total{owner=\"core\",job=\"job-runs-prune\",outcome=\"succeeded\"} 1\n",
+		"octarr_job_running{owner=\"core\",job=\"db-maintenance\"} 0\n",
+	] {
+		assert!(metrics.contains(line), "no {line:?} in:\n{metrics}");
+	}
+	assert!(
+		!metrics.contains(
+			"octarr_job_last_duration_seconds{owner=\"core\",job=\"db-maintenance\"} 1.5\n"
+		),
+		"{metrics}"
+	);
+
+	// The backup is a database of its own, with what the engine's had
+	let backups: Vec<PathBuf> = std::fs::read_dir(engine.dir.join("data").join("backups"))
+		.unwrap_or_else(|e| panic!("{e}"))
+		.filter_map(|entry| entry.ok().map(|entry| entry.path()))
+		.collect();
+	let [backup] = &backups[..] else {
+		panic!("{backups:?}");
+	};
+	assert!(
+		tables(backup).contains(&"job_runs".to_owned()),
+		"{backup:?}"
+	);
+
+	engine.signal("TERM");
+	let (code, output) = engine.wait(Duration::from_secs(10));
+	assert_eq!(code, Some(0), "{output}");
+}
+
+// ---------- the commands ----------
+
 #[tokio::test]
 async fn healthcheck_exits_with_the_engines_health() {
 	let engine = Engine::start(&[], None);
@@ -1621,6 +2081,7 @@ fn config_check_reports_every_problem_and_serving_refuses_the_same() {
 	let valid = [
 		("OCTARR_WEB_COMMAND", "true".to_owned()),
 		("OCTARR_WEB_DIR", dir.display().to_string()),
+		("OCTARR_DATA_DIR", dir.join("data").display().to_string()),
 	];
 
 	let checked = octarr(&valid)
@@ -1632,6 +2093,8 @@ fn config_check_reports_every_problem_and_serving_refuses_the_same() {
 		checked.stdout.is_empty() && checked.stderr.is_empty(),
 		"{checked:?}"
 	);
+	// It reads the settings and nothing else: no directory, no database
+	assert!(!dir.join("data").exists());
 
 	let invalid = [
 		("OCTARR_PORT", "seventy".to_owned()),
@@ -1641,11 +2104,13 @@ fn config_check_reports_every_problem_and_serving_refuses_the_same() {
 		("OCTARR_WEB_COMMAND", "true".to_owned()),
 		("OCTARR_WEB_DIR", dir.display().to_string()),
 		("OCTARR_WEB_LIVENESS_FAILURES", "0".to_owned()),
+		("OCTARR_BACKUP_KEEP", "none".to_owned()),
 	];
 	let expected = "Invalid configuration:\n\
 		OCTARR_PUBLIC_ORIGIN: \"octarr.example\" is not a URL\n\
 		OCTARR_TRUST_PROXY: \"proxy.lan\" is not an IP address or a network such as 10.0.0.0/24\n\
 		OCTARR_PORT: \"seventy\" is not a port number from 1 to 65535\n\
+		OCTARR_BACKUP_KEEP: \"none\" is not a whole number of at least 1\n\
 		OCTARR_METRICS_TOKEN: must have at least 32 characters\n\
 		OCTARR_WEB_LIVENESS_FAILURES: \"0\" is not a whole number of at least 1\n";
 

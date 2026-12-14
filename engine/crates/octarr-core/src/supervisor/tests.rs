@@ -168,6 +168,8 @@ fn the_child_listens_on_loopback_behind_the_engine() {
 			("OCTARR_WEB_COMMAND", "true"),
 			("OCTARR_TRUST_PROXY", "10.0.0.0/8"),
 			("OCTARR_DATA_DIR", "state"),
+			("OCTARR_DATABASE_PATH", "/var/lib/octarr/engine.db"),
+			("OCTARR_BACKUP_DIR", "/var/backups/octarr"),
 			("OCTARR_METRICS_TOKEN", "0123456789abcdef0123456789abcdef"),
 		]
 		.into_iter()
@@ -191,12 +193,19 @@ fn the_child_listens_on_loopback_behind_the_engine() {
 			("OCTARR_PORT", "8081".to_owned()),
 			("OCTARR_TRUST_PROXY", "127.0.0.1,::1".to_owned()),
 			("OCTARR_DATA_DIR", "/srv/octarr/state".to_owned()),
+			// The app's own file, wherever the engine's database is
 			(
 				"OCTARR_DATABASE_PATH",
-				"/srv/octarr/state/octarr.db".to_owned()
+				"/srv/octarr/state/accounts.db".to_owned()
 			),
-			("OCTARR_BACKUP_DIR", "/srv/octarr/state/backups".to_owned()),
 		]
 	);
-	assert_eq!(WITHHELD, ["OCTARR_METRICS_TOKEN"]);
+	assert_eq!(
+		WITHHELD,
+		[
+			"OCTARR_METRICS_TOKEN",
+			"OCTARR_BACKUP_DIR",
+			"OCTARR_BACKUP_KEEP"
+		]
+	);
 }

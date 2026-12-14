@@ -22,6 +22,8 @@ pub const DEFAULT_PORT: u16 = 7575;
 pub const DEFAULT_WEB_PORT: u16 = 7576;
 /// Far beyond a slow disk or a cold cache: the app answers within a second of starting.
 pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_mins(1);
+/// A week of the daily backups: enough to go back past a bad day or two, on little disk.
+pub const DEFAULT_BACKUPS_KEPT: usize = 7;
 
 /// The web process as the repository and the image lay it out, relative to the working directory:
 /// the image's working directory, the repository root and `engine/`.
@@ -174,6 +176,8 @@ pub struct Storage {
 	pub database_path: PathBuf,
 	/// `OCTARR_BACKUP_DIR`, by default `backups` in the data directory.
 	pub backup_dir: PathBuf,
+	/// `OCTARR_BACKUP_KEEP`: how many of the newest backups stay in the backup directory.
+	pub backups_kept: usize,
 }
 
 /// Who may read `/metrics` and the details of `/readyz`.
@@ -264,7 +268,7 @@ impl Config {
 	pub fn from_env(env: &Env, base: &Path) -> Result<Self, ConfigError> {
 		let mut issues = Vec::new();
 		let http = http(env, &mut issues);
-		let storage = storage(env, base);
+		let storage = storage(env, base, &mut issues);
 		let metrics = metrics(env, &mut issues);
 		let web = web(env, base, http.port, &mut issues);
 
@@ -345,16 +349,21 @@ fn http(env: &Env, issues: &mut Vec<Issue>) -> Http {
 	}
 }
 
-fn storage(env: &Env, base: &Path) -> Storage {
+fn storage(env: &Env, base: &Path, issues: &mut Vec<Issue>) -> Storage {
 	let data_dir = absolute(base, env.get("OCTARR_DATA_DIR").unwrap_or("data"));
 	let within = |name: &str, default: &str| {
 		env.get(name)
 			.map_or_else(|| data_dir.join(default), |path| absolute(base, path))
 	};
+	// At least one: a backup job that keeps nothing would delete what it just made
+	let backups_kept = whole_number(env, "OCTARR_BACKUP_KEEP", 1, issues);
 
 	Storage {
 		database_path: within("OCTARR_DATABASE_PATH", "octarr.db"),
 		backup_dir: within("OCTARR_BACKUP_DIR", "backups"),
+		backups_kept: backups_kept.map_or(DEFAULT_BACKUPS_KEPT, |count| {
+			usize::try_from(count).unwrap_or(usize::MAX)
+		}),
 		data_dir,
 	}
 }

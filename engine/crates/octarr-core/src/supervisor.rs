@@ -48,8 +48,12 @@ pub const KILL_RESERVE: Duration = Duration::from_secs(2);
 const UNREAPED: &str = "the killed web process has not ended; leaving it behind";
 
 /// What the child never gets from the engine's environment: the metrics token guards routes only
-/// the engine answers.
-pub const WITHHELD: [&str; 1] = ["OCTARR_METRICS_TOKEN"];
+/// the engine answers, and the backups are of the engine's database, by the engine.
+pub const WITHHELD: [&str; 3] = [
+	"OCTARR_METRICS_TOKEN",
+	"OCTARR_BACKUP_DIR",
+	"OCTARR_BACKUP_KEEP",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebStatus {
@@ -112,10 +116,17 @@ impl WebMetrics {
 	}
 }
 
+/// The file the web process keeps its accounts in, in the data directory.
+///
+/// Temporary. The app still keeps its accounts in SQLite, and the engine's own database
+/// (`OCTARR_DATABASE_PATH`) is one only the engine opens and migrates, so until the engine takes
+/// over sign-in the app gets a file of its own. This goes away with the app's database.
+pub const WEB_DATABASE: &str = "accounts.db";
+
 /// What the engine sets in the child's environment, on top of its own minus [`WITHHELD`]: the
-/// secret, a plain-HTTP listener on loopback behind the engine, the way back to the engine, and the
-/// storage paths as the engine resolved them, so both processes mean the same files wherever each
-/// one runs.
+/// secret, a plain-HTTP listener on loopback behind the engine, the way back to the engine, the
+/// data directory as the engine resolved it, so both processes mean the same place wherever each
+/// one runs, and the app's own database file in it ([`WEB_DATABASE`]), never the engine's.
 #[must_use]
 pub fn web_environment(config: &Config, secret: &Secret) -> Vec<(&'static str, OsString)> {
 	vec![
@@ -131,11 +142,7 @@ pub fn web_environment(config: &Config, secret: &Secret) -> Vec<(&'static str, O
 		("OCTARR_DATA_DIR", config.storage.data_dir.clone().into()),
 		(
 			"OCTARR_DATABASE_PATH",
-			config.storage.database_path.clone().into(),
-		),
-		(
-			"OCTARR_BACKUP_DIR",
-			config.storage.backup_dir.clone().into(),
+			config.storage.data_dir.join(WEB_DATABASE).into(),
 		),
 	]
 }

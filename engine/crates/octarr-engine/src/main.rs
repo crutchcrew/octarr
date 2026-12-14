@@ -7,7 +7,9 @@
 
 mod boot;
 mod cli;
+mod database;
 mod health;
+mod jobs;
 mod shutdown;
 
 use std::io::Write as _;
@@ -64,7 +66,15 @@ fn block_on(many_threads: bool, work: impl Future<Output = ExitCode>) -> ExitCod
 	};
 
 	match builder.enable_all().build() {
-		Ok(runtime) => runtime.block_on(work),
+		Ok(runtime) => {
+			let code = runtime.block_on(work);
+			// The shutdown has run its steps within their bounds by now. Blocking work that is
+			// still going (the check of a backup's copy nobody waits for any more) must not hold
+			// the exit past them: the database is closed, and a copy left behind is removed by
+			// a later backup.
+			runtime.shutdown_background();
+			code
+		}
 		Err(error) => {
 			log::error(format_args!("cannot start the runtime: {error}"));
 			ExitCode::FAILURE
@@ -88,6 +98,14 @@ fn failed(problem: impl std::fmt::Display) -> ExitCode {
 	ExitCode::FAILURE
 }
 
+/// A boot step that failed once something was open: said once, then what the boot opened so far
+/// is closed, then the process ends.
+async fn failed_after(last: LastSteps, problem: impl std::fmt::Display) -> ExitCode {
+	let code = failed(problem);
+	last.run(LAST_STEPS).await;
+	code
+}
+
 /// What ended the run.
 enum Ending {
 	/// SIGTERM, SIGINT or SIGHUP.
@@ -109,7 +127,7 @@ fn boot_failure(code: i32) -> ExitCode {
 async fn run(config: Config) -> ExitCode {
 	let config = Arc::new(config);
 	// What the shutdown runs last: each boot step that opens something adds how to close it
-	let last = LastSteps::new();
+	let mut last = LastSteps::new();
 
 	// ── Boot. In this order; a step that fails ends the process before the next one runs. ──
 
@@ -125,24 +143,39 @@ async fn run(config: Config) -> ExitCode {
 		Err(problem) => return failed(problem),
 	};
 
-	// 3. (The database opens and migrates here, before anything can ask for it:
-	//    `config.storage.database_path`. Its close goes into `last`.)
+	// 3. The database: opened and migrated before anything can ask for it, and before the web
+	//    process is started, so a database this binary can't use stops the boot with nothing
+	//    running. The head's own migrations run first; each service's set goes in the list, in a
+	//    fixed order. Its close is the last of the last steps.
+	let (db, database_ready) = match database::open(&config.storage, &[], &metrics.registry).await {
+		Ok(opened) => opened,
+		Err(problem) => return failed(problem),
+	};
+	last.add("close the database", database::close(db.clone()));
 
-	// 4. The public listener. Bound before the web process starts, so a taken port stops the boot
+	// 4. The jobs: the head's own, then each service's, in the list. They stop before the
+	//    database closes.
+	let jobs = match jobs::start(&db, &config.storage, &metrics.registry, Vec::new()).await {
+		Ok(jobs) => jobs,
+		Err(problem) => return failed_after(last, problem).await,
+	};
+	last.add("stop the jobs", jobs::stop(jobs));
+
+	// 5. The public listener. Bound before the web process starts, so a taken port stops the boot
 	//    before anything else runs.
 	let listener = match boot::listen(&config.http).await {
 		Ok(listener) => listener,
-		Err(problem) => return failed(problem),
+		Err(problem) => return failed_after(last, problem).await,
 	};
 
-	// 5. The web process, with the secret of this boot
+	// 6. The web process, with the secret of this boot
 	let secret = match boot::secret() {
 		Ok(secret) => secret,
-		Err(problem) => return failed(problem),
+		Err(problem) => return failed_after(last, problem).await,
 	};
 	let mut web = boot::start_web(&config, &secret, metrics.web.clone());
 
-	// 6. Serve. Until the web process answers, pages get the engine's own 503.
+	// 7. Serve. Until the web process answers, pages get the engine's own 503.
 	log::info(format_args!(
 		"listening on http://{} (web process on 127.0.0.1:{})",
 		listener.local_addr().map_or_else(
@@ -157,7 +190,7 @@ async fn run(config: Config) -> ExitCode {
 		metrics,
 		&web,
 		axum::Router::new(),
-		Vec::new(),
+		vec![database_ready],
 	);
 
 	// ── Run, until a signal or until the web process fails before it ever answered. ──
@@ -211,7 +244,7 @@ async fn run(config: Config) -> ExitCode {
 	};
 
 	// 3. The last steps: no request is open and the web process has exited, so what the boot
-	//    opened can close. (The database closes here.)
+	//    opened can close, last opened first: the jobs stop, then the database closes.
 	last.run(LAST_STEPS).await;
 
 	log::info(format_args!(

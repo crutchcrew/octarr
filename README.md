@@ -49,7 +49,8 @@ these of its own:
 
 | Variable                          | Default            | What it does                                                               |
 | --------------------------------- | ------------------ | -------------------------------------------------------------------------- |
-| `OCTARR_BACKUP_DIR`               | `data/backups`     | Folder for database backups                                                |
+| `OCTARR_BACKUP_DIR`               | `data/backups`     | Folder for the daily backups of the engine's database                      |
+| `OCTARR_BACKUP_KEEP`              | `7`                | How many of those backups to keep                                          |
 | `OCTARR_METRICS_TOKEN`            | none               | Bearer token for `/metrics` and the details of `/readyz`, 32 characters up |
 | `OCTARR_WEB_PORT`                 | `7576`             | Loopback port of the web process. Must differ from `OCTARR_PORT`           |
 | `OCTARR_WEB_DIR`                  | the app package    | Folder the web process runs in                                             |
@@ -61,3 +62,6 @@ these of its own:
 
 `OCTARR_SETUP_TOKEN` belongs to the app; the engine passes it on. Without a metrics token there
 are no metrics to read: `/metrics` answers 404.
+
+Behind the engine, `OCTARR_DATABASE_PATH` is the engine's own database. The app keeps its accounts
+in `accounts.db` in the data folder until login moves into the engine.
