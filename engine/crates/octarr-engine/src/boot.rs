@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use octarr_core::auth::{self, Auth, Cost, SetupCode};
+use octarr_core::auth::{self, Auth, Cost, DevServer, SetupCode};
 use octarr_core::config::{Config, Http, Secret};
 use octarr_core::db::Database;
 use octarr_core::log;
@@ -116,11 +116,12 @@ pub async fn auth(config: &Config, db: &Database, secret: &Secret) -> Result<Aut
 			secret: secret.clone(),
 			setup_code,
 			cost: Cost::default(),
-			// A development server names a file by its real path, whatever links lead to it
 			web_dev: config.web.dev.then(|| {
-				let dir = &config.web.dir;
-
-				dir.canonicalize().unwrap_or_else(|_| dir.clone())
+				DevServer::new(
+					config.web.dir.clone(),
+					config.storage.database_path.clone(),
+					config.storage.backup_dir.clone(),
+				)
 			}),
 		},
 	)

@@ -131,7 +131,7 @@ async fn child_routes(request: Request<Incoming>) -> Result<Response<TestBody>, 
 		.or_else(|| path.strip_prefix("/@id/"))
 		.or_else(|| {
 			path.strip_prefix("/")
-				.filter(|file| file.starts_with("node_modules/"))
+				.filter(|file| file.starts_with("node_modules/") || file.starts_with("src/"))
 		});
 
 	if let Some(file) = named {
@@ -2264,6 +2264,9 @@ async fn a_development_server_gives_a_signed_out_visitor_its_modules_and_no_othe
 	std::fs::create_dir_all(dir.join("data").join("backups")).unwrap_or_else(|e| panic!("{e}"));
 	std::fs::write(&module, "export default 1\n").unwrap_or_else(|e| panic!("{e}"));
 	std::fs::write(&backup, "SQLite format 3\0 of a backup").unwrap_or_else(|e| panic!("{e}"));
+	// What a package holds besides its source
+	std::fs::write(dir.join("package.json"), "{}\n").unwrap_or_else(|e| panic!("{e}"));
+	std::fs::write(dir.join("data").join("notes.txt"), "notes\n").unwrap_or_else(|e| panic!("{e}"));
 	// A workspace links its own packages where their modules are looked for
 	std::fs::create_dir_all(dir.join("node_modules")).unwrap_or_else(|e| panic!("{e}"));
 	std::os::unix::fs::symlink(&dir, dir.join("node_modules").join("app"))
@@ -2280,9 +2283,21 @@ async fn a_development_server_gives_a_signed_out_visitor_its_modules_and_no_othe
 	// The write-ahead log is there while the engine runs, and holds the account just made
 	assert!(Path::new(&format!("{}-wal", database.display())).is_file());
 
-	// The sign-in page's own modules come without a session
-	let (status, body) = raw_get(&engine, &served(&module), None).await;
-	assert_eq!((status, body.as_str()), (200, "export default 1\n"));
+	// The sign-in page's own modules come without a session, by each name they have
+	for target in [
+		served(&module),
+		"/src/page.js".to_owned(),
+		"/@id/src/page.js".to_owned(),
+		"/node_modules/app/src/page.js?v=1".to_owned(),
+	] {
+		let (status, body) = raw_get(&engine, &target, None).await;
+
+		assert_eq!(
+			(status, body.as_str()),
+			(200, "export default 1\n"),
+			"{target}"
+		);
+	}
 
 	// The database, its log and a backup do not, whatever is put after the name
 	for target in [
@@ -2306,6 +2321,14 @@ async fn a_development_server_gives_a_signed_out_visitor_its_modules_and_no_othe
 			dir.display()
 		),
 		"/node_modules/app/data/octarr.db".to_owned(),
+		// Nor a file of the package that is neither its source nor a dependency, by any of
+		// those names
+		"/@id/package.json?import&raw".to_owned(),
+		"/@id/data/notes.txt?import&raw".to_owned(),
+		"/@id/log".to_owned(),
+		"/node_modules/app/package.json".to_owned(),
+		format!("/@fs{}/package.json", dir.display()),
+		format!("/@fs{}/node_modules/app/data/notes.txt", dir.display()),
 	] {
 		let (status, body) = raw_get(&engine, &target, None).await;
 
@@ -2345,6 +2368,103 @@ async fn a_development_server_gives_a_signed_out_visitor_its_modules_and_no_othe
 			"{target}: {:?}",
 			body.get(..32)
 		);
+	}
+}
+
+#[tokio::test]
+async fn a_development_server_keeps_the_database_whatever_it_is_called() {
+	// A database among the source files and under a name of its own, as the settings allow
+	let dir = scratch().canonicalize().unwrap_or_else(|e| panic!("{e}"));
+	let source = dir.join("src");
+	let database = source.join("state.sqlite");
+	let backups = source.join("kept");
+	std::fs::create_dir_all(&backups).unwrap_or_else(|e| panic!("{e}"));
+	std::fs::write(source.join("page.js"), "export default 1\n").unwrap_or_else(|e| panic!("{e}"));
+	std::fs::write(backups.join("monday.copy"), "SQLite format 3\0 of a backup")
+		.unwrap_or_else(|e| panic!("{e}"));
+
+	let engine = Engine::start_in(
+		dir.clone(),
+		&[
+			("OCTARR_WEB_DEV", "1"),
+			("OCTARR_DATABASE_PATH", &database.display().to_string()),
+			("OCTARR_BACKUP_DIR", &backups.display().to_string()),
+		],
+		None,
+	);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let session = engine.session().map(str::to_owned);
+
+	assert!(database.is_file());
+	assert!(source.join("state.sqlite-wal").is_file());
+
+	// A module beside them still comes without a session
+	let (status, body) = raw_get(&engine, "/src/page.js", None).await;
+	assert_eq!((status, body.as_str()), (200, "export default 1\n"));
+
+	for target in [
+		"/src/state.sqlite".to_owned(),
+		"/src/state.sqlite-wal".to_owned(),
+		"/src/state.sqlite-shm".to_owned(),
+		"/src/kept/monday.copy".to_owned(),
+		"/@id/src/state.sqlite?import&raw".to_owned(),
+		"/@id/src/kept/monday.copy?import&raw".to_owned(),
+		format!("/@fs{}", database.display()),
+		format!("/@fs{}-wal", database.display()),
+		format!("/@fs{}/monday.copy", backups.display()),
+	] {
+		let (status, body) = raw_get(&engine, &target, None).await;
+
+		assert_eq!(
+			(status, body.get(..16).unwrap_or(&body)),
+			(303, ""),
+			"{target}"
+		);
+	}
+
+	// This web process would have handed the file over: signed in, the request reaches it
+	let (status, body) = raw_get(&engine, "/src/state.sqlite", session.as_deref()).await;
+	assert_eq!(status, 200);
+	assert!(
+		body.starts_with("SQLite format 3\0"),
+		"{:?}",
+		body.get(..32)
+	);
+}
+
+#[tokio::test]
+async fn escapes_that_spell_no_text_never_reach_the_web_process() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let session = engine.session().map(str::to_owned);
+
+	// Escapes that do spell text pass as they are
+	let (status, plain) = raw_get(&engine, "/echo?caf%C3%A9", session.as_deref()).await;
+	assert_eq!(status, 200);
+	assert!(plain.starts_with("GET /echo?caf%C3%A9\n"), "{plain}");
+
+	for target in [
+		// Among the built assets, which pass without a session
+		"/_astro/%C0%AE%C0%AE/echo",
+		"/_astro/main%FF.css",
+		"/_astro/%ED%A0%80",
+		// A page only a signed-in visitor gets
+		"/settings/%C3",
+		"/settings/account%80",
+		"/echo/%E2%82",
+	] {
+		for cookie in [None, session.as_deref()] {
+			let (status, body) = raw_get(&engine, target, cookie).await;
+
+			// The engine's own answer, not the web process's and not a way to the sign-in page
+			assert_eq!(
+				(status, body.as_str()),
+				(400, "Bad request\n"),
+				"{target} with {cookie:?}"
+			);
+		}
 	}
 }
 

@@ -23,7 +23,10 @@
 ///   `-._~!'()*`), which the router decodes: `%2e%2e` is a dot segment and `/%6cogin` the sign-in
 ///   page;
 /// - an escaped slash or backslash, an escaped `%` (decoded once here, it would be decoded again
-///   there) and an escaped control character.
+///   there) and an escaped control character;
+/// - escapes that don't spell UTF-8 (an overlong form, a lone continuation byte, a surrogate, a
+///   sequence cut short): the web process can't decode those, and refuses the request itself only
+///   after the gate has classed it.
 ///
 /// What is left to escape is what a path can't hold as it is: a space, the characters outside
 /// ASCII and the few that would end the path (`?`, `#`).
@@ -54,34 +57,37 @@ pub fn page_of(path: &str) -> &str {
 }
 
 fn is_canonical_segment(segment: &str) -> bool {
-	if matches!(segment, "" | "." | "..") {
-		return false;
-	}
+	!matches!(segment, "" | "." | "..")
+		&& !segment
+			.bytes()
+			.any(|byte| byte == b'\\' || byte == b' ' || byte.is_ascii_control())
+		&& decode(segment, reads_the_same_plain).is_some()
+}
 
-	let mut bytes = segment.bytes();
+/// What `text` says with its escapes read. `None` when a `%` starts no escape, when an escape
+/// spells a byte that `refused` names, and when what the escapes spell is not UTF-8: the bytes
+/// are checked as a whole, the way the web process decodes them.
+pub(super) fn decode(text: &str, refused: impl Fn(u8) -> bool) -> Option<String> {
+	let mut bytes = text.bytes();
+	let mut decoded = Vec::with_capacity(text.len());
 
 	while let Some(byte) = bytes.next() {
-		let plain = match byte {
-			b'%' => {
-				let (Some(high), Some(low)) = (
-					bytes.next().and_then(hex_digit),
-					bytes.next().and_then(hex_digit),
-				) else {
-					return false;
-				};
+		if byte == b'%' {
+			let high = bytes.next().and_then(hex_digit)?;
+			let low = bytes.next().and_then(hex_digit)?;
+			let escaped = high << 4 | low;
 
-				!reads_the_same_plain(high << 4 | low)
+			if refused(escaped) {
+				return None;
 			}
-			b'\\' => false,
-			_ => !byte.is_ascii_control() && byte != b' ',
-		};
 
-		if !plain {
-			return false;
+			decoded.push(escaped);
+		} else {
+			decoded.push(byte);
 		}
 	}
 
-	true
+	String::from_utf8(decoded).ok()
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -162,8 +168,49 @@ mod tests {
 			// The reserved characters keep their meaning apart when escaped, and the router
 			// leaves them escaped
 			"/a%3Bb%3Dc%26d%2Be%24f%2Cg%40h%3Ai",
+			// Two, three and four bytes of one character, and the last of each length
+			"/%C2%A9",
+			"/%E2%82%AC",
+			"/%F0%9F%98%80",
+			"/%DF%BF/%EF%BF%BF/%F4%8F%BF%BF",
 		] {
 			assert!(is_canonical(path), "{path}");
+		}
+	}
+
+	#[test]
+	fn escapes_that_spell_no_text_are_refused() {
+		for path in [
+			// More bytes than the character needs: a dot, a slash and a NUL in disguise
+			"/_astro/%C0%AE%C0%AE/settings/account",
+			"/%C0%AF",
+			"/%E0%80%AF",
+			"/%F0%80%80%AF",
+			"/%C0%80",
+			"/%C1%BF",
+			// A continuation byte with nothing before it, and a first byte with nothing after
+			"/%80",
+			"/%BF",
+			"/settings/%C3",
+			"/%E2%82",
+			"/%F0%9F%98",
+			"/%C3/%A9",
+			"/caf%C3%A9%A9",
+			// A first byte followed by something else
+			"/%C3%28",
+			"/%E2%28%A1",
+			// Half of a pair that only UTF-16 has
+			"/%ED%A0%80",
+			"/%ED%BF%BF",
+			"/%ED%A0%BD%ED%B8%80",
+			// Bytes no character starts with, and past the last one there is
+			"/%FF",
+			"/%FE",
+			"/%F8%88%80%80%80",
+			"/%F4%90%80%80",
+			"/%F5%80%80%80",
+		] {
+			assert!(!is_canonical(path), "{path}");
 		}
 	}
 

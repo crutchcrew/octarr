@@ -91,6 +91,28 @@ test.describe('paths', () => {
 		}
 	})
 
+	test('a path whose escapes spell no text is refused before it is an asset or a page', async ({
+		page,
+	}) => {
+		await page.goto('/login')
+
+		const { origin } = new URL(page.url())
+
+		// An overlong dot, a byte no character starts with, and a sequence cut short: under the
+		// assets, which pass signed out, and under a page, which sends a visitor to sign in
+		const targets = ['/_astro/%C0%AE%C0%AE/', '/_astro/main%FF.css', '/settings/%C3']
+
+		const answers = await Promise.all(targets.map(async (target) => rawGet(origin, target, '')))
+
+		for (const [index, answer] of answers.entries()) {
+			const target = targets[index] ?? ''
+
+			expect(answer, target).toContain('HTTP/1.1 400 Bad Request')
+			expect(answer.toLowerCase(), target).toContain('cache-control: private, no-store')
+			expect(answer.endsWith('\r\n\r\nBad request\n'), target).toBe(true)
+		}
+	})
+
 	test('a built asset is still there for a visitor who is not signed in', async ({ page }) => {
 		await page.goto('/login')
 

@@ -10,8 +10,8 @@ use super::*;
 use crate::auth::Options;
 use crate::auth::sessions::{SESSION_TTL_MS, TOUCH_AFTER_MS};
 use crate::auth::testing::{
-	Answer, ENGINE_SECRET, HOST, Site, WEB_CACHE, get, internal, ok, options, options_with, post,
-	session_cookie, site_with,
+	Answer, Checkout, ENGINE_SECRET, HOST, Site, WEB_CACHE, get, internal, ok, options,
+	options_with, post, session_cookie, site_with,
 };
 
 const NO_STORE: &str = "private, no-store";
@@ -338,6 +338,34 @@ async fn a_signed_in_visitor_has_no_business_on_the_sign_in_page() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn where_the_sign_in_page_sends_a_visitor_is_a_path_the_gate_takes() {
+	let (site, token) = set_up().await;
+	let cookie = session_cookie(&token);
+
+	for next in [
+		// Each is a path of this site, and one the gate refuses when it is asked for
+		"%2F%252e%2F%252fevil.example",
+		"%2Fsettings%2F%2Faccount",
+		"%2F%2573etup",
+		"%2Fsettings%2F%25C0%25AE",
+		"%2Fa%2F.%2Fb%2F%2F",
+	] {
+		let path = format!("/login?next={next}");
+		let answer = site.send(get(&path).header("cookie", &cookie)).await;
+		let to = answer.location().unwrap_or_default().to_owned();
+		let there = site.send(get(&to).header("cookie", &cookie)).await;
+
+		assert_eq!(answer.status, StatusCode::SEE_OTHER, "{path}");
+		assert_ne!(
+			there.status,
+			StatusCode::BAD_REQUEST,
+			"{path} leads to {to}"
+		);
+		assert_eq!(to, "/", "{path}");
+	}
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_cookie_that_opens_no_session_is_a_signed_out_visitor() {
 	let (site, token) = set_up().await;
 	let other_cookie = format!("other=1; {}", session_cookie(&token));
@@ -598,10 +626,10 @@ async fn an_asset_request_does_not_touch_the_session() {
 	assert_eq!(user(&asset), None);
 }
 
-/// A site whose web process is a development server that runs in `web_dir`.
-async fn dev_site(web_dir: &str) -> Site {
+/// A site whose web process is the development server of `checkout`.
+async fn dev_site(checkout: &Checkout) -> Site {
 	site_with(Options {
-		web_dev: Some(web_dir.into()),
+		web_dev: Some(checkout.dev()),
 		..options()
 	})
 	.await
@@ -609,24 +637,26 @@ async fn dev_site(web_dir: &str) -> Site {
 
 #[tokio::test(start_paused = true)]
 async fn a_development_servers_modules_are_open_only_when_it_is_one() {
+	let checkout = Checkout::new();
 	let built = site().await;
-	let dev = dev_site("/srv/octarr/packages/app").await;
+	let dev = dev_site(&checkout).await;
 
 	for path in [
-		"/@vite/client",
-		"/@id/astro:scripts/page.js",
-		"/@vite-plugin-checker-runtime",
-		"/@fs/srv/octarr/packages/ui/src/theme.css",
-		"/@fs/srv/octarr/packages/app/src/main.css",
-		"/@fs/srv/octarr/node_modules/.bun/astro@7.5.1/node_modules/astro/dist/runtime/client/idle.js",
-		"/src/pages/login.astro?astro&type=script&index=0&lang.ts",
-		"/node_modules/.vite/deps/x.js",
+		"/@vite/client".to_owned(),
+		"/@id/__x00__astro:toolbar:internal".to_owned(),
+		"/@id/astro/runtime/client/dev-toolbar/entrypoint.js".to_owned(),
+		"/src/main.css".to_owned(),
+		"/src/lib/passkey-json.ts?astro&type=script&index=0&lang.ts".to_owned(),
+		"/node_modules/.vite/deps/valibot.js?v=ea17c6d2".to_owned(),
+		checkout.placed("packages/ui/src/components/field/field.astro"),
+		checkout
+			.placed("node_modules/.bun/astro@7.5.1/node_modules/astro/dist/runtime/client/idle.js"),
 	] {
-		let answer = dev.send(get(path)).await;
+		let answer = dev.send(get(&path)).await;
 
 		assert_eq!(answer.status, StatusCode::OK, "{path}");
 		assert_eq!(answer.header("cache-control"), Some(WEB_CACHE), "{path}");
-		sent_to(&built.send(get(path)).await, "/setup");
+		sent_to(&built.send(get(&path)).await, "/setup");
 	}
 
 	sent_to(&dev.send(get("/settings/account")).await, "/setup");
@@ -634,50 +664,43 @@ async fn a_development_servers_modules_are_open_only_when_it_is_one() {
 
 #[tokio::test(start_paused = true)]
 async fn a_development_server_hands_a_signed_out_visitor_no_file_that_is_not_source() {
-	// A checkout under a folder named like a source directory: that makes nothing in it source
-	let dev = dev_site("/home/dev/src/octarr/packages/app").await;
+	let checkout = Checkout::new();
+	let dev = dev_site(&checkout).await;
 	let token = dev.bench.set_up().await.token;
 	let not_source = [
-		// The database, its write-ahead log and a backup, where `bun run dev` keeps them
-		"/@fs/home/dev/src/octarr/packages/app/data/octarr.db",
-		"/@fs/home/dev/src/octarr/packages/app/data/octarr.db-wal",
-		"/@fs/home/dev/src/octarr/packages/app/data/octarr.db-shm",
-		"/@fs/home/dev/src/octarr/packages/app/data/backups/octarr-20260101T000000Z.db",
-		// Asked for the way a module asks for a file's text
-		"/@fs/home/dev/src/octarr/packages/app/data/octarr.db?raw",
-		"/@fs/home/dev/src/octarr/packages/app/data/octarr.db?import&raw",
-		// By the names the server reads a file for besides: a module's, tried as a path under
-		// the directory it runs in, and the workspace's own package, linked where modules are
-		"/@id/data/octarr.db?import&raw",
-		"/@id/data/octarr.db-wal?import&raw",
-		"/@id/data/backups/octarr-20260101T000000Z.db?import&raw",
-		"/@id/@octarr/app/data/octarr.db?import&raw",
-		"/node_modules/@octarr/app/data/octarr.db",
-		"/@fs/home/dev/src/octarr/node_modules/@octarr/app/data/octarr.db",
-		"/@fs/home/dev/src/octarr/node_modules/@octarr/app/data/octarr.db-wal",
-		"/@fs/home/dev/src/octarr/node_modules/@octarr/app/data/backups/octarr-20260101T000000Z.db",
-		// A copy the backup job has not finished, one an operator kept, and a disk that reads
-		// the name in any case
-		"/src/.octarr-20260101T000000Z.db.0123456789abcdef.tmp",
-		"/src/before-upgrade.db.bak",
-		"/src/OCTARR.DB",
-		"/src/octarr.Db-WAL",
-		"/src/octarr.db/",
-		"/src/octarr.db%23x",
-		// Elsewhere in the workspace, and outside it
-		"/@fs/home/dev/src/octarr/.env",
-		"/@fs/home/dev/src/octarr/.git/config",
-		"/@fs/home/dev/src/octarr/packages/app/package.json",
-		"/@fs/home/dev/src/other/notes.txt",
-		"/@fs/home/dev/.ssh/id_ed25519",
-		"/@fs/etc/passwd",
-		// A file that is only named like a source directory
-		"/@fs/home/dev/src/octarr/packages/app/src",
-		"/@fs/home/dev/src/octarr/packages/app/data/node_modules",
-		"/@fs/",
+		// The database, its write-ahead log and a backup, where `bun run dev` keeps them, by
+		// their place on the disk and asked for the way a module asks for a file's text
+		checkout.placed("packages/app/data/octarr.db"),
+		checkout.placed("packages/app/data/octarr.db-wal"),
+		checkout.placed("packages/app/data/octarr.db-shm"),
+		checkout.placed("packages/app/data/backups/octarr-2026-01-01T00-00-00Z.db"),
+		checkout.placed("packages/app/data/octarr.db?raw"),
+		checkout.placed("packages/app/data/octarr.db?import&raw"),
+		// By a module's name, tried as a path under the directory the server runs in, and
+		// through the link a workspace makes to its own package where modules are
+		"/@id/data/octarr.db?import&raw".to_owned(),
+		"/@id/data/backups/octarr-2026-01-01T00-00-00Z.db?import&raw".to_owned(),
+		"/node_modules/app/data/octarr.db".to_owned(),
+		checkout.placed("node_modules/@octarr/app/data/octarr.db-wal"),
+		// A file of the package that is neither its source nor a dependency
+		"/@id/package.json?import&raw".to_owned(),
+		"/@id/astro.config.ts?import&raw".to_owned(),
+		"/@id/data/notes.txt?import&raw".to_owned(),
+		"/node_modules/app/package.json".to_owned(),
+		"/node_modules/@octarr/ui/package.json?import&raw".to_owned(),
+		checkout.placed("packages/app/package.json"),
+		checkout.placed(".env"),
+		// A name like one of the server's own
+		"/@id/__x00__package.json?import&raw".to_owned(),
+		"/@vite/package.json?import&raw".to_owned(),
+		"/@vite-plugin-checker-runtime".to_owned(),
+		// Elsewhere on the machine
+		checkout.placed_beside("other/notes.txt"),
+		"/@fs/etc/passwd".to_owned(),
+		"/@fs/".to_owned(),
 	];
 
-	for path in not_source {
+	for path in &not_source {
 		let answer = dev.send(get(path)).await;
 
 		assert_eq!(answer.status, StatusCode::SEE_OTHER, "{path}: {answer:?}");
@@ -690,26 +713,10 @@ async fn a_development_server_hands_a_signed_out_visitor_no_file_that_is_not_sou
 		assert_eq!(answer.seen(), None, "{path}");
 	}
 
-	// What the sign-in page is made of still loads
-	for path in [
-		"/@fs/home/dev/src/octarr/packages/app/src/main.css",
-		"/@fs/home/dev/src/octarr/packages/ui/src/components/field/field.astro?astro&type=script&index=0&lang.ts",
-		"/@fs/home/dev/src/octarr/node_modules/.bun/astro@7.5.1/node_modules/astro/dist/runtime/client/idle.js",
-		"/@fs/home/dev/src/octarr/packages/app/node_modules/.vite/deps/x.js",
-		"/@id/astro/runtime/client/dev-toolbar/entrypoint.js",
-		"/@id/__x00__astro:toolbar:internal",
-		"/node_modules/.vite/deps/valibot.js?v=ea17c6d2",
-		// Named like a database only as far as a letter
-		"/node_modules/.vite/deps/client.dbus.js",
-		"/src/lib/passkey-json.ts",
-	] {
-		assert_eq!(dev.send(get(path)).await.status, StatusCode::OK, "{path}");
-	}
-
 	// Signed in, the request goes on like any page's: the development server's own rules decide
 	let own = dev
 		.send(
-			get("/@fs/home/dev/src/octarr/packages/app/data/octarr.db")
+			get(&checkout.placed("packages/app/data/octarr.db"))
 				.header("cookie", session_cookie(&token)),
 		)
 		.await;

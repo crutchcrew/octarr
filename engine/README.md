@@ -184,19 +184,38 @@ asset to one and a page to the other. The gate takes only a path both read alike
 segment, no backslash, no control character, and no escape of a character that reads the same
 unescaped (a letter, a digit, one of `-._~!'()*`), of a slash, a backslash, a percent sign or a
 control character. What has to be escaped still may be: a space, `?`, `#`, anything outside
-ASCII. One slash at the end names the same page to both, so `/login/` is `/login` to the gate.
+ASCII, as long as the escapes spell UTF-8: an overlong form, a lone continuation byte, a
+surrogate or a sequence cut short is refused. One slash at the end names the same page to both,
+so `/login/` is `/login` to the gate. Where a sign-in leads (`next`) passes the same check, and
+is the home page when it fails it.
 
 Built assets (`/_astro/`) pass without a session: the sign-in page needs them, and they hold
-nothing private. With `OCTARR_WEB_DEV=1` the paths a development server serves its modules from
-(`/@vite/`, `/@id/`, `/@vite-plugin-`, `/src/`, `/node_modules/`) pass the same way. `/@fs/`,
-where it serves any file of the workspace by its place on the disk, passes only for a file in a
-`src` or `node_modules` directory below the workspace. Nothing named like a database (`.db`,
-`.db-wal`, `.db-shm`, a backup) passes under any of them: the database and its backups are in
-the development server's directory by default, and it would hand them over. That still opens
-the source tree to whoever reaches the port, so the engine refuses to start with the switch
-unless `OCTARR_HOST` is a loopback address, `OCTARR_TRUST_PROXY` is unset and
+nothing private. With `OCTARR_WEB_DEV=1` a development server's modules pass the same way, and
+nothing else it would serve (`crates/octarr-core/src/auth/dev.rs`). A development server reads
+any file it is asked for: by its place on the disk (`/@fs/`), by a module's name tried as a path
+under the directory it runs in (`/@id/`), by a path under that directory, and through whatever
+links lead there. So a signed-out request passes only when it is
+
+- one of three modules the pages ask for by a name of the server's own, matched whole:
+  `/@vite/client`, `/@id/__x00__astro:toolbar:internal` and
+  `/@id/astro/runtime/client/dev-toolbar/entrypoint.js`; or
+- under `/@fs/`, `/@id/`, `/src/` or `/node_modules/`, and the file it names is there and is, as
+  the disk resolves it, in a `src` or `node_modules` directory. The directories count from the
+  file up to the first one the server's own directory is in, so a checkout under `~/src` makes
+  nothing source, and a link from `node_modules` to a package counts for where it leads.
+
+The database is never such a file: not the one at `OCTARR_DATABASE_PATH`, not what SQLite keeps
+beside it (`-wal`, `-shm`, `-journal`), nothing in `OCTARR_BACKUP_DIR`, whatever they are called
+and by whatever link or second name they are reached, and no other file named like a database
+(`.db`). An escape of `;?:@&=+$,#` in such a path is refused too: the server's handlers
+disagree on which file it names.
+
+That still opens the source tree to whoever reaches the port, so the engine refuses to start
+with the switch unless `OCTARR_HOST` is a loopback address, `OCTARR_TRUST_PROXY` is unset and
 `OCTARR_WEB_COMMAND` is a command of your own, not the built app's. The development server's own
-port has none of these rules: it is on loopback, for the engine.
+port has none of these rules: it is on loopback, for the engine. An upgrade of Astro or Vite
+that changes what the sign-in page asks for by name shows as a module missing on that page,
+signed out: add the name to the list in `dev.rs`.
 
 Everything else leaves with `Cache-Control: private, no-store`. For a signed-in request the engine
 adds `X-Octarr-User` on the way to the web process: the user's id, username and role as JSON, in

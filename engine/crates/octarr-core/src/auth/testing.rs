@@ -1,6 +1,6 @@
 //! What the tests of this module share.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
@@ -18,7 +18,9 @@ use sha2::{Digest as _, Sha256};
 
 use super::password::tests::CHEAP;
 use super::webauthn::{AuthenticationBody, RegistrationBody, RelyingParty, relying_party};
-use super::{Auth, Client, Clock, Opened, Options, Role, Session, SetupCode, sessions, users};
+use super::{
+	Auth, Client, Clock, DevServer, Opened, Options, Role, Session, SetupCode, sessions, users,
+};
 use crate::config::{Config, Env, Secret};
 pub(crate) use crate::db::testing::{TempDir, ok};
 use crate::db::{Database, DbError};
@@ -89,13 +91,125 @@ pub(crate) fn options_with(settings: &[(&str, &str)]) -> Options {
 	Options {
 		public_origin: config.http.public_origin,
 		trust_proxy: config.http.trust_proxy,
-		web_dev: config.web.dev.then_some(config.web.dir),
+		web_dev: config.web.dev.then(|| {
+			DevServer::new(
+				config.web.dir,
+				config.storage.database_path,
+				config.storage.backup_dir,
+			)
+		}),
 		..options()
 	}
 }
 
 pub(crate) async fn bench() -> Bench {
 	bench_with(options()).await
+}
+
+/// A checkout on the disk as a development server finds one: a workspace under a folder named
+/// like a source directory, with the app package it runs in, the package that one depends on,
+/// and what an engine keeps beside them by default.
+pub(crate) struct Checkout {
+	_dir: TempDir,
+	/// The folder the checkout is in, as the disk names it.
+	outside: PathBuf,
+	/// The workspace.
+	pub root: PathBuf,
+	/// The app package, where the development server runs.
+	pub app: PathBuf,
+}
+
+impl Checkout {
+	pub(crate) fn new() -> Self {
+		let dir = TempDir::new();
+		let outside = ok(dir.path().canonicalize()).join("src");
+		let root = outside.join("octarr");
+		let app = root.join("packages").join("app");
+		let checkout = Self {
+			_dir: dir,
+			outside,
+			root,
+			app,
+		};
+
+		for file in [
+			"package.json",
+			".env",
+			"node_modules/.bun/astro@7.5.1/node_modules/astro/dist/runtime/client/idle.js",
+			"packages/ui/package.json",
+			"packages/ui/src/components/field/field.astro",
+			"packages/app/package.json",
+			"packages/app/astro.config.ts",
+			"packages/app/README.md",
+			"packages/app/src/main.css",
+			"packages/app/src/lib/passkey-json.ts",
+			"packages/app/node_modules/.vite/deps/valibot.js",
+			"packages/app/data/octarr.db",
+			"packages/app/data/octarr.db-wal",
+			"packages/app/data/octarr.db-shm",
+			"packages/app/data/backups/octarr-2026-01-01T00-00-00Z.db",
+			"packages/app/data/notes.txt",
+			// Beside the workspace, under the same folder
+			"../other/notes.txt",
+		] {
+			checkout.write(file);
+		}
+
+		// The package the app depends on, linked where its modules are looked for, and the app
+		// linked there too, as a workspace does with every package it has
+		checkout.link("../../../ui", "packages/app/node_modules/@octarr/ui");
+		checkout.link("../../packages/app", "node_modules/@octarr/app");
+		checkout.link("..", "packages/app/node_modules/app");
+
+		checkout
+	}
+
+	/// Writes a file at `file` under the workspace.
+	pub(crate) fn write(&self, file: &str) {
+		let path = self.root.join(file);
+
+		if let Some(parent) = path.parent() {
+			ok(std::fs::create_dir_all(parent));
+		}
+
+		ok(std::fs::write(path, format!("what {file} holds\n")));
+	}
+
+	/// Makes `at`, under the workspace, a link that leads to `to`.
+	pub(crate) fn link(&self, to: &str, at: &str) {
+		let path = self.root.join(at);
+
+		if let Some(parent) = path.parent() {
+			ok(std::fs::create_dir_all(parent));
+		}
+
+		ok(std::os::unix::fs::symlink(to, path));
+	}
+
+	/// The development server of the checkout, beside an engine with its default settings.
+	pub(crate) fn dev(&self) -> DevServer {
+		self.dev_keeping("data/octarr.db", "data/backups")
+	}
+
+	/// The development server beside an engine that keeps its database and its backups at these
+	/// places under the app package.
+	pub(crate) fn dev_keeping(&self, database: &str, backups: &str) -> DevServer {
+		DevServer::new(
+			self.app.clone(),
+			self.app.join(database),
+			self.app.join(backups),
+		)
+	}
+
+	/// The path a development server serves `file` of the workspace at by its place on the disk.
+	pub(crate) fn placed(&self, file: &str) -> String {
+		format!("/@fs{}", self.root.join(file).display())
+	}
+
+	/// The same for a file beside the workspace, in the folder the checkout is in.
+	pub(crate) fn placed_beside(&self, file: &str) -> String {
+		format!("/@fs{}", self.outside.join(file).display())
+	}
 }
 
 pub(crate) async fn bench_with(options: Options) -> Bench {

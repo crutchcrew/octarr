@@ -4,12 +4,14 @@ use std::fmt::Write as _;
 
 use url::Url;
 
+use super::canonical::is_canonical;
+
 // Any origin works: it only lets the URL parser resolve a path
 const ORIGIN: &str = "http://octarr.invalid";
 
 /// The path to return to after signing in, from the `next` query parameter. Anything that could
 /// leave the site (another origin, a scheme-relative path, control characters) becomes the home
-/// page.
+/// page, and so does a path the gate would refuse: a sign-in must not end on its 400.
 #[must_use]
 pub fn safe_next_path(value: Option<&str>) -> String {
 	resolved(value).unwrap_or_else(|| "/".to_owned())
@@ -31,6 +33,12 @@ fn resolved(value: Option<&str>) -> Option<String> {
 	// Dot segments can leave a scheme-relative path behind: `/.//evil.example` becomes
 	// `//evil.example`
 	if url.origin() != base.origin() || url.path().starts_with("//") {
+		return None;
+	}
+
+	// Resolving tidies the dot segments away and nothing else: what is left can still hold an
+	// escaped slash, an empty segment or an escape the gate takes for another spelling
+	if !is_canonical(url.path()) {
 		return None;
 	}
 
@@ -102,11 +110,34 @@ mod tests {
 	}
 
 	#[test]
-	fn keeps_an_encoded_slash_encoded_so_it_stays_a_path_on_this_site() {
+	fn sends_a_path_the_gate_would_refuse_to_the_home_page() {
+		let refused = [
+			// What resolving leaves behind: an escaped slash, an empty segment
+			"/%2e/%2fevil.example",
+			"/a/%2e%2e/%2fb",
+			"/settings//account",
+			"/a/./b//",
+			// Another spelling of a page, and escapes that spell no text
+			"/%73etup",
+			"/settings/%2561ccount",
+			"/settings/%C0%AE",
+			"/settings/%FF?tab=1",
+			"/a%5Cb",
+		];
+
+		for value in refused {
+			assert_eq!(safe_next_path(Some(value)), "/", "{value}");
+		}
+	}
+
+	#[test]
+	fn keeps_a_path_whose_dot_segments_resolve_to_one_the_gate_takes() {
 		assert_eq!(
-			safe_next_path(Some("/%2e/%2fevil.example")),
-			"/%2fevil.example"
+			safe_next_path(Some("/settings/./account/../account?tab=1")),
+			"/settings/account?tab=1"
 		);
+		assert_eq!(safe_next_path(Some("/a b/é")), "/a%20b/%C3%A9");
+		assert_eq!(safe_next_path(Some("/settings/")), "/settings/");
 	}
 
 	#[test]

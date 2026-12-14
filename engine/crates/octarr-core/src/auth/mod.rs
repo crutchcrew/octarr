@@ -41,6 +41,7 @@ pub mod attempts;
 pub mod canonical;
 mod challenges;
 pub mod cookies;
+pub mod dev;
 mod gate;
 pub mod next_path;
 pub mod origin;
@@ -56,11 +57,11 @@ pub mod users;
 pub mod webauthn;
 
 use std::fmt;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use self::attempts::Attempts;
+pub use self::dev::DevServer;
 pub use self::gate::{Admin, Client, USER_HEADER, gate, user_header};
 pub use self::passkeys::Passkey;
 pub use self::password::Cost;
@@ -197,9 +198,8 @@ pub struct Options {
 	/// What a password hash costs.
 	pub cost: Cost,
 	/// `OCTARR_WEB_DEV`: the web process is a development server, whose modules are open to
-	/// anyone like the built assets are. This is the directory it runs in, as the file system
-	/// names it, which is how the server names its files.
-	pub web_dev: Option<PathBuf>,
+	/// anyone like the built assets are, and nothing else it would serve.
+	pub web_dev: Option<DevServer>,
 }
 
 struct Inner {

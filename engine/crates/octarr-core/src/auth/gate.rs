@@ -12,8 +12,8 @@
 //!   its user agent, the scheme, its cookies), because the engine is who told it.
 //! - A request that changes something and did not come from octarr's own pages is refused (403).
 //! - The built assets (`/_astro/…`) are open to anyone, as they were when the web process served
-//!   them itself. So are a development server's modules, when the web process is one, and of the
-//!   files it serves by their place on the disk only those of a source directory.
+//!   them itself. So are a development server's modules, when the web process is one, and no
+//!   other file it would serve ([`super::dev`]).
 //! - While no account exists, every page leads to `/setup`. Once one does, `/setup` leads away.
 //! - A signed-out visitor is sent to the sign-in page, which returns them to where they were
 //!   headed. A signed-in one has no business on the sign-in page.
@@ -27,7 +27,6 @@
 use std::convert::Infallible;
 use std::future::{Future, ready};
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::{Component, Path};
 
 use axum::body::Body;
 use axum::extract::{FromRequestParts, OptionalFromRequestParts, Request, State};
@@ -69,27 +68,6 @@ const PUBLIC: [&str; 4] = [
 
 /// Where the web process keeps what it built: scripts, styles and fonts with hashed names.
 const ASSETS: &str = "/_astro/";
-
-/// What a development server serves besides: its modules, by a name of its own or by their place
-/// under the directory it runs in.
-const DEV_ASSETS: [&str; 5] = [
-	"/@vite/",
-	"/@id/",
-	"/@vite-plugin-",
-	"/src/",
-	"/node_modules/",
-];
-
-/// Where a development server serves any file it may read, by its absolute path: the modules of
-/// the workspace's other packages, and everything else the workspace holds, the database with it.
-const DEV_FILES: &str = "/@fs/";
-
-/// The directories whose files are modules: a package's source, and what it depends on.
-const SOURCE_DIRECTORIES: [&str; 2] = ["src", "node_modules"];
-
-/// What the name of a database ends in, and what the files SQLite keeps beside it (`-wal`,
-/// `-shm`) and the copies the backup job writes carry inside theirs.
-const DATABASE_SUFFIX: &str = ".db";
 
 pub(crate) const SIGNED_OUT: &str = "You are signed out. Sign in and try again.";
 
@@ -340,8 +318,8 @@ impl Auth {
 				|| self
 					.options()
 					.web_dev
-					.as_deref()
-					.is_some_and(|web_dir| is_dev_module(web_dir, path)))
+					.as_ref()
+					.is_some_and(|dev| dev.opens(path)))
 	}
 
 	/// The session of the request's cookie, if it opens one.
@@ -351,69 +329,6 @@ impl Auth {
 			None => Ok(None),
 		}
 	}
-}
-
-/// Whether a development server answers `path` with a module, which a signed-out visitor's
-/// sign-in page needs, and not with some other file of the machine.
-///
-/// The server reads a file for more names than its place on the disk: a module's name is tried
-/// as a path under the directory it runs in, and a package of the workspace is linked into
-/// `node_modules`. The database and its backups are in that directory by default, so nothing
-/// named like one passes, under any prefix. Under [`DEV_FILES`] the path is a file's place on the
-/// disk, and the server hands out whatever its workspace holds. So such a file passes only from a
-/// source directory, counted from where it leaves the web directory's own path: a checkout under
-/// `~/src` doesn't make everything in it source.
-fn is_dev_module(web_dir: &Path, path: &str) -> bool {
-	if is_database_file(path) {
-		return false;
-	}
-
-	let Some(file) = path.strip_prefix(DEV_FILES) else {
-		return DEV_ASSETS.iter().any(|prefix| path.starts_with(prefix));
-	};
-
-	let mut own = web_dir
-		.components()
-		.filter_map(|component| match component {
-			Component::Normal(name) => name.to_str(),
-			_ => None,
-		})
-		.peekable();
-	let mut segments = file.split('/').peekable();
-
-	while let (Some(ours), Some(theirs)) = (own.peek(), segments.peek()) {
-		if ours != theirs {
-			break;
-		}
-
-		own.next();
-		segments.next();
-	}
-
-	let mut in_source = false;
-
-	// The last segment is the file itself: a file named `src` is in no source directory
-	while let Some(segment) = segments.next() {
-		if segments.peek().is_some() && SOURCE_DIRECTORIES.contains(&segment) {
-			in_source = true;
-		}
-	}
-
-	in_source
-}
-
-/// Whether `path` names a database, a file SQLite keeps beside one, or a copy of one: the suffix
-/// at the end of the file's name or before anything that isn't a letter or a digit, in any case
-/// (a disk may not tell `.DB` from `.db`). `client.dbus.js` is a module still.
-fn is_database_file(path: &str) -> bool {
-	let name = page_of(path).rsplit('/').next().unwrap_or_default();
-	let name = name.to_ascii_lowercase();
-
-	name.match_indices(DATABASE_SUFFIX).any(|(at, suffix)| {
-		name.get(at + suffix.len()..)
-			.and_then(|rest| rest.chars().next())
-			.is_none_or(|next| !next.is_ascii_alphanumeric())
-	})
 }
 
 /// The other end of the connection. A request that got here without one (only a test can make
