@@ -91,6 +91,7 @@ does anything else, reports every problem together under `Invalid configuration:
 | `OCTARR_WEB_LIVENESS_INTERVAL_MS` | `10000`                  | How often the watchdog checks the web process; `0` turns it off            |
 | `OCTARR_WEB_LIVENESS_TIMEOUT_MS`  | `5000`                   | How long a check waits for an answer, and a hung process for SIGTERM       |
 | `OCTARR_WEB_LIVENESS_FAILURES`    | `3`                      | Checks in a row without an answer before the web process is restarted      |
+| `OCTARR_EVENT_STREAMS_MAX`        | `256`                    | Event streams open at once, for everyone together, 1 at least              |
 
 Relative paths become absolute against the engine's working directory.
 
@@ -172,7 +173,8 @@ of the engine or the web process. In this order:
    `/login` for a signed-out visitor.
 6. A signed-out visitor gets `/login`, `/setup` and the two endpoints of the passkey button.
    Any other page answers 303 to `/login?next=<the page>`, and anything under `/api/` answers 401
-   in JSON, never a redirect.
+   in JSON, never a redirect. A page asked for with `Oc-Fragment: 1` (a live region fetching its
+   fragment) answers 401 with an empty body instead of the redirect.
 7. A signed-in visitor of `/login` goes on to where `next` points, when that is a path of this
    site.
 
@@ -269,6 +271,58 @@ challenge is never evicted for one; a session has one pending registration at a 
 holds 20 passkeys. Each use moves the passkey's counter by compare-and-set. Why an answer was
 refused goes to the log, quoted and cut at 200 characters, and never to the browser.
 
+## Events
+
+Something that changes what a page shows says so on the event bus, `octarr_core::events`:
+`events.publish(["core.sessions"])`. A topic is dot-separated words of lower-case letters, digits
+and dashes, each starting with a letter, 64 characters at most; the first word is the owner
+(`core`, `healer`, `downloads`). Publishing never waits and never fails: a topic that isn't one is
+logged and dropped. The head publishes `core.sessions` when a session opens or ends, `core.jobs`
+when a job run ends and `core.test` from the button on `/account/events`.
+
+Every publish moves one number, the version, up by one. Topics published within 150 ms of each
+other go out as one change, with the version of the last. Each boot counts itself in the database
+and starts the version at that count times 2^32, so a version never comes back after a restart
+and stays a number JavaScript holds exactly. Every request the engine forwards to the web process
+carries it in `X-Octarr-Events-Version`, and the app's layout writes it as
+`<meta name="oc-live-version">`, so a page knows what it was drawn from.
+
+`GET /api/v1/events` is the stream, for a signed-in browser, over HTTP/1.1 or HTTP/2. It is an
+engine route, never proxied. It answers `text/event-stream` with `Cache-Control: private,
+no-store` and `X-Accel-Buffering: no`, and the engine never compresses it:
+
+```
+event: hello
+data: {"version":17179869184}
+
+event: change
+data: {"topics":["core.sessions"],"version":17179869185}
+
+: ping
+
+```
+
+`hello` comes first, with the version as the stream opened. A `change` says which topics changed
+and the version after them; it never carries the data, a region fetches its fragment again. `:
+ping` comes after 20 s with nothing else. There is no `retry:` and no `id:`: a stream that breaks
+is opened again and starts with a new `hello`, and a page that missed something fetches once.
+
+- Signed out it is 401 in JSON, never a redirect. Signing out, a password change and an ended
+  session close the stream in about 150 ms; a session that runs out by itself closes at the next
+  ping, 20 s at most.
+- Each stream queues 8 messages. One that falls further behind is closed, and the page opens it
+  again and fetches once.
+- One session may have 8 streams open, and all of them together `OCTARR_EVENT_STREAMS_MAX`. Past
+  either the answer is 429 with `Retry-After: 10`. A stream holds its place until its connection
+  ends.
+- When shutdown begins every stream ends at once and a new one gets 503 with `Retry-After: 5`.
+
+The events page asks for the version and the open streams at `/internal/events`, and publishes its
+test topic at `/internal/events/test`; both are for an admin.
+
+`/metrics` has `octarr_event_streams_open` and `octarr_event_stream_closes_total` by `reason`:
+`client` (the browser went away), `overflow`, `ended` (the session did) and `shutdown`.
+
 ## Requests
 
 What the gate lets through and no route of the engine takes goes to the web process over
@@ -278,8 +332,9 @@ TLS is the job of a reverse proxy in front.
 - Hop-by-hop headers are dropped in both directions, `Upgrade` among them: there are no WebSockets.
 - `Host` passes through unchanged (from `:authority` for an HTTP/2 client).
 - Every `X-Octarr-*`, `X-Forwarded-*` and `Forwarded` header a client sent is removed. The engine
-  then adds `X-Octarr-Engine` (the secret), `X-Octarr-User` (when signed in), `X-Forwarded-For`
-  (one address), `X-Forwarded-Proto` and `X-Forwarded-Host`.
+  then adds `X-Octarr-Engine` (the secret), `X-Octarr-User` (when signed in),
+  `X-Octarr-Events-Version` (see Events), `X-Forwarded-For` (one address), `X-Forwarded-Proto` and
+  `X-Forwarded-Host`.
 - No `X-Octarr-*` header leaves with a response of the web process: they are the engine's to
   send it, and one that came back would carry the secret or the user out.
 - A request body over 256 KiB gets 413. The app's adapter has the same limit
@@ -312,6 +367,7 @@ much behind.
 `octarr_job_runs_total` (by `outcome` too: `succeeded`, `failed`, `timed_out`, `panicked` or
 `stopped`), `octarr_job_last_run_timestamp_seconds`, `octarr_job_last_duration_seconds` and
 `octarr_job_running`. `octarr_database_size_bytes` is the database file with its write-ahead log.
+The event streams have their own two (see Events).
 Other crates register their series in the same registry (`octarr_core::metrics::Registry`).
 
 ## Shutdown
@@ -319,8 +375,8 @@ Other crates register their series in the same registry (`octarr_core::metrics::
 On SIGTERM, SIGINT or SIGHUP, in this order:
 
 1. Stop accepting, and let the requests in flight finish: up to 10 s. The web process stays up
-   for them, but one that ends now is not started again. The step is over once every connection
-   has ended.
+   for them, but one that ends now is not started again. Event streams end at once, so they
+   don't hold the step up. The step is over once every connection has ended.
 2. Stop the web process with SIGTERM, kill it if it is still there after 10 s, and wait for the
    kill to take: 12 s at most for all of it. One the watchdog was already stopping is killed at
    once.

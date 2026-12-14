@@ -76,6 +76,7 @@ pub(crate) fn options() -> Options {
 		setup_code: ok(SetupCode::new(Some(&Secret::new(SETUP_CODE.to_owned())))),
 		cost: CHEAP,
 		web_dev: None,
+		events: crate::events::Events::new(0),
 	}
 }
 

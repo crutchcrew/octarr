@@ -4,6 +4,7 @@
 //! - [`auth`]: accounts, sessions and passkeys, and the gate every request passes.
 //! - [`config`]: the `OCTARR_*` settings, read and checked in one place.
 //! - [`db`]: the SQLite database, its migrator and its backup.
+//! - [`events`]: the bus that says what changed, and the stream that tells the pages.
 //! - [`jobs`]: the periodic jobs and the runner that schedules them.
 //! - [`log`]: the engine's log lines.
 //! - [`metrics`]: a Prometheus registry any crate registers its series in.
@@ -17,6 +18,7 @@ pub mod actions;
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod events;
 pub mod jobs;
 pub mod log;
 pub mod metrics;

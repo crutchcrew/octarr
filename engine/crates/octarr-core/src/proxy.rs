@@ -6,8 +6,8 @@
 //! then says who the client is (`X-Forwarded-For`, one address), how the browser reached octarr
 //! (`X-Forwarded-Proto`, `X-Forwarded-Host`), who is signed in (`X-Octarr-User`, absent for a
 //! signed-out request) and proves the request came through it (`X-Octarr-Engine`, the per-boot
-//! secret). `Host` passes through as the client sent it, because
-//! the app builds its origin from it.
+//! secret), with the version of the event bus beside (`X-Octarr-Events-Version`). `Host` passes
+//! through as the client sent it, because the app builds its origin from it.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -146,7 +146,15 @@ pub struct Forwarding<'a> {
 	/// Who is signed in, as [`user_header`](crate::auth::user_header) writes it. `None` for a
 	/// signed-out request.
 	pub user: Option<&'a str>,
+	/// What else the engine tells the web process, each an `X-Octarr-*` header of its own, such as
+	/// [`EVENTS_VERSION_HEADER`].
+	pub engine: &'a [(&'static str, HeaderValue)],
 }
+
+/// The version of the event bus when the engine forwarded a request. The page writes it into
+/// `<meta name="oc-live-version">`, so a change between its render and its stream's `hello` is
+/// not missed.
+pub const EVENTS_VERSION_HEADER: &str = "x-octarr-events-version";
 
 /// Rewrites a client's request headers for the web process: hop-by-hop headers and everything
 /// only the engine may say out, then the forwarding headers and the secret in. Keeps `Host`,
@@ -194,6 +202,13 @@ pub fn forward_headers(
 	// Whatever the client sent under this name went out with the rest of `X-Octarr-*` above
 	if let Some(user) = forwarding.user {
 		headers.insert(USER_HEADER, HeaderValue::from_str(user)?);
+	}
+
+	for (name, value) in forwarding.engine {
+		// Only the engine's own names: nothing here may stand in for a header of the client's
+		if name.starts_with(ENGINE_PREFIX) {
+			headers.insert(*name, value.clone());
+		}
 	}
 
 	Ok(())
@@ -433,6 +448,19 @@ impl Upstream {
 		proto: &'static str,
 		user: Option<&str>,
 	) -> Response<Body> {
+		self.forward_with(request, client, proto, user, &[]).await
+	}
+
+	/// [`forward`](Self::forward), with `engine`'s `X-Octarr-*` headers besides
+	/// ([`Forwarding::engine`]).
+	pub async fn forward_with(
+		&self,
+		request: Request<Body>,
+		client: &str,
+		proto: &'static str,
+		user: Option<&str>,
+		engine: &[(&'static str, HeaderValue)],
+	) -> Response<Body> {
 		let (mut parts, body) = request.into_parts();
 
 		if declared_length(&parts.headers).is_some_and(|length| length > MAX_BODY_BYTES) {
@@ -456,6 +484,7 @@ impl Upstream {
 				client,
 				proto,
 				user,
+				engine,
 			},
 		)
 		.and_then(|()| self.uri(&path));

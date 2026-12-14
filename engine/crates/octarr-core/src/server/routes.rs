@@ -17,6 +17,7 @@ use tokio::sync::watch;
 use super::RouteClass;
 use crate::auth::{self, Auth, Client, Session};
 use crate::config::{Config, Secret};
+use crate::events::Streams;
 use crate::metrics::{self, Registry};
 use crate::net::Peer;
 use crate::proxy::{self, Upstream};
@@ -41,6 +42,8 @@ pub struct FrontDoor {
 	pub web: watch::Receiver<WebStatus>,
 	/// What else `/readyz` waits for. Later parts add theirs, the database first.
 	pub checks: Vec<ReadyCheck>,
+	/// The event bus and its stream, `/api/v1/events`.
+	pub streams: Streams,
 }
 
 impl FrontDoor {
@@ -61,6 +64,7 @@ pub fn router(door: Arc<FrontDoor>, services: Router) -> Router {
 		.fallback(proxy)
 		.with_state(Arc::clone(&door))
 		.merge(auth::routes::routes(door.auth.clone()))
+		.merge(door.streams.routes())
 		.merge(services)
 		.layer(axum::middleware::from_fn_with_state(
 			door.auth.clone(),
@@ -231,8 +235,17 @@ async fn proxy(State(door): State<Arc<FrontDoor>>, request: Request) -> Response
 		|client| (client.address, client.proto),
 	);
 
+	// The page writes it down, so its live regions can tell a change they missed
+	let version = HeaderValue::from(door.streams.events().version());
+
 	RouteClass::WEB.on(door
 		.upstream
-		.forward(request, &address, proto, user.as_deref())
+		.forward_with(
+			request,
+			&address,
+			proto,
+			user.as_deref(),
+			&[(proxy::EVENTS_VERSION_HEADER, version)],
+		)
 		.await)
 }

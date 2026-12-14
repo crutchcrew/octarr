@@ -13,6 +13,7 @@ use crate::auth::testing::{
 	ENGINE_SECRET, PASSWORD, SETUP_CODE, TempDir, client, ok, options_with,
 };
 use crate::config::{Config, Env, Secret};
+use crate::events::{StreamMetrics, Streams};
 use crate::proxy::Upstream;
 use crate::supervisor::WebStatus;
 
@@ -51,7 +52,15 @@ async fn door_with(
 	let (web, receiver) = watch::channel(status);
 	let upstream = Upstream::new(config.web.port, Secret::new(ENGINE_SECRET.to_owned()));
 	let dir = TempDir::new();
-	let auth = ok(Auth::new(dir.db().await, options_with(settings)).await);
+	let options = options_with(settings);
+	let events = options.events.clone();
+	let auth = ok(Auth::new(dir.db().await, options).await);
+	let streams = Streams::new(
+		events,
+		auth.clone(),
+		ok(StreamMetrics::register(&registry)),
+		config.events.max_streams,
+	);
 	let front = Arc::new(FrontDoor {
 		config: Arc::new(config),
 		auth: auth.clone(),
@@ -59,6 +68,7 @@ async fn door_with(
 		registry: registry.clone(),
 		web: receiver,
 		checks,
+		streams,
 	});
 
 	Door {

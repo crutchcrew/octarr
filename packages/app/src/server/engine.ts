@@ -54,6 +54,13 @@ export const ENGINE_HEADER = 'X-Octarr-Engine'
  */
 export const USER_HEADER = 'X-Octarr-User'
 
+/**
+ * The header the engine puts the event bus's version in, as it was when it forwarded the request.
+ * A page writes it into `<meta name="oc-live-version">` so its live regions can tell whether they
+ * missed a change between the render and their stream's `hello`.
+ */
+export const EVENTS_VERSION_HEADER = 'X-Octarr-Events-Version'
+
 function digest(value: string): Buffer {
 	return new CryptoHasher('sha256').update(value).digest()
 }
@@ -72,6 +79,14 @@ export function cameThroughEngine(request: Request, secret: string): boolean {
 	// Digests have one length whatever was sent, so how long the comparison takes says nothing
 	// about the secret, not even its length
 	return sent !== null && timingSafeEqual(digest(sent), digest(secret))
+}
+
+/** The bus's version the engine sent with the request, as it came: digits, or null. */
+export function eventsVersionOf(request: Request): string | null {
+	const sent = request.headers.get(EVENTS_VERSION_HEADER)
+
+	// The engine writes a whole number; anything else is not its value
+	return sent !== null && /^\d{1,16}$/u.test(sent) ? sent : null
 }
 
 const SignedInUser = v.object({
@@ -132,6 +147,13 @@ export type Passkey = v.InferOutput<typeof ListedPasskey>
 
 const PasskeysAnswer = v.object({ ...done, passkeys: v.array(ListedPasskey) })
 
+const EventsAnswer = v.object({ ...done, version: v.number(), streams: v.number() })
+
+const PublishedAnswer = v.object({ ...done, version: v.number() })
+
+/** The event bus as the events page shows it. */
+export type EventsStatus = v.InferOutput<typeof EventsAnswer>
+
 /** Done, with the `Set-Cookie` lines to relay. */
 export type Done = v.InferOutput<typeof DoneAnswer>
 
@@ -154,7 +176,10 @@ const RELAYED = ['Cookie', 'User-Agent', 'X-Forwarded-For', 'X-Forwarded-Proto']
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
-/** One question for the engine: the route, what was typed, and the shape of a good answer. */
+/**
+ * One question for the engine: the route under `/internal/`, what was typed, and the shape of a
+ * good answer.
+ */
 interface Question<Schema> {
 	route: string
 	answer: Schema
@@ -162,7 +187,7 @@ interface Question<Schema> {
 }
 
 /**
- * The engine's sign-in routes (`/internal/auth/…`), as the pages call them. The pages draw the
+ * The engine's routes for the pages (`/internal/…`), as the pages call them. The pages draw the
  * forms and show the answers; whether a password matches, a code is right or a session opens is
  * decided there, in `engine/crates/octarr-core/src/auth`.
  */
@@ -186,6 +211,10 @@ export interface EngineClient {
 	signOut: (request: Request) => Promise<Moved | Failure>
 	/** The visitor's passkeys, oldest first. */
 	passkeys: (request: Request) => Promise<(Done & { passkeys: Passkey[] }) | Failure>
+	/** The event bus's version and how many streams are open. Admins only. */
+	events: (request: Request) => Promise<EventsStatus | Failure>
+	/** Publishes `core.test` on the event bus. Admins only. */
+	publishTestEvent: (request: Request) => Promise<(Done & { version: number }) | Failure>
 }
 
 export function createEngineClient(settings: EngineSettings, send: Fetch = fetch): EngineClient {
@@ -207,7 +236,7 @@ export function createEngineClient(settings: EngineSettings, send: Fetch = fetch
 		}
 
 		try {
-			const response = await send(`${settings.url}/internal/auth/${route}`, {
+			const response = await send(`${settings.url}/internal/${route}`, {
 				method: 'POST',
 				headers,
 				body: JSON.stringify(form),
@@ -230,12 +259,17 @@ export function createEngineClient(settings: EngineSettings, send: Fetch = fetch
 	}
 
 	return {
-		signIn: async (request, form) => ask(request, { route: 'sign-in', answer: MovedAnswer, form }),
-		setUp: async (request, form) => ask(request, { route: 'set-up', answer: MovedAnswer, form }),
+		signIn: async (request, form) =>
+			ask(request, { route: 'auth/sign-in', answer: MovedAnswer, form }),
+		setUp: async (request, form) =>
+			ask(request, { route: 'auth/set-up', answer: MovedAnswer, form }),
 		changePassword: async (request, form) =>
-			ask(request, { route: 'change-password', answer: DoneAnswer, form }),
-		signOut: async (request) => ask(request, { route: 'sign-out', answer: MovedAnswer }),
-		passkeys: async (request) => ask(request, { route: 'passkeys', answer: PasskeysAnswer }),
+			ask(request, { route: 'auth/change-password', answer: DoneAnswer, form }),
+		signOut: async (request) => ask(request, { route: 'auth/sign-out', answer: MovedAnswer }),
+		passkeys: async (request) => ask(request, { route: 'auth/passkeys', answer: PasskeysAnswer }),
+		events: async (request) => ask(request, { route: 'events', answer: EventsAnswer }),
+		publishTestEvent: async (request) =>
+			ask(request, { route: 'events/test', answer: PublishedAnswer }),
 	}
 }
 

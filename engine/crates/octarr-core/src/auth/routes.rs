@@ -250,7 +250,7 @@ async fn remove_passkey(
 }
 
 /// What an internal route answers when it is done.
-fn done(mut fields: Value, cookies: &[String]) -> Response<Body> {
+pub(crate) fn done(mut fields: Value, cookies: &[String]) -> Response<Body> {
 	fields["ok"] = json!(true);
 	fields["setCookie"] = json!(cookies);
 
@@ -258,7 +258,7 @@ fn done(mut fields: Value, cookies: &[String]) -> Response<Body> {
 }
 
 /// What an internal route answers when it refuses: the status and the words for the page.
-fn turned_down(failure: &Failure) -> Response<Body> {
+pub(crate) fn turned_down(failure: &Failure) -> Response<Body> {
 	json_response(
 		StatusCode::OK,
 		&json!({ "ok": false, "status": failure.status, "message": failure.message }),

@@ -6,6 +6,8 @@ import {
 	createEngineClient,
 	ENGINE_HEADER,
 	engineSettings,
+	EVENTS_VERSION_HEADER,
+	eventsVersionOf,
 	moved,
 	NO_ENGINE,
 	readEngineSettings,
@@ -159,7 +161,14 @@ describe('the engine', () => {
 		const send = mock(async (url: string, _init: RequestInit) => {
 			asked.push(new URL(url).pathname)
 
-			return Response.json({ ok: true, setCookie: [], location: '/', passkeys: [] })
+			return Response.json({
+				ok: true,
+				setCookie: [],
+				location: '/',
+				passkeys: [],
+				version: 1,
+				streams: 0,
+			})
 		})
 
 		const client = createEngineClient(SETTINGS, send)
@@ -169,6 +178,8 @@ describe('the engine', () => {
 		await client.changePassword(request(), { current: 'a', next: 'b' })
 		await client.signOut(request())
 		await client.passkeys(request())
+		await client.events(request())
+		await client.publishTestEvent(request())
 
 		expect(asked).toEqual([
 			'/internal/auth/sign-in',
@@ -176,7 +187,19 @@ describe('the engine', () => {
 			'/internal/auth/change-password',
 			'/internal/auth/sign-out',
 			'/internal/auth/passkeys',
+			'/internal/events',
+			'/internal/events/test',
 		])
+	})
+
+	it('reads the version of the event bus the engine sent, and nothing else', () => {
+		expect(eventsVersionOf(request({ [EVENTS_VERSION_HEADER]: '4294967297' }))).toBe('4294967297')
+
+		for (const sent of ['', '-1', '1.5', '1e9', 'seven', '12345678901234567']) {
+			expect(eventsVersionOf(request({ [EVENTS_VERSION_HEADER]: sent }))).toBeNull()
+		}
+
+		expect(eventsVersionOf(request())).toBeNull()
 	})
 
 	it('hands a refusal on with its status and its words', async () => {

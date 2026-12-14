@@ -18,7 +18,8 @@
 //! - A signed-out visitor is sent to the sign-in page, which returns them to where they were
 //!   headed. A signed-in one has no business on the sign-in page.
 //! - Under `/api/` a signed-out request gets 401 as JSON, never a redirect: a script would take
-//!   the sign-in page for the answer.
+//!   the sign-in page for the answer. So does a page asked for as a fragment (`Oc-Fragment: 1`),
+//!   with an empty body.
 //!
 //! Every response that passed the gate is marked `Cache-Control: private, no-store`: a page drawn
 //! for one person, or one that carries a setup or sign-in form, must never be reused by a cache in
@@ -231,6 +232,23 @@ fn sets_session_cookie(response: &Response<Body>) -> bool {
 		})
 }
 
+/// The header a live region sends when it fetches its own fragment of a page, with the value `1`.
+/// The client sets it, so it can only make an answer stricter: never a redirect.
+pub const FRAGMENT_HEADER: &str = "oc-fragment";
+
+fn is_fragment(headers: &HeaderMap) -> bool {
+	headers
+		.get(FRAGMENT_HEADER)
+		.is_some_and(|value| value.as_bytes() == b"1")
+}
+
+/// 401 with nothing in it, for a fragment whose session ended.
+fn unauthorized() -> Response<Body> {
+	let mut response = Response::new(Body::empty());
+	*response.status_mut() = StatusCode::UNAUTHORIZED;
+	response
+}
+
 fn is_internal(path: &str) -> bool {
 	path == "/internal" || path.starts_with("/internal/")
 }
@@ -410,10 +428,14 @@ pub async fn gate(State(auth): State<Auth>, mut request: Request, next: Next) ->
 	let page = page_of(&path);
 	let signed_in = found.is_some();
 	let api = path.starts_with("/api/");
-	// To a page, or, for an endpoint a script calls, with a status the script can read
+	let fragment = is_fragment(request.headers());
+	// To a page, or, for an endpoint a script calls, with a status the script can read. A live
+	// region fetching its fragment is a script too: a redirect would land it the sign-in page
 	let turned_away = |to: &str| {
 		if api {
 			refused(&Failure::new(401, SIGNED_OUT))
+		} else if fragment {
+			unauthorized()
 		} else {
 			see_other(to)
 		}

@@ -256,6 +256,44 @@ async fn a_signed_out_visitor_is_sent_to_sign_in_and_back_to_where_they_were_hea
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_signed_out_fragment_gets_an_empty_401_never_a_redirect() {
+	let (site, token) = set_up().await;
+
+	let fragment = site
+		.send(get("/account/events").header("oc-fragment", "1"))
+		.await;
+	// Any other value is no fragment's: the page's own answer
+	let other = site
+		.send(get("/account/events").header("oc-fragment", "yes"))
+		.await;
+	let signed_in = site
+		.send(
+			get("/account/events")
+				.header("oc-fragment", "1")
+				.header("cookie", session_cookie(&token)),
+		)
+		.await;
+
+	assert_eq!(fragment.status, StatusCode::UNAUTHORIZED, "{fragment:?}");
+	assert_eq!((fragment.location(), fragment.body.as_str()), (None, ""));
+	assert_eq!(fragment.header("cache-control"), Some(NO_STORE));
+	sent_to(&other, "/login?next=%2Faccount%2Fevents");
+	assert_eq!(user(&signed_in).as_deref(), Some("alex"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_an_account_a_fragment_gets_401_too() {
+	let site = site().await;
+
+	let answer = site.send(get("/").header("oc-fragment", "1")).await;
+
+	assert_eq!(
+		(answer.status, answer.location()),
+		(StatusCode::UNAUTHORIZED, None)
+	);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_signed_out_api_request_gets_401_as_json_and_never_a_redirect() {
 	let (site, _) = set_up().await;
 

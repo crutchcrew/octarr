@@ -6,6 +6,7 @@ use std::time::Duration;
 use octarr_core::auth::Auth;
 use octarr_core::config::Storage;
 use octarr_core::db::Database;
+use octarr_core::events;
 use octarr_core::jobs::{
 	Job, JobEvent, JobEventKind, JobSnapshot, JobsHandle, Outcome, RunRetention, Runner,
 	db_maintenance, job_runs_prune, sessions_sweep,
@@ -149,9 +150,15 @@ pub async fn start(
 
 	runner.on_event({
 		let metrics = metrics.clone();
+		let events = auth.events().clone();
 		move |event| {
 			metrics.observe(event);
 			log_event(event);
+
+			// A page that shows the jobs fetches them again
+			if matches!(event.kind, JobEventKind::Finished(_)) {
+				events.publish([events::JOBS]);
+			}
 		}
 	});
 

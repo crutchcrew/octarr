@@ -268,6 +268,14 @@ pub struct Web {
 	pub dev: bool,
 }
 
+/// The event stream (`/api/v1/events`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Events {
+	/// `OCTARR_EVENT_STREAMS_MAX`: how many streams may be open at once, all clients together.
+	pub max_streams: usize,
+}
+
 /// The whole configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -277,6 +285,7 @@ pub struct Config {
 	pub metrics: Metrics,
 	pub accounts: Accounts,
 	pub web: Web,
+	pub events: Events,
 }
 
 impl Config {
@@ -304,6 +313,12 @@ impl Config {
 		let metrics = metrics(env, &mut issues);
 		let accounts = accounts(env, &mut issues);
 		let web = web(env, base, http.port, &mut issues);
+		let events = Events {
+			max_streams: whole_number(env, "OCTARR_EVENT_STREAMS_MAX", 1, &mut issues)
+				.map_or(crate::events::DEFAULT_MAX_STREAMS, |count| {
+					usize::try_from(count).unwrap_or(usize::MAX)
+				}),
+		};
 
 		if web.dev {
 			development(&http, &web, &mut issues);
@@ -316,6 +331,7 @@ impl Config {
 				metrics,
 				accounts,
 				web,
+				events,
 			})
 		} else {
 			Err(ConfigError { issues })

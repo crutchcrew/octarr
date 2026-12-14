@@ -335,6 +335,10 @@ impl Auth {
 			})
 			.await?;
 
+		if opened.is_some() {
+			self.sessions_changed();
+		}
+
 		Ok(opened.ok_or_else(|| "the passkey was removed or used meanwhile".to_owned()))
 	}
 

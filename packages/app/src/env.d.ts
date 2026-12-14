@@ -10,6 +10,8 @@ declare global {
 		interface Locals {
 			/** Who the engine says is signed in. */
 			user: User | null
+			/** The event bus's version when the engine forwarded the request, as digits. */
+			eventsVersion: string | null
 		}
 	}
 }

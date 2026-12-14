@@ -1,6 +1,7 @@
 import { defineMiddleware } from 'astro:middleware'
 
-import { cameThroughEngine, engineSettings, userOf } from '#/server/engine'
+import { markFragmentResponse } from '#/lib/fragment'
+import { cameThroughEngine, engineSettings, eventsVersionOf, userOf } from '#/server/engine'
 
 /*
  * The engine in front decides everything about a request before it gets here: the body's size,
@@ -22,6 +23,15 @@ export const onRequest = defineMiddleware(async ({ request, url, locals }, next)
 	}
 
 	locals.user = userOf(request)
+	locals.eventsVersion = eventsVersionOf(request)
 
-	return next()
+	const response = await next()
+
+	// A page's own HTML, whose headers are still the page's to set: a redirect made with
+	// `Response.redirect` has headers nobody may change, and carries no HTML anyway
+	if (response.headers.get('Content-Type')?.startsWith('text/html') === true) {
+		markFragmentResponse(request, response.headers)
+	}
+
+	return response
 })

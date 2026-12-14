@@ -3841,3 +3841,200 @@ fn prints_its_version_and_its_help_and_refuses_other_words() {
 		"{unknown:?}"
 	);
 }
+
+// ---------- the event stream ----------
+
+/// Opens `/api/v1/events` with `client` as the browser `until_ready` signed in.
+async fn open_events(client: &Client, engine: &Engine) -> Response<Incoming> {
+	client
+		.request(
+			engine
+				.get("/api/v1/events")
+				.header("accept", "text/event-stream")
+				.body(TestBody::empty())
+				.unwrap_or_else(|e| panic!("{e}")),
+		)
+		.await
+		.unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The next frame of an event stream as text, or `None` once it ended. Fails when nothing comes
+/// within `wait`.
+async fn next_event(body: &mut Incoming, wait: Duration) -> Option<String> {
+	match tokio::time::timeout(wait, body.frame()).await {
+		Ok(Some(Ok(frame))) => frame
+			.into_data()
+			.ok()
+			.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+		Ok(Some(Err(_)) | None) => None,
+		Err(elapsed) => panic!("nothing on the stream: {elapsed}"),
+	}
+}
+
+/// The version a `hello` frame names.
+fn hello_version(frame: Option<&str>) -> u64 {
+	frame
+		.and_then(|frame| frame.strip_prefix("event: hello\ndata: {\"version\":"))
+		.and_then(|rest| rest.strip_suffix("}\n\n"))
+		.and_then(|version| version.parse().ok())
+		.unwrap_or_else(|| panic!("no hello: {frame:?}"))
+}
+
+/// The version the engine told the web process with a page, as `/echo` saw it.
+async fn forwarded_version(client: &Client, engine: &Engine) -> u64 {
+	let (_, _, body) = send(
+		client,
+		engine.get("/echo").header("x-octarr-events-version", "1"),
+		TestBody::empty(),
+	)
+	.await;
+
+	assert_eq!(
+		body.matches("x-octarr-events-version: ").count(),
+		1,
+		"{body}"
+	);
+	body.lines()
+		.find_map(|line| line.strip_prefix("x-octarr-events-version: "))
+		.and_then(|version| version.parse().ok())
+		.unwrap_or_else(|| panic!("no version in {body}"))
+}
+
+#[tokio::test]
+async fn the_event_stream_says_hello_then_what_changed_over_http1_and_http2() {
+	let engine = Engine::start(&[], None);
+	let http1 = client();
+	until_ready(&http1, &engine).await;
+	let http2: Client = hyper_util::client::legacy::Client::builder(TokioExecutor::new())
+		.http2_only(true)
+		.build_http();
+
+	for client in [&http1, &http2] {
+		let response = open_events(client, &engine).await;
+		let (status, headers) = (response.status(), response.headers().clone());
+		let mut body = response.into_body();
+		let hello = next_event(&mut body, Duration::from_secs(2)).await;
+		let version = hello_version(hello.as_deref());
+
+		// Another sign-in opens a session, which the bus is told of
+		sign_in(&http1, &engine, USERNAME, PASSWORD).await;
+		let change = next_event(&mut body, Duration::from_secs(2)).await;
+
+		assert_eq!(status, StatusCode::OK);
+		assert_eq!(header(&headers, "content-type"), Some("text/event-stream"));
+		assert_eq!(header(&headers, "content-encoding"), None);
+		assert_security_headers(&headers);
+		// The first boot of this database starts its version at 2^32
+		assert!(version >= 1 << 32, "{version}");
+		assert_eq!(
+			change,
+			Some(format!(
+				"event: change\ndata: {{\"topics\":[\"core.sessions\"],\"version\":{}}}\n\n",
+				version + 1
+			))
+		);
+	}
+
+	// The engine answers the stream itself: the web process never heard of it
+	assert!(!engine.output().contains("/api/v1/events"));
+}
+
+#[tokio::test]
+async fn a_signed_out_event_stream_is_401_and_never_a_redirect() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+
+	let (status, headers, body) = send(
+		&client,
+		Request::get(engine.url("/api/v1/events")),
+		TestBody::empty(),
+	)
+	.await;
+
+	assert_eq!(status, StatusCode::UNAUTHORIZED);
+	assert_eq!(header(&headers, "location"), None);
+	assert!(body.contains("signed out"), "{body}");
+}
+
+#[tokio::test]
+async fn signing_out_ends_the_event_stream() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let mut body = open_events(&client, &engine).await.into_body();
+	let _hello = next_event(&mut body, Duration::from_secs(2)).await;
+
+	let (status, _, _) = send(&client, engine.post("/logout"), TestBody::empty()).await;
+	let started = Instant::now();
+	let end = next_event(&mut body, Duration::from_secs(5)).await;
+
+	assert_eq!(status, StatusCode::SEE_OTHER);
+	assert_eq!(end, None);
+	assert!(
+		started.elapsed() < Duration::from_secs(1),
+		"{:?}",
+		started.elapsed()
+	);
+}
+
+#[tokio::test]
+async fn every_page_hears_the_version_of_the_bus_and_no_client_sets_it() {
+	let engine = Engine::start(&[], None).keep();
+	let client = client();
+	until_ready(&client, &engine).await;
+
+	let mut body = open_events(&client, &engine).await.into_body();
+	let hello = hello_version(
+		next_event(&mut body, Duration::from_secs(2))
+			.await
+			.as_deref(),
+	);
+	drop(body);
+	let first = forwarded_version(&client, &engine).await;
+
+	let dir = engine.dir.clone();
+	engine.signal("TERM");
+	let (code, output) = engine.wait(Duration::from_secs(10));
+	assert_eq!(code, Some(0), "{output}");
+
+	// The next boot on the same database starts above anything the last one said
+	let again = Engine::start_in(dir.clone(), &[], None);
+	until_ready(&client, &again).await;
+	let second = forwarded_version(&client, &again).await;
+	drop(again);
+	let _ = std::fs::remove_dir_all(dir);
+
+	assert_eq!(first, hello);
+	assert!(second > first, "{second} after {first}");
+}
+
+#[tokio::test]
+async fn a_shutdown_ends_open_event_streams_at_once() {
+	let engine = Engine::start(&[], None);
+	let client = client();
+	until_ready(&client, &engine).await;
+	let mut bodies = Vec::new();
+
+	for _ in 0..3 {
+		let mut body = open_events(&client, &engine).await.into_body();
+		let _hello = next_event(&mut body, Duration::from_secs(2)).await;
+		bodies.push(body);
+	}
+
+	let signalled = Instant::now();
+	engine.signal("TERM");
+
+	for body in &mut bodies {
+		assert_eq!(next_event(body, Duration::from_secs(5)).await, None);
+	}
+
+	let ended = signalled.elapsed();
+	let (code, output) = engine.wait(Duration::from_secs(10));
+	let stopped = signalled.elapsed();
+
+	assert_eq!(code, Some(0), "{output}");
+	// Nowhere near the drain's 10 s: the streams did not hold it open
+	assert!(ended < Duration::from_secs(1), "{ended:?}");
+	assert!(stopped < Duration::from_secs(5), "{stopped:?}\n{output}");
+}

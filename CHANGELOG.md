@@ -9,6 +9,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Accounts: the first visit creates the admin account with a setup code, and after that you sign in
   with a username and password, or with a passkey you added in your account settings.
+- An event stream at `/api/v1/events` that tells signed-in pages what changed, so they can draw
+  it again. An admin sees it at work on Account › Events. `OCTARR_EVENT_STREAMS_MAX` caps the
+  streams open at once (256).
 - A container image for amd64 and arm64, `ghcr.io/crutchcrew/octarr`, with a `compose.yaml` that
   runs it as a non-root user on a read-only filesystem with no capabilities. Everything it writes
   goes to the volume at `/data`.

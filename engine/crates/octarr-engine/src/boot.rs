@@ -6,6 +6,7 @@ use std::sync::Arc;
 use octarr_core::auth::{self, Auth, Cost, DevServer, SetupCode};
 use octarr_core::config::{Config, Http, Secret};
 use octarr_core::db::Database;
+use octarr_core::events::{self, Events, StreamMetrics, Streams};
 use octarr_core::log;
 use octarr_core::metrics::{RegisterError, Registry};
 use octarr_core::proxy::Upstream;
@@ -57,6 +58,7 @@ pub struct Metrics {
 	pub registry: Registry,
 	pub http: HttpMetrics,
 	pub web: WebMetrics,
+	pub streams: StreamMetrics,
 }
 
 pub fn metrics() -> Result<Metrics, RegisterError> {
@@ -73,6 +75,7 @@ pub fn metrics() -> Result<Metrics, RegisterError> {
 	Ok(Metrics {
 		http: HttpMetrics::register(&registry)?,
 		web: WebMetrics::register(&registry)?,
+		streams: StreamMetrics::register(&registry)?,
 		registry,
 	})
 }
@@ -102,10 +105,15 @@ pub fn secret() -> Result<Secret, String> {
 	)))
 }
 
-/// Accounts, sessions and passkeys over the database, and the gate that asks them who a request
-/// is from. While no account exists, the setup code goes to the log, on a line that starts with
+/// The event bus, its version starting above every earlier boot's ([`events::boot_version`]),
+/// then accounts, sessions and passkeys over the database, and the gate that asks them who a
+/// request is from. The bus goes with them ([`Auth::events`]): sign-in is its first publisher. While no account exists, the setup code goes to the log, on a line that starts with
 /// `[setup] `, unless whoever set `OCTARR_SETUP_TOKEN` already knows it.
 pub async fn auth(config: &Config, db: &Database, secret: &Secret) -> Result<Auth, String> {
+	let events = events::boot_version(db)
+		.await
+		.map(Events::new)
+		.map_err(|error| format!("cannot count this boot for the event bus: {error}"))?;
 	let setup_code = SetupCode::new(config.accounts.setup_token.as_ref())
 		.map_err(|error| format!("no randomness for the setup code: {error}"))?;
 	let auth = Auth::new(
@@ -123,6 +131,7 @@ pub async fn auth(config: &Config, db: &Database, secret: &Secret) -> Result<Aut
 					config.storage.backup_dir.clone(),
 				)
 			}),
+			events,
 		},
 	)
 	.await
@@ -187,6 +196,12 @@ pub fn serve(
 	services: axum::Router,
 	checks: Vec<ReadyCheck>,
 ) -> Serving {
+	let streams = Streams::new(
+		auth.events().clone(),
+		auth.clone(),
+		metrics.streams,
+		config.events.max_streams,
+	);
 	let door = Arc::new(FrontDoor {
 		config,
 		auth,
@@ -194,8 +209,18 @@ pub fn serve(
 		registry: metrics.registry,
 		web: web.status.clone(),
 		checks,
+		streams,
 	});
 	let (told, telling) = watch::channel(Listening::Open);
+
+	// An event stream never ends on its own, so it would hold the drain open for its whole time:
+	// every one ends the moment the drain starts, and the pages open theirs on the next engine
+	let mut draining = told.subscribe();
+	let events = door.streams.events().clone();
+	tokio::spawn(async move {
+		let _ = draining.wait_for(|told| *told != Listening::Open).await;
+		events.close();
+	});
 
 	Serving {
 		told,

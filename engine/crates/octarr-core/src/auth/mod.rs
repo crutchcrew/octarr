@@ -62,7 +62,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use self::attempts::Attempts;
 pub use self::dev::DevServer;
-pub use self::gate::{Admin, Client, USER_HEADER, gate, user_header};
+pub use self::gate::{Admin, Client, FRAGMENT_HEADER, USER_HEADER, gate, user_header};
+pub(crate) use self::gate::{SIGNED_OUT, json_response};
 pub use self::passkeys::Passkey;
 pub use self::password::Cost;
 use self::password::{Hasher, password_problem};
@@ -72,6 +73,7 @@ use self::users::username_problem;
 pub use self::users::{Role, User};
 use crate::config::{PublicOrigin, Secret};
 use crate::db::{Database, DbError, unix_ms};
+use crate::events::{self, Events};
 use crate::net::TrustedProxies;
 
 /// The wall clock, in Unix milliseconds. A test hands in its own.
@@ -138,7 +140,7 @@ pub struct Failure {
 }
 
 impl Failure {
-	fn new(status: u16, message: impl Into<String>) -> Self {
+	pub(crate) fn new(status: u16, message: impl Into<String>) -> Self {
 		Self {
 			status,
 			message: message.into(),
@@ -200,6 +202,8 @@ pub struct Options {
 	/// `OCTARR_WEB_DEV`: the web process is a development server, whose modules are open to
 	/// anyone like the built assets are, and nothing else it would serve.
 	pub web_dev: Option<DevServer>,
+	/// Where a session that opens or ends is told (`core.sessions`).
+	pub events: Events,
 }
 
 struct Inner {
@@ -262,6 +266,17 @@ impl Auth {
 
 	fn db(&self) -> &Database {
 		&self.inner.db
+	}
+
+	/// The event bus this tells when a session opens or ends.
+	#[must_use]
+	pub fn events(&self) -> &Events {
+		&self.inner.options.events
+	}
+
+	/// Tells the bus a session opened or ended. Event streams check theirs when they hear it.
+	pub(crate) fn sessions_changed(&self) {
+		self.inner.options.events.publish([events::SESSIONS]);
 	}
 
 	pub(crate) fn options(&self) -> &Options {
@@ -400,6 +415,7 @@ impl Auth {
 		};
 
 		attempts.succeeded(username, &client.address);
+		self.sessions_changed();
 
 		Ok(Ok(opened))
 	}
@@ -456,6 +472,10 @@ impl Auth {
 
 		self.inner.account_exists.store(true, Ordering::Relaxed);
 
+		if opened.is_some() {
+			self.sessions_changed();
+		}
+
 		Ok(opened.ok_or_else(setup_is_done))
 	}
 
@@ -501,6 +521,10 @@ impl Auth {
 			})
 			.await?;
 
+		if changed {
+			self.sessions_changed();
+		}
+
 		Ok(if changed {
 			Ok(())
 		} else {
@@ -515,11 +539,28 @@ impl Auth {
 	pub async fn sign_out(&self, session_id: &str) -> Result<(), AuthError> {
 		let id = session_id.to_owned();
 
-		self.db()
+		let revoked = self
+			.db()
 			.write(move |tx| Ok::<_, AuthError>(sessions::revoke(tx, &id)?))
 			.await?;
 
+		if revoked {
+			self.sessions_changed();
+		}
+
 		Ok(())
+	}
+
+	/// Whether `session` is still open: not signed out, revoked or expired. For what outlives the
+	/// request that checked it, such as an event stream.
+	pub async fn session_is_open(&self, session: &Session) -> Result<bool, AuthError> {
+		let (id, user_id, now) = (session.id.clone(), session.user.id, self.now());
+
+		self.db()
+			.read(move |connection| {
+				Ok::<_, AuthError>(sessions::is_open(connection, &id, user_id, now)?)
+			})
+			.await
 	}
 
 	/// Deletes the sessions and the passkey challenges that have expired.
@@ -529,15 +570,22 @@ impl Auth {
 
 	/// [`sweep`](Self::sweep) for a caller with a clock of its own, such as a job.
 	pub async fn sweep_at(&self, now: i64) -> Result<Swept, AuthError> {
-		self.db()
+		let swept = self
+			.db()
 			.write(move |tx| {
-				Ok(Swept {
+				Ok::<_, AuthError>(Swept {
 					// Challenges first: those of a session that ended go with it anyway
 					challenges: challenges::delete_expired(tx, now)?,
 					sessions: sessions::delete_expired(tx, now)?,
 				})
 			})
-			.await
+			.await?;
+
+		if swept.sessions > 0 {
+			self.sessions_changed();
+		}
+
+		Ok(swept)
 	}
 }
 

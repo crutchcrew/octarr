@@ -67,6 +67,8 @@ impl RouteClass {
 	pub const AUTH: Self = Self("auth");
 	/// Everything that goes to the web process, and the engine's answers in its place.
 	pub const WEB: Self = Self("web");
+	/// The engine's own API under `/api/v1/`, the event stream among it.
+	pub const API: Self = Self("api");
 	const OTHER: Self = Self("other");
 
 	/// Marks `response` as this class's.
