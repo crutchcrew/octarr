@@ -8,8 +8,10 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer push replaces its older run. Pushes to main each keep their own run: in a
+# shared group a waiting run is dropped when a newer one arrives, and that commit would go unchecked.
 concurrency:
-  group: checks-${{ github.ref }}
+  group: checks-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -93,3 +95,119 @@ jobs:
           name: playwright
           path: packages/app/playwright-report/
           retention-days: 7
+
+  container:
+    name: Container image
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # For the runner's platform only: Release builds the published platforms
+      - name: Build the image
+        run: |
+          bun_version=$(jq -r '.packageManager | sub("^bun@"; "")' package.json)
+          docker build --build-arg BUN_VERSION="$bun_version" --tag octarr:checks .
+
+      # Locked down as in compose.yaml: only the /data volume is writable
+      - name: Start it hardened
+        run: |
+          docker run --detach --name octarr --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --memory=512m --health-interval=2s --publish 127.0.0.1:7575:7575 octarr:checks
+
+      - name: Wait for it to be healthy
+        run: |
+          for _ in $(seq 1 30); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' octarr)
+            if [ "$status" = healthy ]; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::The container is $status, not healthy"
+          exit 1
+
+      - name: Smoke test
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          origin=http://127.0.0.1:7575
+          health=$(curl --silent --output /dev/null --write-out '%{http_code}' "$origin/healthz")
+          [ "$health" = 200 ] || fail "/healthz answered $health, not 200"
+          # A fresh install sends every page to the first-run setup
+          home=$(curl --silent --output /dev/null --write-out '%{http_code} %{redirect_url}' "$origin/")
+          [ "$home" = "303 $origin/setup" ] || fail "/ answered $home, not 303 to /setup"
+          # The first request at boot opened the database and logged the setup code
+          docker logs octarr 2>&1 | grep -q '^\[setup\] ' || fail 'The log has no [setup] line'
+          docker exec octarr test -s /data/octarr.db || fail 'No database in /data'
+          user=$(docker exec octarr id -u)
+          [ "$user" != 0 ] || fail 'The container runs as root'
+          # /tmp takes anyone's files unless the root filesystem is read-only
+          if docker exec octarr touch /tmp/probe 2> /dev/null; then
+            fail 'The root filesystem is writable'
+          fi
+
+      - name: Show the container's log
+        if: always()
+        run: docker logs octarr
+
+  # Numbers this push's nightly and starts the Release workflow for it. The number is worked out
+  # here, not in Release, so Release can name it in its run title. A re-run reuses the commit's tag.
+  # A commit that is no longer main's tip gets none: the newer push's nightly contains it.
+  nightly:
+    name: Start nightly release
+    needs: [checks, e2e, container]
+    if: github.repository == 'crutchcrew/octarr' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      # Creates the nightly's tag
+      contents: write
+      # Starts the Release workflow
+      actions: write
+    # One at a time, so two pushes never pick the same number
+    concurrency:
+      group: nightly-release
+      cancel-in-progress: false
+    steps:
+      # Asks the API rather than checking out: the job only reads tags and one file
+      - name: Tag the nightly and start Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$tip" != "$SHA" ]; then
+            echo "::notice::$SHA is no longer the tip of main; skipping the nightly."
+            exit 0
+          fi
+          refs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" \
+            --jq '.[] | "\(.ref | sub("refs/tags/"; "")) \(.object.sha)"')
+          # A re-run for this commit reuses its nightly instead of numbering a new one
+          tag=$(printf '%s\n' "$refs" | awk -v sha="$SHA" '$2 == sha && $1 ~ /-nightly\.[0-9]+$/ { print $1 }' | sort -V | tail -1)
+          if [ -z "$tag" ]; then
+            # <next> is the app's version until that is released, then the patch after the latest release
+            app=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/packages/app/package.json?ref=$SHA" | jq -r .version)
+            latest=$(printf '%s\n' "$refs" | awk '{ print $1 }' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -1 || true)
+            if [ -z "$latest" ] || { [ "$app" != "$latest" ] && [ "$(printf '%s\n%s\n' "$latest" "$app" | sort -V | tail -1)" = "$app" ]; }; then
+              next=$app
+            else
+              IFS=. read -r major minor patch <<< "$latest"
+              next="$major.$minor.$((patch + 1))"
+            fi
+            build=$(printf '%s\n' "$refs" | awk '{ print $1 }' | grep -E "^v${next//./\\.}-nightly\.[0-9]+$" | sed 's/.*-nightly\.//' | sort -n | tail -1 || true)
+            tag="v$next-nightly.$(( ${build:-0} + 1 ))"
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$SHA" > /dev/null
+          fi
+          # The squash merge's first line: the pull request's title
+          title=${HEAD_MESSAGE%%$'\n'*}
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f version="$tag" -f sha="$SHA" -f title="$title"
+          echo "### Nightly \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Started Release for \`$SHA\`" >> "$GITHUB_STEP_SUMMARY"

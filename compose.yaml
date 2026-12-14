@@ -1,0 +1,29 @@
+services:
+  octarr:
+    # Set OCTARR_VERSION in .env: `latest` (newest release), `nightly` (newest build of main) or a release version without the v prefix.
+    image: ghcr.io/crutchcrew/octarr:${OCTARR_VERSION:?set OCTARR_VERSION in .env to latest, nightly or a release version without the v prefix}
+    restart: unless-stopped
+    ports:
+      # Local only until the first account exists. Set OCTARR_BIND_IP for LAN access.
+      - '${OCTARR_BIND_IP:-127.0.0.1}:7575:7575'
+    volumes:
+      - octarr:/data
+    environment:
+      # Exact browser-facing URL, including scheme and non-default port, without a trailing slash.
+      # Set it behind a reverse proxy: form posts are checked against this origin.
+      OCTARR_PUBLIC_ORIGIN: ${OCTARR_PUBLIC_ORIGIN:-}
+      # Behind a proxy, its connecting IP or CIDR, so sign-in limits count the real client.
+      OCTARR_TRUST_PROXY: ${OCTARR_TRUST_PROXY:-}
+      # Setup code for creating the first account. Unset, octarr makes one up and logs it.
+      OCTARR_SETUP_TOKEN: ${OCTARR_SETUP_TOKEN:-}
+    # The image runs as a non-root user (10001) and writes only to /data, so the rest stays locked.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    # Inherits the image's /healthz healthcheck and OCTARR_DATA_DIR=/data.
+
+volumes:
+  octarr:
