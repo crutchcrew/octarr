@@ -12,6 +12,7 @@ pub mod desired;
 pub mod diagnose;
 pub mod import;
 pub mod media;
+pub mod outcomes;
 pub mod release;
 pub mod search;
 pub mod sniff;
