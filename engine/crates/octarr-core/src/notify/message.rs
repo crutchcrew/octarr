@@ -8,8 +8,8 @@ use std::fmt::{self, Write as _};
 
 use sha2::{Digest as _, Sha256};
 
-use super::event::{Category, Decision, Event, OneTap, Reminder, Signal};
-use super::link::{self, BaseUrl, DECISIONS_PAGE, TapKey};
+use super::event::{AnswerPage, Category, Decision, Event, OneTap, Reminder, Signal};
+use super::link::{self, ANSWER_PAGE, BaseUrl, DECISIONS_PAGE, TapKey, is_page_token};
 use super::redact::{HIDDEN, MASK, Redactor, link_shows_media, strip_media};
 
 /// The longest title, in bytes.
@@ -352,7 +352,7 @@ fn is_sequence_id(id: &str) -> bool {
 /// one-tap route only from a button that acts (`tap`). Any other part after the base is an
 /// app's page, and all of it, path, query and fragment, must show no credential, no configured
 /// value and no file or release name, as written or percent-decoded.
-fn link_discloses(redactor: &Redactor, base: &BaseUrl, link: &str, tap: bool) -> bool {
+pub(super) fn link_discloses(redactor: &Redactor, base: &BaseUrl, link: &str, tap: bool) -> bool {
 	let Some(rest) = link
 		.strip_prefix(base.as_str())
 		.and_then(|rest| rest.strip_prefix('/'))
@@ -370,6 +370,10 @@ fn link_discloses(redactor: &Redactor, base: &BaseUrl, link: &str, tap: bool) ->
 		_ if tap => true,
 		[""] => false,
 		[decisions_part] if *decisions_part == decisions => false,
+		// The page that confirms an answer, its token whole and showing no configured value
+		[decisions_part, page] if *decisions_part == decisions && answer_token(page).is_some() => {
+			answer_token(page).is_none_or(|token| !is_page_token(token) || redactor.leaks(token))
+		}
 		[decisions_part, id] if *decisions_part == decisions => !linkable(redactor, id),
 		// Nothing else under the decisions, a one-tap route least of all, is a page to open
 		[decisions_part, ..] if *decisions_part == decisions => true,
@@ -455,6 +459,8 @@ pub(super) fn immediate(event: &Event, context: &Context<'_>) -> Notification {
 	};
 	let home = context.base.page("/");
 	let click = match (&event.decision, &event.page) {
+		// Answered on pages of its own: the inbox is where it stands
+		(Some(decision), _) if decision.pages().is_some() => context.base.decisions(),
 		(Some(decision), _) if linkable(redactor, decision.id()) => {
 			context.base.decision(decision.id())
 		}
@@ -495,6 +501,10 @@ fn buttons(decision: &Decision, context: &Context<'_>) -> (Vec<Button>, bool) {
 	// Settled like any label: a short configured value can be part of it too
 	let open = settle(context.redactor, "Open", LABEL_MAX);
 
+	if let Some(pages) = decision.pages() {
+		return (answer_buttons(decision, pages, &open, context), false);
+	}
+
 	if !linkable(context.redactor, decision.id()) {
 		return (vec![Button::view(&open, context.base.decisions())], false);
 	}
@@ -516,6 +526,44 @@ fn buttons(decision: &Decision, context: &Context<'_>) -> (Vec<Button>, bool) {
 	}
 
 	(buttons, allowed)
+}
+
+/// The buttons under a decision answered on pages of its own: one that opens the inbox, then one
+/// per answer [`Decision::one_tap`] allows that has a page, as many as fit. Each opens the page
+/// where the owner, signed in, confirms the answer: none of them acts by itself, and a decision
+/// that may not be answered with one tap gets the inbox only, whatever pages it names.
+fn answer_buttons(
+	decision: &Decision,
+	pages: &[AnswerPage],
+	open: &str,
+	context: &Context<'_>,
+) -> Vec<Button> {
+	let mut buttons = vec![Button::view(open, context.base.decisions())];
+
+	for tap in decision.one_tap() {
+		if buttons.len() >= BUTTONS_MAX {
+			break;
+		}
+
+		let page = pages
+			.iter()
+			.find(|page| page.choice() == tap.choice().id())
+			.filter(|page| !context.redactor.leaks(page.token()));
+
+		if let Some(url) = page.and_then(|page| context.base.answer(page.token())) {
+			let label = settle(context.redactor, tap.choice().label(), LABEL_MAX);
+			buttons.push(Button::view(&label, url));
+		}
+	}
+
+	buttons
+}
+
+/// The token in an answer page's address, the part under the decisions: `one-tap?token=…`.
+fn answer_token(page: &str) -> Option<&str> {
+	let name = ANSWER_PAGE.rsplit('/').next()?;
+
+	page.strip_prefix(name)?.strip_prefix("?token=")
 }
 
 /// The signed button for one answer.

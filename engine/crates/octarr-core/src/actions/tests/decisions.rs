@@ -10,7 +10,7 @@ use super::super::{
 	DecisionDraft, DecisionStatus, Mode, OutcomeKind, Policy, Proposal, Status, Via,
 };
 use super::{App, Rig, SERVICE, proposal, replacement};
-use crate::actions::{DAY_MS, HOUR_MS, Limits};
+use crate::actions::{DAY_MS, HOUR_MS, Limits, Unsent};
 use crate::db::DbError;
 use crate::db::testing::{err, ok};
 
@@ -1272,5 +1272,57 @@ async fn an_approval_of_a_replacement_that_now_destroys_something_asks_again_on_
 		rig.count("SELECT count(*) FROM decisions WHERE status = 'open' AND playbook = 'replace'")
 			.await,
 		3
+	);
+}
+
+#[tokio::test]
+async fn a_channel_takes_each_due_notification_once_with_its_decision_and_links() {
+	let rig = Rig::new().await;
+	let outcome = rig.propose("ask", "abc").await;
+	let id = outcome.decision_id.unwrap_or_default();
+
+	let first = ok(rig.kernel.unsent_notifications(10).await);
+	let created = first
+		.first()
+		.map_or_else(String::new, |unsent| unsent.id.clone());
+	let marked = ok(rig.kernel.mark_notification_sent(&created).await);
+	let again = ok(rig.kernel.mark_notification_sent(&created).await);
+	let between = ok(rig.kernel.unsent_notifications(10).await);
+	rig.advance(DAY_MS + 1);
+	ok(rig.kernel.settle().await);
+	let reminded = ok(rig.kernel.unsent_notifications(10).await);
+
+	assert_eq!(
+		first
+			.iter()
+			.map(|unsent| (unsent.kind.as_str(), unsent.decision.id.as_str()))
+			.collect::<Vec<_>>(),
+		[("created", id.as_str())]
+	);
+	assert_eq!(
+		first
+			.iter()
+			.flat_map(|unsent| unsent.links.iter())
+			.map(|link| link.choice.clone())
+			.collect::<Vec<_>>(),
+		links(&rig, &id)
+			.await
+			.into_iter()
+			.map(|(choice, _)| choice)
+			.collect::<Vec<_>>()
+	);
+	assert!(marked);
+	assert!(!again);
+	assert_eq!(between, Vec::<Unsent>::new());
+	assert_eq!(
+		reminded
+			.iter()
+			.map(|unsent| (unsent.kind.as_str(), unsent.decision.status))
+			.collect::<Vec<_>>(),
+		[("reminder_24h", DecisionStatus::Open)]
+	);
+	assert_eq!(
+		ok(rig.kernel.unsent_notifications(0).await),
+		Vec::<Unsent>::new()
 	);
 }

@@ -635,3 +635,40 @@ fn every_problem_of_development_is_reported_together() {
 	assert_eq!(found.len(), 3, "{found:?}");
 	assert!(found.iter().all(|line| line.starts_with("octarr dev: ")));
 }
+
+#[test]
+fn notifications_take_a_topic_a_zone_and_a_digest_hour() {
+	let scratch = Scratch::with_app("notify", ".");
+	let defaults = Config::from_env(&env(&[]), &scratch.0).unwrap_or_else(|e| panic!("{e}"));
+	let set = Config::from_env(
+		&env(&[
+			("OCTARR_NOTIFY_TOPIC", "octarr-alerts_1"),
+			("OCTARR_NOTIFY_TIMEZONE", "Europe/Berlin"),
+			("OCTARR_NOTIFY_DIGEST_HOUR", "18"),
+		]),
+		&scratch.0,
+	)
+	.unwrap_or_else(|e| panic!("{e}"));
+	let wrong = Config::from_env(
+		&env(&[
+			("OCTARR_NOTIFY_TOPIC", "a/b"),
+			("OCTARR_NOTIFY_TIMEZONE", " "),
+			("OCTARR_NOTIFY_DIGEST_HOUR", "24"),
+		]),
+		&scratch.0,
+	);
+
+	assert_eq!(defaults.notify, Notify::default());
+	assert_eq!(defaults.notify.digest_hour, 9);
+	assert_eq!(set.notify.topic.as_deref(), Some("octarr-alerts_1"));
+	assert_eq!(set.notify.timezone.as_deref(), Some("Europe/Berlin"));
+	assert_eq!(set.notify.digest_hour, 18);
+	assert_eq!(
+		problems(wrong),
+		[
+			"OCTARR_NOTIFY_TOPIC: is not 1 to 64 letters, digits, dashes and underscores",
+			"OCTARR_NOTIFY_TIMEZONE: names no time zone",
+			"OCTARR_NOTIFY_DIGEST_HOUR: \"24\" is not an hour from 0 to 23",
+		]
+	);
+}

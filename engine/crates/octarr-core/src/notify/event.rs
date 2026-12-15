@@ -3,7 +3,7 @@
 use std::fmt;
 
 use super::NotifyError;
-use super::link::is_id;
+use super::link::{is_id, is_page_token};
 
 /// The longest key an incident can have, in bytes.
 const KEY_MAX: usize = 128;
@@ -273,6 +273,63 @@ pub struct Decision {
 	id: String,
 	class: ActionClass,
 	choices: Vec<Choice>,
+	/// The pages that answer it, when whoever asked it signs its own links.
+	pages: Option<Vec<AnswerPage>>,
+}
+
+/// The page that answers a decision with one choice, as whoever asked the decision signed it:
+/// the action kernel keeps its decisions and signs the links that answer them.
+///
+/// It opens a page where the owner, signed in, sees the answer and confirms it, so a button to it
+/// opens and never acts. The notifier offers one only for a choice [`Decision::one_tap`] allows.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AnswerPage {
+	choice: String,
+	token: String,
+}
+
+impl AnswerPage {
+	/// The page that answers with `choice`, which `token` signs.
+	///
+	/// # Errors
+	///
+	/// [`NotifyError::Invalid`] when `choice` is not an id, or `token` is not 1 to 512 letters,
+	/// digits, dots, dashes and underscores.
+	pub fn new(choice: &str, token: &str) -> Result<Self, NotifyError> {
+		if !is_id(choice) {
+			return Err(NotifyError::Invalid(
+				"a choice id is 1 to 64 letters, digits, - and _",
+			));
+		}
+
+		if !is_page_token(token) {
+			return Err(NotifyError::Invalid(
+				"an answer page's token is 1 to 512 letters, digits, ., - and _",
+			));
+		}
+
+		Ok(Self {
+			choice: choice.to_owned(),
+			token: token.to_owned(),
+		})
+	}
+
+	/// The choice it answers with.
+	#[must_use]
+	pub fn choice(&self) -> &str {
+		&self.choice
+	}
+
+	pub(super) fn token(&self) -> &str {
+		&self.token
+	}
+}
+
+/// Prints neither the choice nor the token: the token answers.
+impl fmt::Debug for AnswerPage {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str("AnswerPage(..)")
+	}
 }
 
 /// A choice that may be answered from the notification itself.
@@ -355,7 +412,23 @@ impl Decision {
 			id: id.to_owned(),
 			class,
 			choices,
+			pages: None,
 		})
+	}
+
+	/// The same decision, answered on `pages` rather than by links the notifier signs. Its
+	/// message opens the decision inbox, and offers a page for each answer [`Decision::one_tap`]
+	/// allows that `pages` has: every one of them opens a page, and none acts by itself.
+	#[must_use]
+	pub fn answered_on(mut self, pages: Vec<AnswerPage>) -> Self {
+		self.pages = Some(pages);
+		self
+	}
+
+	/// The pages that answer it, when whoever asked it signs its own links.
+	#[must_use]
+	pub fn pages(&self) -> Option<&[AnswerPage]> {
+		self.pages.as_deref()
 	}
 
 	#[must_use]

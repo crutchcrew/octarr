@@ -1,6 +1,7 @@
 //! The notifier's tests: links, the redactor, buttons and routing in memory, then delivery
 //! through the mock ntfy.
 
+mod answers;
 mod buttons;
 mod delivery;
 mod link;

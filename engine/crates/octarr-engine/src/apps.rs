@@ -308,6 +308,36 @@ impl AppRegistry {
 		self.view(|snapshot| clients(&snapshot.entries))
 	}
 
+	/// The tentacle of the first ntfy app by name, if one is configured: where notifications go.
+	pub fn ntfy(&self) -> Option<Arc<ntfy::Ntfy>> {
+		self.view(|snapshot| {
+			snapshot
+				.entries
+				.values()
+				.find_map(|entry| match &entry.client {
+					Client::Ntfy(client) => Some(Arc::clone(client)),
+					_ => None,
+				})
+		})
+	}
+
+	/// Every credential the configured apps hold, as written: what no notification may show.
+	pub fn secrets(&self) -> Vec<String> {
+		self.view(|snapshot| {
+			snapshot
+				.entries
+				.values()
+				.filter_map(|entry| match &entry.app.credential {
+					Credential::None => None,
+					Credential::Key(secret)
+					| Credential::Login {
+						password: secret, ..
+					} => Some(secret.expose().to_owned()),
+				})
+				.collect()
+		})
+	}
+
 	/// What the registry holds now, read while nothing can change it: `read` may look at the
 	/// services too, which a reload changes under the same lock.
 	pub fn view<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> T {

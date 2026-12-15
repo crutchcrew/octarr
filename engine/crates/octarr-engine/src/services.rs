@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 
 use crate::api;
 use crate::apps::{AppRegistry, HEALTH_JOB};
+use crate::notify::Outbox;
 use crate::reload::{Reason, Reloader};
 
 /// The threads the services' summaries run on, apart from those that serve requests: two, so one
@@ -136,11 +137,13 @@ pub struct Mounted {
 	actions: Kernel,
 	/// The storage sentinels the kernel's watch looks for.
 	sentinels: Vec<PathBuf>,
+	/// The kernel's notifications, on their way to the phone.
+	outbox: Arc<Outbox>,
 }
 
 impl Mounted {
-	/// The jobs to register: the services', the probe of the apps, the action kernel's sweep and
-	/// its watch of the apps and the storage. Taken once.
+	/// The jobs to register: the services', the probe of the apps, the action kernel's sweep, its
+	/// watch of the apps and the storage, and the drain of its notification outbox. Taken once.
 	pub fn jobs(&mut self) -> Vec<Job> {
 		let mut jobs = std::mem::take(&mut self.jobs);
 		let (kernel, apps, sentinels) = (
@@ -151,6 +154,7 @@ impl Mounted {
 
 		jobs.push(AppRegistry::job(&self.apps));
 		jobs.push(actions::sweep_job(self.actions.clone()));
+		jobs.push(Outbox::job(&self.outbox));
 		jobs.push(Job::new(CORE_OWNER, WATCH_JOB, WATCH_EVERY, move |_| {
 			let (kernel, apps, sentinels) =
 				(kernel.clone(), Arc::clone(&apps), Arc::clone(&sentinels));
@@ -272,6 +276,8 @@ pub async fn mount(
 		));
 	}
 
+	let outbox = Arc::new(Outbox::new(kernel.clone(), Arc::clone(&apps), config)?);
+
 	Ok(Mounted {
 		services,
 		jobs,
@@ -279,6 +285,7 @@ pub async fn mount(
 		reloader,
 		actions: kernel,
 		sentinels: config.actions.sentinels.clone(),
+		outbox,
 	})
 }
 

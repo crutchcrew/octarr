@@ -346,6 +346,30 @@ pub struct Actions {
 	pub sentinels: Vec<PathBuf>,
 }
 
+/// What the owner hears of on the phone (`crate::notify`), through the configured ntfy app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Notify {
+	/// `OCTARR_NOTIFY_TOPIC`: the ntfy topic the messages go to. Unset: nothing is sent, and the
+	/// outbox keeps what it holds until a topic and an ntfy app are there.
+	pub topic: Option<String>,
+	/// `OCTARR_NOTIFY_TIMEZONE`: the zone the digest hour is read in, an IANA name such as
+	/// `Europe/Berlin` or a POSIX rule. Unset: UTC. The engine reads the zone at boot.
+	pub timezone: Option<String>,
+	/// `OCTARR_NOTIFY_DIGEST_HOUR`: the local hour, 0 to 23, the digest goes out at. 9 unless set.
+	pub digest_hour: u8,
+}
+
+impl Default for Notify {
+	fn default() -> Self {
+		Self {
+			topic: None,
+			timezone: None,
+			digest_hour: 9,
+		}
+	}
+}
+
 /// Whether this build has the rehearsal playbooks.
 const REHEARSAL_BUILT: bool = cfg!(feature = "e2e-rehearsal");
 
@@ -361,6 +385,7 @@ pub struct Config {
 	pub events: Events,
 	pub apps: AppsDir,
 	pub actions: Actions,
+	pub notify: Notify,
 }
 
 /// Where the apps of the stack are described. What the directory holds is read by
@@ -423,6 +448,8 @@ impl Config {
 				.collect(),
 		};
 
+		let notify = notify(env, &mut issues);
+
 		if actions.rehearsal && !REHEARSAL_BUILT {
 			issue(
 				&mut issues,
@@ -452,10 +479,64 @@ impl Config {
 				events,
 				apps,
 				actions,
+				notify,
 			})
 		} else {
 			Err(ConfigError { issues })
 		}
+	}
+}
+
+fn notify(env: &Env, issues: &mut Vec<Issue>) -> Notify {
+	const TOPIC: &str = "OCTARR_NOTIFY_TOPIC";
+	const ZONE: &str = "OCTARR_NOTIFY_TIMEZONE";
+	const HOUR: &str = "OCTARR_NOTIFY_DIGEST_HOUR";
+
+	// The names ntfy takes for a topic: one that fits nowhere else is refused before a send
+	let topic = env.get(TOPIC).filter(|topic| {
+		let fits = (1..=64).contains(&topic.len())
+			&& topic
+				.bytes()
+				.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+
+		if !fits {
+			issue(
+				issues,
+				TOPIC,
+				"is not 1 to 64 letters, digits, dashes and underscores",
+			);
+		}
+
+		fits
+	});
+	let timezone = env.get(ZONE).filter(|zone| {
+		let named = !zone.trim().is_empty() && zone.len() <= 256;
+
+		if !named {
+			issue(issues, ZONE, "names no time zone");
+		}
+
+		named
+	});
+	let digest_hour = match env.get(HOUR) {
+		None => Notify::default().digest_hour,
+		Some(value) => match digits(value).and_then(|hour| u8::try_from(hour).ok()) {
+			Some(hour) if hour <= 23 => hour,
+			_ => {
+				issue(
+					issues,
+					HOUR,
+					format!("\"{value}\" is not an hour from 0 to 23"),
+				);
+				Notify::default().digest_hour
+			}
+		},
+	};
+
+	Notify {
+		topic: topic.map(str::to_owned),
+		timezone: timezone.map(str::to_owned),
+		digest_hour,
 	}
 }
 

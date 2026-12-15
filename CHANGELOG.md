@@ -26,6 +26,10 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   default that changes nothing, Always and Never rules, answers that destroy data taken only from
   an admin on the page and confirmed a second time, escalations that only tell, and one-tap links, kept for notifications,
   for answers that destroy nothing.
+- Notifications on ntfy: set `OCTARR_NOTIFY_TOPIC` and add an ntfy app, and a new decision and its
+  reminders reach your phone with a button to the page of each answer that destroys nothing, while
+  the defaults and weekly reminders wait for a daily digest at `OCTARR_NOTIFY_DIGEST_HOUR` in
+  `OCTARR_NOTIFY_TIMEZONE`. No message shows a credential of your apps.
 - A strict Content-Security-Policy on every page: scripts and styles only from octarr itself, or
   inline with a nonce made for that page, and no frames, plugins or other origins. Responses also
   carry `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy` and a `Permissions-Policy`

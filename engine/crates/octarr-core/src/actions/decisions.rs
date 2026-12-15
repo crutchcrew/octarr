@@ -35,6 +35,23 @@ const WEEK_MS: i64 = 7 * DAY_MS;
 /// The page a one-tap link opens.
 pub const ONE_TAP_PAGE: &str = "/decisions/one-tap";
 
+/// The most notifications [`Kernel::unsent_notifications`] hands over at once.
+pub const UNSENT_MAX: usize = 200;
+
+/// A notification of the outbox that is due and not sent yet, with the decision it is about as
+/// it stands now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsent {
+	pub id: String,
+	/// `created`, `reminder_24h`, `reminder_72h`, `reminder_weekly` or `defaulted`.
+	pub kind: String,
+	/// When it was due, in Unix milliseconds.
+	pub due_at: i64,
+	/// The answers that destroy nothing, one page each.
+	pub links: Vec<OneTapLink>,
+	pub decision: DecisionView,
+}
+
 /// How an answer came in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Via {
@@ -655,6 +672,81 @@ impl Kernel {
 					.collect::<Result<Vec<_>, _>>()?;
 
 				Ok::<_, DbError>(NotificationsAnswer { notifications })
+			})
+			.await?)
+	}
+
+	/// The notifications of the outbox due by now and not sent yet, oldest first, at most
+	/// `limit` of them and never more than [`UNSENT_MAX`]: what a notification channel sends.
+	///
+	/// # Errors
+	///
+	/// When the database can't be read.
+	pub async fn unsent_notifications(&self, limit: usize) -> Result<Vec<Unsent>, ActionError> {
+		let now = self.now();
+		let limit = i64::try_from(limit.min(UNSENT_MAX)).unwrap_or(0);
+
+		Ok(self
+			.inner
+			.db
+			.read(move |connection| {
+				let mut statement = connection.prepare(
+					"SELECT id, decision_id, kind, due_at, links_json FROM decision_notifications
+					WHERE sent_at IS NULL AND due_at <= ?1 ORDER BY due_at, created_at LIMIT ?2",
+				)?;
+				let rows = statement
+					.query_map(params![now, limit], |row| {
+						let links: String = row.get(4)?;
+
+						Ok((
+							row.get::<_, String>(0)?,
+							row.get::<_, String>(1)?,
+							row.get::<_, String>(2)?,
+							row.get::<_, i64>(3)?,
+							serde_json::from_str::<Vec<OneTapLink>>(&links).unwrap_or_default(),
+						))
+					})?
+					.collect::<Result<Vec<_>, _>>()?;
+				let mut unsent = Vec::with_capacity(rows.len());
+
+				for (id, decision, kind, due_at, links) in rows {
+					if let Some((stored, _)) = load(connection, &decision)? {
+						unsent.push(Unsent {
+							id,
+							kind,
+							due_at,
+							links,
+							decision: stored.view,
+						});
+					}
+				}
+
+				Ok::<_, DbError>(unsent)
+			})
+			.await?)
+	}
+
+	/// Marks notification `id` of the outbox sent now: delivered, or handed to a channel that
+	/// keeps it from here on. False when it was already.
+	///
+	/// # Errors
+	///
+	/// When the database can't be written.
+	pub async fn mark_notification_sent(&self, id: &str) -> Result<bool, ActionError> {
+		let id = id.to_owned();
+		let clock = std::sync::Arc::clone(&self.inner.clock);
+
+		Ok(self
+			.inner
+			.db
+			.write(move |tx| {
+				Ok::<_, DbError>(
+					tx.execute(
+						"UPDATE decision_notifications SET sent_at = ?2
+						WHERE id = ?1 AND sent_at IS NULL",
+						params![id, clock()],
+					)? == 1,
+				)
 			})
 			.await?)
 	}

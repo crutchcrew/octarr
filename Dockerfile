@@ -75,9 +75,10 @@ RUN find crates -name '*.rs' -exec touch {} + && \
 # ---------- runtime stage ----------
 FROM oven/bun:${BUN_VERSION}-alpine AS runtime
 
-# tini runs as PID 1: it forwards signals to the engine and reaps zombies. It comes first, so a
-# rebuild of the app or the engine reuses this layer.
-RUN apk add --no-cache tini
+# tini runs as PID 1: it forwards signals to the engine and reaps zombies. tzdata gives the
+# digest's OCTARR_NOTIFY_TIMEZONE its zone names. They come first, so a rebuild of the app or the
+# engine reuses this layer.
+RUN apk add --no-cache tini tzdata
 
 # A fixed, numeric user: a volume keeps its owner across image updates, and an orchestrator can
 # check that the image doesn't run as root. /data is created before VOLUME so a new volume takes

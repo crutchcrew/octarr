@@ -3408,8 +3408,8 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 				database.display()
 			),
 			"[engine] jobs scheduled: core/actions-sweep, core/actions-watch, core/apps-health, \
-			 core/db-maintenance, core/job-runs-prune, core/sessions-sweep, downloads/heartbeat, \
-			 healer/heartbeat, healer/reconcile\n",
+			 core/db-maintenance, core/job-runs-prune, core/notify, core/sessions-sweep, \
+			 downloads/heartbeat, healer/heartbeat, healer/reconcile\n",
 			"fake-child: listening on ",
 		],
 	);

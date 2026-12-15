@@ -33,6 +33,9 @@ use crate::config::Secret;
 /// The page that lists the open decisions. One decision is `/decisions/<id>`.
 pub const DECISIONS_PAGE: &str = "/decisions";
 
+/// The page under the decisions where the owner, signed in, confirms an answer a link names.
+pub const ANSWER_PAGE: &str = "/decisions/one-tap";
+
 /// Random bytes in a link, so no two links are alike and each can be spent once.
 pub const NONCE_BYTES: usize = 16;
 
@@ -186,6 +189,13 @@ impl BaseUrl {
 		}
 	}
 
+	/// The page that confirms the answer `token` names ([`ANSWER_PAGE`]).
+	pub(super) fn answer(&self, token: &str) -> Option<String> {
+		is_page_token(token)
+			.then(|| self.beneath(&format!("{ANSWER_PAGE}?token={token}")))
+			.flatten()
+	}
+
 	/// The address a one-tap button calls for `token`.
 	pub(super) fn tap(&self, decision: &str, token: &str) -> Option<String> {
 		self.beneath(&format!("{DECISIONS_PAGE}/{decision}/tap/{token}"))
@@ -295,6 +305,16 @@ pub(super) fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
 	outer.update(inner.finalize());
 
 	outer.finalize().into()
+}
+
+/// Whether `token` has the shape of a token an answer page takes: 1 to 512 letters, digits,
+/// dots, dashes and underscores, which no URL reads as anything but the query's value.
+#[must_use]
+pub(super) fn is_page_token(token: &str) -> bool {
+	(1..=512).contains(&token.len())
+		&& token
+			.bytes()
+			.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
 }
 
 /// The MAC of one link.

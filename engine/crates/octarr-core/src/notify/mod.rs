@@ -43,12 +43,12 @@ use std::time::Duration;
 
 pub use digest::{DigestSchedule, FixedOffset, LINES_MAX, LocalOffset};
 pub use event::{
-	ActionClass, Category, Choice, Decision, Effect, Event, IncidentKey, OneTap, Reminder, Route,
-	Signal,
+	ActionClass, AnswerPage, Category, Choice, Decision, Effect, Event, IncidentKey, OneTap,
+	Reminder, Route, Signal,
 };
 pub use link::{
-	BaseUrl, CLOCK_SLACK, DECISIONS_PAGE, DERIVE_SECRET_MIN, NONCE_BYTES, TAP_LIFETIME_MAX,
-	TAP_LIFETIME_MIN, Tap, TapError, TapKey, verify,
+	ANSWER_PAGE, BaseUrl, CLOCK_SLACK, DECISIONS_PAGE, DERIVE_SECRET_MIN, NONCE_BYTES,
+	TAP_LIFETIME_MAX, TAP_LIFETIME_MIN, Tap, TapError, TapKey, verify,
 };
 pub use message::{
 	BODY_MAX, BUTTONS_MAX, Button, ButtonKind, DIGEST_BODY_MAX, LABEL_MAX, Notification, Priority,

@@ -47,7 +47,8 @@ mod views;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 pub use self::decisions::{
-	ACKNOWLEDGE, APPROVE, Answer, DENY, ONE_TAP_PAGE, RESET_ATTEMPTS, Settled, Via,
+	ACKNOWLEDGE, APPROVE, Answer, DENY, ONE_TAP_PAGE, RESET_ATTEMPTS, Settled, UNSENT_MAX, Unsent,
+	Via,
 };
 pub use self::guards::{
 	Budget, Classified, DAY_MS, HOUR_MS, Limits, NotConcrete, classify, concrete,

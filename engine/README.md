@@ -98,6 +98,9 @@ does anything else, reports every problem together under `Invalid configuration:
 | `OCTARR_CONFIG_DIR`               | none                     | Folder of `*.toml` files that declare the apps. See below                  |
 | `OCTARR_ACTIONS_REHEARSAL`        | `0`                      | `1` registers the head's rehearsal playbooks. See Actions and decisions    |
 | `OCTARR_STORAGE_SENTINELS`        | none                     | Files, separated by `:`, that are there while the storage is mounted       |
+| `OCTARR_NOTIFY_TOPIC`             | none                     | ntfy topic notifications go to. Unset: nothing is sent                     |
+| `OCTARR_NOTIFY_TIMEZONE`          | UTC                      | Zone of the digest hour: an IANA name, such as `Europe/Berlin`, or a rule  |
+| `OCTARR_NOTIFY_DIGEST_HOUR`       | `9`                      | Local hour, 0 to 23, the daily digest goes out at                          |
 
 Relative paths become absolute against the engine's working directory.
 
@@ -668,6 +671,14 @@ the default and sends no reminder. An `a1` or `a2` decision that destroys
 nothing gets one-tap links in its notification: `/decisions/one-tap?token=…`, signed with a key the
 database keeps, which show what they answer and answer it once, for a signed-in admin. The proposer
 never gets them.
+
+The `core/notify` job hands the outbox to the notifier every 30 seconds, and the notifier to the
+first ntfy app by name, on `OCTARR_NOTIFY_TOPIC`, with links under `OCTARR_PUBLIC_ORIGIN`. A new
+decision and its first two reminders go out at once; the weekly reminders and the defaults wait for
+the daily digest at `OCTARR_NOTIFY_DIGEST_HOUR` in `OCTARR_NOTIFY_TIMEZONE`. A message shows none
+of the apps' credentials nor the topic, and its buttons only open pages: the decision inbox, and
+the one-tap page of each answer that has a link. Without a topic, a public origin or an ntfy app,
+nothing is sent and the outbox keeps what it holds; one ntfy could not take waits for the next pass.
 
 Changes publish `core.actions` and `core.decisions` on the event stream. `/metrics` counts
 `octarr_actions_total` by service, class, playbook and result, and `octarr_action_permits_total`,

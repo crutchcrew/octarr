@@ -12,6 +12,7 @@ mod cli;
 mod database;
 mod health;
 mod jobs;
+mod notify;
 mod reload;
 mod services;
 mod shutdown;

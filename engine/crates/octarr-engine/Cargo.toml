@@ -19,6 +19,8 @@ http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+# The digest hour's zone, read from the system's zoneinfo or a POSIX rule
+jiff = { workspace = true, features = ["tzdb-zoneinfo"] }
 octarr-core.workspace = true
 octarr-downloads.workspace = true
 octarr-healer.workspace = true
