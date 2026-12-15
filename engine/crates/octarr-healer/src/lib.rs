@@ -8,6 +8,7 @@ mod service;
 
 pub mod cause;
 pub mod classify;
+pub mod desired;
 pub mod diagnose;
 pub mod import;
 pub mod media;
