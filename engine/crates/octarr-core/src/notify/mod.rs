@@ -481,13 +481,13 @@ impl<T: NotifyTransport> Notifier<T> {
 
 			// Sent early for an unknown message, the digest takes the slot of now
 			let slot = state.pending.due.map_or(now, |due| due.min(now));
+			let sequence = state.pending.name(slot);
 			let taken = state.pending.take(slot);
 			let notification = message::digest(
 				&taken.lines,
 				taken.dropped,
 				self.settings.digest.name(),
-				slot,
-				state.pending.number,
+				&sequence,
 				&self.context(now),
 			);
 

@@ -173,7 +173,7 @@ pub(super) struct Pending {
 	pub unknown_by: Option<Instant>,
 	/// Whether a digest is out, so no second one starts.
 	pub in_flight: bool,
-	/// How many digests have been taken out to send, which names each one.
+	/// How many digests went out.
 	pub number: u64,
 }
 
@@ -206,7 +206,7 @@ impl Pending {
 
 		if category == Category::UnknownMessage {
 			// Never more than a day, even when the clock reads before the last digest: the
-			// digest it brings is a new one, named apart by its number
+			// digest it brings is a new one, named apart by its number ([`Pending::name`])
 			return deadline.min(now + DAY);
 		}
 
@@ -287,11 +287,22 @@ impl Pending {
 				|| self.unknown_by.is_some_and(|by| Instant::now() >= by))
 	}
 
+	/// What names the digest of `slot` to ntfy: the slot alone, so each try of one digest,
+	/// after a failure or a restart, is the same message to ntfy, which keeps one of them. Only
+	/// a slot a digest already went out at, which an unknown message's early digest can take when
+	/// the clock reads behind, is named apart by how many went out.
+	pub(super) fn name(&self, slot: i64) -> String {
+		if self.last_slot.is_some_and(|last| slot <= last) {
+			format!("{slot}-{}", self.number)
+		} else {
+			slot.to_string()
+		}
+	}
+
 	/// Takes every line out to be sent as the digest due at `due`, and marks a digest out.
 	pub(super) fn take(&mut self, due: i64) -> Taken {
 		self.due = None;
 		self.in_flight = true;
-		self.number += 1;
 
 		Taken {
 			lines: std::mem::take(&mut self.lines),
@@ -334,6 +345,7 @@ impl Pending {
 	/// the next slot after it, or within a day for an unknown message.
 	pub(super) fn sent(&mut self, slot: i64, schedule: &DigestSchedule) {
 		self.in_flight = false;
+		self.number += 1;
 		self.last_slot = Some(self.last_slot.map_or(slot, |last| last.max(slot)));
 		self.due = self
 			.lines

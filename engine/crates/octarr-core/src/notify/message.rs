@@ -617,14 +617,13 @@ impl fmt::Debug for Line {
 	}
 }
 
-/// The digest for `lines`, of which `dropped` more did not fit in memory, sent as `name`, the
-/// `number`th digest, due at `slot`.
+/// The digest for `lines`, of which `dropped` more did not fit in memory, sent as `name`, which
+/// ntfy knows as `sequence`.
 pub(super) fn digest(
 	lines: &[Line],
 	dropped: usize,
 	name: &str,
-	slot: i64,
-	number: u64,
+	sequence: &str,
 	context: &Context<'_>,
 ) -> Notification {
 	let mut ordered: Vec<&Line> = lines.iter().collect();
@@ -680,7 +679,7 @@ pub(super) fn digest(
 		priority: Priority::Low,
 		tags: vec!["memo".to_owned()],
 		click: context.base.page("/"),
-		sequence_id: hash_id("octarr-digest-", &format!("{slot}-{number}")),
+		sequence_id: hash_id("octarr-digest-", sequence),
 		buttons: Vec::new(),
 		taps_allowed: false,
 	}

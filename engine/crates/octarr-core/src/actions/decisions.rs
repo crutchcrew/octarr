@@ -60,6 +60,14 @@ pub struct Unsent {
 	pub decision: DecisionView,
 }
 
+/// A page of [`Kernel::queued_notifications`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedPage {
+	pub notifications: Vec<Unsent>,
+	/// The id the next page starts after, or `None` when this was the last.
+	pub next: Option<String>,
+}
+
 /// How an answer came in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Via {
@@ -692,33 +700,47 @@ impl Kernel {
 	///
 	/// When the database can't be read.
 	pub async fn unsent_notifications(&self, limit: usize) -> Result<Vec<Unsent>, ActionError> {
-		self.outbox(
-			"sent_at IS NULL AND queued_at IS NULL AND due_at <= ?1
-			AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)",
-			limit,
-		)
-		.await
+		let page = self
+			.outbox(
+				"sent_at IS NULL AND queued_at IS NULL AND due_at <= ?1
+				AND (next_attempt_at IS NULL OR next_attempt_at <= ?1) AND id > ?3
+				ORDER BY due_at, created_at",
+				limit,
+				String::new(),
+			)
+			.await?;
+
+		Ok(page.notifications)
 	}
 
-	/// The notifications that wait in the digest and were not sent with one yet, oldest first,
-	/// at most [`UNSENT_MAX`]: what a channel that starts afresh puts in its digest again.
+	/// One page of the notifications that wait in the digest and were not sent with one yet, by
+	/// id, after the id `after` (the empty string for the first page), at most [`UNSENT_MAX`]:
+	/// what a channel that starts afresh puts in its digest again. Its `next` is where the next
+	/// page starts, `None` past the last.
 	///
 	/// # Errors
 	///
 	/// When the database can't be read.
-	pub async fn queued_notifications(&self) -> Result<Vec<Unsent>, ActionError> {
+	pub async fn queued_notifications(&self, after: &str) -> Result<QueuedPage, ActionError> {
 		self.outbox(
-			"sent_at IS NULL AND queued_at IS NOT NULL AND due_at <= ?1",
+			"sent_at IS NULL AND queued_at IS NOT NULL AND due_at <= ?1 AND id > ?3 ORDER BY id",
 			UNSENT_MAX,
+			after.to_owned(),
 		)
 		.await
 	}
 
-	/// The notifications `filter` keeps, oldest first, with their decisions as they stand now.
-	/// `filter` reads now as `?1`.
-	async fn outbox(&self, filter: &'static str, limit: usize) -> Result<Vec<Unsent>, ActionError> {
+	/// The notifications `filter` keeps, in its order, with their decisions as they stand now.
+	/// `filter` reads now as `?1` and the id to start after as `?3`.
+	async fn outbox(
+		&self,
+		filter: &'static str,
+		limit: usize,
+		after: String,
+	) -> Result<QueuedPage, ActionError> {
 		let now = self.now();
-		let limit = i64::try_from(limit.min(UNSENT_MAX)).unwrap_or(0);
+		let size = limit.min(UNSENT_MAX);
+		let limit = i64::try_from(size).unwrap_or(0);
 
 		Ok(self
 			.inner
@@ -726,10 +748,10 @@ impl Kernel {
 			.read(move |connection| {
 				let mut statement = connection.prepare(&format!(
 					"SELECT id, decision_id, kind, due_at, links_json, queued_at
-					FROM decision_notifications WHERE {filter} ORDER BY due_at, created_at LIMIT ?2"
+					FROM decision_notifications WHERE {filter} LIMIT ?2"
 				))?;
 				let rows = statement
-					.query_map(params![now, limit], |row| {
+					.query_map(params![now, limit, after], |row| {
 						let links: String = row.get(4)?;
 
 						Ok((
@@ -742,6 +764,12 @@ impl Kernel {
 						))
 					})?
 					.collect::<Result<Vec<_>, _>>()?;
+				// A full page may have more after it: the next starts after its last row, read
+				// or not
+				let next = rows
+					.last()
+					.filter(|_| size > 0 && rows.len() == size)
+					.map(|row| row.0.clone());
 				let mut unsent = Vec::with_capacity(rows.len());
 
 				for (id, decision, kind, due_at, links, queued_at) in rows {
@@ -757,7 +785,38 @@ impl Kernel {
 					}
 				}
 
-				Ok::<_, DbError>(unsent)
+				Ok::<_, DbError>(QueuedPage {
+					notifications: unsent,
+					next,
+				})
+			})
+			.await?)
+	}
+
+	/// Marks every notification of `ids` as sent, all of them or none: the members of a digest
+	/// that went out. How many were not marked before.
+	///
+	/// # Errors
+	///
+	/// When the database can't be written.
+	pub async fn mark_notifications_sent(&self, ids: Vec<String>) -> Result<usize, ActionError> {
+		let clock = std::sync::Arc::clone(&self.inner.clock);
+
+		Ok(self
+			.inner
+			.db
+			.write(move |tx| {
+				let at = clock();
+				let mut statement = tx.prepare(
+					"UPDATE decision_notifications SET sent_at = ?2 WHERE id = ?1 AND sent_at IS NULL",
+				)?;
+				let mut marked = 0;
+
+				for id in &ids {
+					marked += statement.execute(params![id, at])?;
+				}
+
+				Ok::<_, DbError>(marked)
 			})
 			.await?)
 	}

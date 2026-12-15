@@ -348,6 +348,47 @@ async fn holds_a_storm_to_the_flood_cap() -> TestResult {
 	Ok(())
 }
 
+/// The sequence id of each publish the mock was sent, taken or not.
+fn sequences(mock: &MockNtfy) -> Vec<String> {
+	mock.notifications()
+		.iter()
+		.filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok())
+		.map(|body| body["sequence_id"].as_str().unwrap_or_default().to_owned())
+		.collect()
+}
+
+#[tokio::test]
+async fn a_digest_tried_again_is_the_same_message_to_ntfy() -> TestResult {
+	let mock = mock().await?;
+	let mut settings = settings()?;
+	settings.retries = 0;
+	let first = over_mock(&mock, settings.clone(), &[])?;
+	let fixed = event("fixed-3", Category::Fixed, Signal::Opened)?;
+	first.notify(&fixed, NOW).await;
+	let due = first.digest_due().ok_or("a digest is due")?;
+	// Refused, or taken with the answer lost on the way: either way it is sent again
+	mock.inject_times("/", Fault::ServerError(400), 1);
+
+	let refused = first.flush_digest(due).await;
+	let again = first.flush_digest(due + 60).await;
+	// The engine starts afresh and puts the same line in, queued when it was
+	let restarted = over_mock(&mock, settings, &[])?;
+	restarted.notify(&fixed, NOW).await;
+	let after = restarted.flush_digest(due + 120).await;
+	let next = event("fixed-4", Category::Fixed, Signal::Opened)?;
+	first.notify(&next, due + 3600).await;
+	let tomorrow = first.digest_due().ok_or("the next digest is due")?;
+	first.flush_digest(tomorrow).await;
+	let sent = sequences(&mock);
+
+	assert_eq!(refused, Some(Outcome::Failed));
+	assert_eq!((again, after), (Some(Outcome::Sent), Some(Outcome::Sent)));
+	assert_eq!(sent.len(), 4);
+	assert!(sent[..3].iter().all(|id| *id == sent[0]), "{sent:?}");
+	assert_ne!(sent[3], sent[0]);
+	Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn tries_again_when_ntfy_fails_for_a_moment() -> TestResult {
 	let mock = mock().await?;

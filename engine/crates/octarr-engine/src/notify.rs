@@ -55,6 +55,15 @@ const NOTIFY_EVERY: Duration = Duration::from_secs(30);
 /// How long one message may take to reach ntfy, its health check included.
 const SEND_DEADLINE: Duration = Duration::from_secs(10);
 
+/// How long a send already on its way gets to end once the engine begins to stop: within the time
+/// the runner gives a job to stop, with room left to record what ntfy took.
+const STOP_DRAIN: Duration = Duration::from_millis(1500);
+
+const _: () = assert!(
+	STOP_DRAIN.as_millis() + 500 <= crate::shutdown::STOP_JOBS.as_millis(),
+	"a send cut short by the stop must end, and be recorded, before the runner stops the job"
+);
+
 /// The most notifications one pass hands over.
 const PASS_MAX: usize = 50;
 
@@ -93,12 +102,42 @@ impl LocalOffset for Zone {
 	}
 }
 
+/// Whether the engine began to stop, as each try reads it.
+#[derive(Default)]
+struct Halt {
+	/// Set when a pass saw the stop.
+	set: AtomicBool,
+	/// The runner's signal of the pass under way.
+	stopping: Mutex<Option<Stopping>>,
+}
+
+impl Halt {
+	fn is_set(&self) -> bool {
+		self.set.load(Ordering::Acquire)
+			|| self
+				.stopping
+				.lock()
+				.unwrap_or_else(PoisonError::into_inner)
+				.as_ref()
+				.is_some_and(Stopping::is_stopping)
+	}
+
+	fn set(&self) {
+		self.set.store(true, Ordering::Release);
+	}
+
+	/// Reads `stopping` from now on.
+	fn watch(&self, stopping: &Stopping) {
+		*self.stopping.lock().unwrap_or_else(PoisonError::into_inner) = Some(stopping.clone());
+	}
+}
+
 /// Publishes through the ntfy app the registry has now.
 pub struct NtfyTransport {
 	apps: Arc<AppRegistry>,
 	topic: ntfy::Topic,
-	/// Set once the engine begins to stop: no try starts after it.
-	halt: Arc<AtomicBool>,
+	/// Once the engine begins to stop, no try starts.
+	halt: Arc<Halt>,
 }
 
 impl NotifyTransport for NtfyTransport {
@@ -108,7 +147,7 @@ impl NotifyTransport for NtfyTransport {
 	) -> BoxFuture<'a, Result<(), TransportError>> {
 		Box::pin(async move {
 			// Stopping: not tried, and not tried again. The outbox keeps the notification
-			if self.halt.load(Ordering::Acquire) {
+			if self.halt.is_set() {
 				return Err(TransportError::Permanent);
 			}
 
@@ -320,8 +359,8 @@ pub struct Outbox {
 	/// `None` while notifications are off: no topic or no public origin.
 	channel: Option<Channel>,
 	built: Mutex<Option<Built>>,
-	/// Set once the engine begins to stop.
-	halt: Arc<AtomicBool>,
+	/// Once the engine begins to stop, no try starts.
+	halt: Arc<Halt>,
 }
 
 impl Outbox {
@@ -380,7 +419,7 @@ impl Outbox {
 			apps,
 			channel,
 			built: Mutex::new(None),
-			halt: Arc::new(AtomicBool::new(false)),
+			halt: Arc::new(Halt::default()),
 		})
 	}
 
@@ -455,54 +494,78 @@ impl Outbox {
 
 	/// Notes that notification `id`'s line, of `incident`, waits in the digest.
 	fn hold(&self, id: &str, incident: &str) {
-		if let Some(built) = self.lock().as_mut() {
+		if let Some(built) = self.lock().as_mut()
+			&& !built.queued.iter().any(|(held, _)| held == id)
+		{
 			built.queued.push((id.to_owned(), incident.to_owned()));
 		}
 	}
 
-	/// Runs `work` until it ends or the engine begins to stop. Once it does, no try starts any
-	/// more, and a send already on its way has until its deadline to end; `None` when it did not.
+	/// Runs `work` until it ends or the engine begins to stop. The stop is looked at first, so
+	/// once it fired no try starts, and a send already on its way has [`STOP_DRAIN`] to end; `None`
+	/// when it did not.
 	async fn unless_stopping<F: Future>(&self, work: F, stopping: &Stopping) -> Option<F::Output> {
 		tokio::pin!(work);
 
 		tokio::select! {
 			biased;
-			done = &mut work => Some(done),
 			() = stopping.stopped() => {
-				self.halt.store(true, Ordering::Release);
-				tokio::time::timeout(SEND_DEADLINE, work).await.ok()
+				self.halt.set();
+				tokio::time::timeout(STOP_DRAIN, work).await.ok()
 			}
+			done = &mut work => Some(done),
 		}
 	}
 
-	/// Puts the lines the outbox holds as queued in the digest of a notifier that starts afresh,
-	/// once.
+	/// Puts every line the outbox holds as queued in the digest of a notifier that starts
+	/// afresh, page by page, once. A replay the stop cut short counts as not done.
 	async fn replay(
 		&self,
 		notifier: &Notifier<NtfyTransport>,
 		now: i64,
+		stopping: &Stopping,
 		pass: &mut Pass,
-	) -> Result<(), ActionError> {
+	) -> Result<bool, ActionError> {
 		if self.lock().as_ref().is_none_or(|built| built.replayed) {
-			return Ok(());
+			return Ok(true);
 		}
 
-		for unsent in self.kernel.queued_notifications().await? {
-			let Some(event) = event(&unsent) else {
-				self.kernel.mark_notification_sent(&unsent.id).await?;
-				pass.settled += 1;
-				continue;
-			};
+		let mut after = String::new();
 
-			// A line for the digest is never sent on its own. It keeps the digest it was meant for
-			let queued = unsent.queued_at.map_or(now, |at| (at / 1000).min(now));
+		loop {
+			if stopping.is_stopping() {
+				return Ok(false);
+			}
 
-			if matches!(
-				notifier.notify(&event, queued).await,
-				Outcome::QueuedForDigest | Outcome::Deduplicated
-			) {
-				self.hold(&unsent.id, event.incident.as_str());
-				pass.queued += 1;
+			let page = self.kernel.queued_notifications(&after).await?;
+
+			for unsent in page.notifications {
+				if stopping.is_stopping() {
+					return Ok(false);
+				}
+
+				let Some(event) = event(&unsent) else {
+					self.kernel.mark_notification_sent(&unsent.id).await?;
+					pass.settled += 1;
+					continue;
+				};
+
+				// A line for the digest is never sent on its own. It keeps the digest it was
+				// meant for
+				let queued = unsent.queued_at.map_or(now, |at| (at / 1000).min(now));
+
+				if matches!(
+					notifier.notify(&event, queued).await,
+					Outcome::QueuedForDigest | Outcome::Deduplicated
+				) {
+					self.hold(&unsent.id, event.incident.as_str());
+					pass.queued += 1;
+				}
+			}
+
+			match page.next {
+				Some(next) => after = next,
+				None => break,
 			}
 		}
 
@@ -510,7 +573,7 @@ impl Outbox {
 			built.replayed = true;
 		}
 
-		Ok(())
+		Ok(true)
 	}
 
 	/// Sends the digest if it is due, and marks sent what it held once ntfy took it.
@@ -530,14 +593,18 @@ impl Outbox {
 		pass.digest = digest;
 
 		if digest == Some(Outcome::Sent) {
-			let sent = self
+			let sent: Vec<String> = self
 				.lock()
-				.as_mut()
-				.map_or_default(|built| std::mem::take(&mut built.queued));
+				.as_ref()
+				.map_or_default(|built| built.queued.iter().map(|(id, _)| id.clone()).collect());
 
-			for (id, _) in sent {
-				self.kernel.mark_notification_sent(&id).await?;
-				pass.digested += 1;
+			// The digest's lines are marked in one go, all of them or none, and forgotten only
+			// then
+			self.kernel.mark_notifications_sent(sent.clone()).await?;
+			pass.digested += sent.len();
+
+			if let Some(built) = self.lock().as_mut() {
+				built.queued.retain(|(id, _)| !sent.contains(id));
 			}
 		}
 
@@ -562,8 +629,13 @@ impl Outbox {
 			return Ok(pass);
 		}
 
+		self.halt.watch(stopping);
 		let notifier = self.notifier(channel).map_err(ActionError::Invalid)?;
-		self.replay(&notifier, now, &mut pass).await?;
+
+		if !self.replay(&notifier, now, stopping, &mut pass).await? {
+			return Ok(pass);
+		}
+
 		let mut failures = 0;
 
 		for unsent in self.kernel.unsent_notifications(PASS_MAX).await? {

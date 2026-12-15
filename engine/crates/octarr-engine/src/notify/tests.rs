@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, AtomicU32};
 
 use octarr_core::actions::{
-	self, Actor, CORE_SERVICE, DecisionDraft, Limits, Mode, Playbook, Proposal, Target,
+	self, Actor, CORE_SERVICE, DecisionDraft, Limits, Mode, Playbook, Proposal, Target, UNSENT_MAX,
 };
 use octarr_core::config::files::AppsConfig;
 use octarr_core::db::{Database, DbOptions};
@@ -86,6 +86,7 @@ impl actions::Handler for Waits {
 /// registry of the apps it reads.
 struct Rig {
 	scratch: Scratch,
+	db: Database,
 	kernel: Kernel,
 	apps: Arc<AppRegistry>,
 	clock: Arc<AtomicI64>,
@@ -101,7 +102,7 @@ impl Rig {
 		let clock = Arc::new(AtomicI64::new(NOW * 1000));
 		let read = Arc::clone(&clock);
 		let kernel = Kernel::with(
-			db,
+			db.clone(),
 			Events::new(0),
 			Limits::default(),
 			Arc::new(move || read.load(Ordering::Acquire)),
@@ -116,6 +117,7 @@ impl Rig {
 		let apps = Arc::new(AppRegistry::new(&Registry::new())?);
 		let rig = Self {
 			scratch,
+			db,
 			kernel,
 			apps,
 			clock,
@@ -220,6 +222,32 @@ impl Rig {
 		self.kernel.settle().await?;
 
 		Ok(NOW + 2 * DAY)
+	}
+
+	/// `count` more weekly reminders of decision `id`, each a line already waiting in the digest
+	/// since a minute before `NOW`.
+	async fn queue_weekly(&self, id: &str, count: usize) -> Result<(), Box<dyn std::error::Error>> {
+		let id = id.to_owned();
+		let count = i64::try_from(count)?;
+
+		self.db
+			.write(move |tx| {
+				for week in 1..=count {
+					tx.execute(
+						"INSERT INTO decision_notifications
+							(id, decision_id, kind, due_at, links_json, created_at, queued_at)
+						VALUES (?1, ?2, 'reminder_weekly', ?3, '[]', ?3, ?3)",
+						octarr_core::db::rusqlite::params![
+							format!("week-{week:04}"),
+							id,
+							(NOW - 60) * 1000 - week
+						],
+					)?;
+				}
+				Ok::<_, octarr_core::db::DbError>(())
+			})
+			.await?;
+		Ok(())
 	}
 
 	fn advance(&self, seconds: i64) {
@@ -454,7 +482,12 @@ async fn a_line_for_the_digest_outlives_a_restart_and_is_sent_once_ntfy_takes_it
 	let before = rig.outbox(Some(TOPIC))?;
 	let later = rig.default_one(&before).await?;
 	let queued = before.pass(later, &Stopping::never()).await?;
-	let waiting = rig.kernel.queued_notifications().await?.len();
+	let waiting = rig
+		.kernel
+		.queued_notifications("")
+		.await?
+		.notifications
+		.len();
 	drop(before);
 
 	// The engine starts again before the digest's hour, and ntfy is down when the hour comes
@@ -463,7 +496,12 @@ async fn a_line_for_the_digest_outlives_a_restart_and_is_sent_once_ntfy_takes_it
 	let hour = later + 6 * 3600;
 	ntfy.state().healthy = false;
 	let down = after.pass(hour, &Stopping::never()).await?;
-	let still = rig.kernel.queued_notifications().await?.len();
+	let still = rig
+		.kernel
+		.queued_notifications("")
+		.await?
+		.notifications
+		.len();
 	ntfy.state().healthy = true;
 	let up = after.pass(hour + 30, &Stopping::never()).await?;
 	let sent = messages(&ntfy);
@@ -474,7 +512,14 @@ async fn a_line_for_the_digest_outlives_a_restart_and_is_sent_once_ntfy_takes_it
 	assert_eq!((down.queued, down.digest), (1, Some(Outcome::Failed)));
 	assert_eq!(still, 1);
 	assert_eq!((up.digest, up.digested), (Some(Outcome::Sent), 1));
-	assert_eq!(rig.kernel.queued_notifications().await?.len(), 0);
+	assert_eq!(
+		rig.kernel
+			.queued_notifications("")
+			.await?
+			.notifications
+			.len(),
+		0
+	);
 	assert_eq!(sent.len(), 2);
 	assert!(
 		text(sent.last().unwrap_or(&Value::Null))
@@ -500,7 +545,14 @@ async fn a_line_for_the_digest_outlives_a_reload_that_changes_a_secret() -> Test
 		(due.queued, due.digest, due.digested),
 		(1, Some(Outcome::Sent), 1)
 	);
-	assert_eq!(rig.kernel.queued_notifications().await?.len(), 0);
+	assert_eq!(
+		rig.kernel
+			.queued_notifications("")
+			.await?
+			.notifications
+			.len(),
+		0
+	);
 	assert!(
 		text(sent.last().unwrap_or(&Value::Null))
 			.contains("No answer by the deadline, so nothing ran: Replace a file")
@@ -590,6 +642,93 @@ async fn once_the_engine_stops_no_further_notification_is_started() -> TestResul
 	assert_eq!(messages(&ntfy), Vec::<Value>::new());
 	// Nothing was refused: each is tried as it was once the engine runs again
 	assert_eq!(rig.kernel.unsent_notifications(10).await?.len(), 3);
+	Ok(())
+}
+
+#[tokio::test]
+async fn every_line_waiting_in_the_digest_is_put_back_after_a_restart() -> TestResult {
+	let ntfy = ntfy().await?;
+	let rig = Rig::new(Some(&ntfy)).await?;
+	let id = rig.propose("ask", "Replace a file").await?;
+	// More than one page of lines, which the engine queued before it stopped
+	let total = UNSENT_MAX + 5;
+	rig.queue_weekly(&id, total).await?;
+	let outbox = rig.outbox(Some(TOPIC))?;
+
+	// 08:00 UTC is 09:00 an hour east of UTC: the digest the lines were queued for
+	let due = outbox.pass(NOW + 6 * 3600, &Stopping::never()).await?;
+
+	assert_eq!(due.queued, total);
+	assert_eq!((due.digest, due.digested), (Some(Outcome::Sent), total));
+	assert_eq!(
+		rig.kernel
+			.queued_notifications("")
+			.await?
+			.notifications
+			.len(),
+		0
+	);
+	assert_eq!(
+		rig.kernel
+			.notifications()
+			.await?
+			.notifications
+			.iter()
+			.filter(|notification| notification.sent_at.is_none())
+			.count(),
+		0
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_digest_ntfy_may_have_taken_is_sent_again_as_the_same_message() -> TestResult {
+	let ntfy = ntfy().await?;
+	let rig = Rig::new(Some(&ntfy)).await?;
+	let mut outbox = rig.outbox(Some(TOPIC))?;
+	once(&mut outbox);
+	let later = rig.default_one(&outbox).await?;
+	outbox.pass(later, &Stopping::never()).await?;
+	let hour = later + 6 * 3600;
+	// The answer is lost on the way: ntfy may have taken it
+	ntfy.inject_times("/", Fault::ServerError(400), 1);
+
+	let lost = outbox.pass(hour, &Stopping::never()).await?;
+	let again = outbox.pass(hour + 30, &Stopping::never()).await?;
+	let sequences: Vec<String> = ntfy
+		.notifications()
+		.iter()
+		.filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok())
+		.map(|body| body["sequence_id"].as_str().unwrap_or_default().to_owned())
+		.collect();
+
+	assert_eq!(lost.digest, Some(Outcome::Failed));
+	assert_eq!((again.digest, again.digested), (Some(Outcome::Sent), 1));
+	// The decision's own message, then the digest twice under one id
+	assert_eq!(sequences.len(), 3);
+	assert_eq!(sequences[1], sequences[2]);
+	Ok(())
+}
+
+#[tokio::test]
+async fn once_the_stop_fired_a_try_does_not_reach_ntfy() -> TestResult {
+	let ntfy = ntfy().await?;
+	let rig = Rig::new(Some(&ntfy)).await?;
+	let outbox = rig.outbox(Some(TOPIC))?;
+	rig.propose("ask", "Replace a file").await?;
+	let unsent = rig.kernel.unsent_notifications(1).await?;
+	let event = unsent.first().and_then(event).ok_or("an event to send")?;
+	let channel = outbox.channel.as_ref().ok_or("a channel")?;
+	let notifier = outbox.notifier(channel)?;
+	let (stop, stopped) = tokio::sync::watch::channel(false);
+	outbox.halt.watch(&Stopping::watching(stopped));
+
+	// Fired between two tries, before the pass under way looked at it
+	stop.send(true)?;
+	let outcome = notifier.notify(&event, NOW).await;
+
+	assert_eq!(outcome, Outcome::Failed);
+	assert_eq!(ntfy.requests().len(), 0);
 	Ok(())
 }
 

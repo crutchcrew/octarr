@@ -10,7 +10,7 @@ use super::super::{
 	DecisionDraft, DecisionStatus, Mode, OutcomeKind, Policy, Proposal, Status, Via,
 };
 use super::{App, Rig, SERVICE, proposal, replacement};
-use crate::actions::{DAY_MS, HOUR_MS, Limits, Unsent};
+use crate::actions::{DAY_MS, HOUR_MS, Limits, UNSENT_MAX, Unsent};
 use crate::db::DbError;
 use crate::db::testing::{err, ok};
 
@@ -1338,7 +1338,7 @@ async fn a_notification_in_the_digest_waits_there_until_the_digest_is_sent() {
 	let queued = ok(rig.kernel.mark_notification_queued(&id).await);
 	let twice = ok(rig.kernel.mark_notification_queued(&id).await);
 	let unsent = ok(rig.kernel.unsent_notifications(10).await);
-	let waiting = ok(rig.kernel.queued_notifications().await);
+	let waiting = ok(rig.kernel.queued_notifications("").await).notifications;
 	let sent = ok(rig.kernel.mark_notification_sent(&id).await);
 
 	assert!(queued);
@@ -1353,7 +1353,62 @@ async fn a_notification_in_the_digest_waits_there_until_the_digest_is_sent() {
 	);
 	assert!(sent);
 	assert_eq!(
-		ok(rig.kernel.queued_notifications().await),
+		ok(rig.kernel.queued_notifications("").await).notifications,
+		Vec::<Unsent>::new()
+	);
+}
+
+#[tokio::test]
+async fn the_digest_s_lines_are_read_page_by_page_and_marked_sent_together() {
+	let rig = Rig::new().await;
+	let decision = rig
+		.propose("ask", "abc")
+		.await
+		.decision_id
+		.unwrap_or_default();
+	// One line a week for a long while, every one of them waiting in the digest
+	let total = UNSENT_MAX + 5;
+	ok(rig
+		.db
+		.write(move |tx| {
+			for week in 1..=total {
+				tx.execute(
+					"INSERT INTO decision_notifications
+						(id, decision_id, kind, due_at, links_json, created_at, queued_at)
+					VALUES (?1, ?2, 'reminder_weekly', ?3, '[]', 0, 1)",
+					rusqlite::params![
+						format!("week-{week:04}"),
+						decision,
+						i64::try_from(week).unwrap_or(0)
+					],
+				)?;
+			}
+			Ok::<_, DbError>(())
+		})
+		.await);
+
+	let first = ok(rig.kernel.queued_notifications("").await);
+	let after = first.next.clone().unwrap_or_default();
+	let second = ok(rig.kernel.queued_notifications(&after).await);
+	let ids: Vec<String> = first
+		.notifications
+		.iter()
+		.chain(&second.notifications)
+		.map(|unsent| unsent.id.clone())
+		.collect();
+	let marked = ok(rig.kernel.mark_notifications_sent(ids.clone()).await);
+	let again = ok(rig.kernel.mark_notifications_sent(ids.clone()).await);
+	let mut unique = ids.clone();
+	unique.dedup();
+
+	assert_eq!(first.notifications.len(), UNSENT_MAX);
+	assert!(first.next.is_some());
+	assert_eq!(second.notifications.len(), 5);
+	assert_eq!(second.next, None);
+	assert_eq!(unique.len(), total);
+	assert_eq!((marked, again), (total, 0));
+	assert_eq!(
+		ok(rig.kernel.queued_notifications("").await).notifications,
 		Vec::<Unsent>::new()
 	);
 }
