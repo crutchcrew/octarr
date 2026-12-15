@@ -608,6 +608,36 @@ async fn callers_inside_the_freshness_window_share_one_request() -> TestResult {
 }
 
 #[tokio::test]
+async fn what_it_can_do_is_read_from_a_fresh_status_without_asking_again() -> TestResult {
+	let rig = Rig::start().await?;
+	let client = rig.client(Options::default())?;
+	rig.mock.state().rpc_version = 17;
+
+	let status = client.status(far()).await;
+	let before = rig.mock.requests().len();
+	let capabilities = client.capabilities(far()).await?;
+
+	assert!(status.reachable);
+	assert_eq!(rig.mock.requests().len(), before);
+	assert!(!capabilities.sequential);
+	Ok(())
+}
+
+#[tokio::test]
+async fn what_it_can_do_is_asked_once_the_status_is_no_longer_fresh() -> TestResult {
+	let rig = Rig::start().await?;
+	let client = rig.client(no_cache())?;
+
+	client.status(far()).await;
+	let before = rig.asked("session_get");
+	let capabilities = client.capabilities(far()).await?;
+
+	assert_eq!(rig.asked("session_get"), before + 1);
+	assert!(capabilities.sequential);
+	Ok(())
+}
+
+#[tokio::test]
 async fn describes_one_transfer_with_files_trackers_and_peers() -> TestResult {
 	let rig = Rig::start().await?;
 	let client = rig.client(no_cache())?;

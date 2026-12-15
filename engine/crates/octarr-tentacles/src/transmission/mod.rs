@@ -158,16 +158,23 @@ impl Transmission {
 			settings,
 		);
 		let rpc = Rpc::new(base.client());
+		let overview = cached(&rpc, options.transfers_ttl, |rpc, deadline| async move {
+			overview(&rpc, deadline).await
+		});
+		let session = Recent {
+			overview: overview.clone(),
+			fresh_for: options.transfers_ttl,
+		};
 
 		Self {
 			transfers: cached(&rpc, options.transfers_ttl, |rpc, deadline| async move {
 				transfers(&rpc, deadline).await
 			}),
-			overview: cached(&rpc, options.transfers_ttl, |rpc, deadline| async move {
-				overview(&rpc, deadline).await
-			}),
-			abilities: cached(&rpc, options.client_ttl, |rpc, deadline| async move {
-				abilities(&rpc, deadline).await
+			overview,
+			abilities: cached(&rpc, options.client_ttl, move |rpc, deadline| {
+				let session = session.clone();
+
+				async move { abilities(&rpc, &session, deadline).await }
 			}),
 			port: options.port_test_ttl.map(|ttl| {
 				cached(&rpc, ttl, |rpc, deadline| async move {
@@ -782,6 +789,30 @@ fn label_of(category: &str) -> Result<&str, Error> {
 	Ok(category)
 }
 
+/// The overview as the cache holds it, for a read that needs only what its session says.
+#[derive(Clone)]
+struct Recent {
+	overview: Cache<(), Arc<Overview>>,
+	fresh_for: Duration,
+}
+
+impl Recent {
+	/// The RPC version of the session the last overview read, if that read succeeded and is still
+	/// fresh. Nothing is sent.
+	fn rpc_version(&self) -> Option<i64> {
+		let entry = self.overview.peek(&());
+		let fresh = entry.error.is_none()
+			&& entry
+				.loaded_at
+				.is_some_and(|loaded| loaded.elapsed() < self.fresh_for);
+
+		entry
+			.value
+			.filter(|_| fresh)
+			.map(|overview| overview.session.rpc_version)
+	}
+}
+
 /// A cache of one value read with `load`.
 fn cached<V, F, Fut>(rpc: &Rpc, ttl: Duration, load: F) -> Cache<(), V>
 where
@@ -841,14 +872,23 @@ async fn overview(rpc: &Rpc, deadline: Instant) -> Result<Arc<Overview>, Error> 
 /// answers this read has them, but for `sequential_download`, which came with RPC version 18.
 /// The queue can always be reordered: a torrent has a place in it whether or not the queue limits
 /// anything.
-async fn abilities(rpc: &Rpc, deadline: Instant) -> Result<Capabilities, Error> {
-	let fields = json!({ "fields": ["rpc_version"] });
-	let session: Session = rpc.read("session_get", fields, deadline).await?;
+///
+/// The RPC version is taken from an overview read a moment ago when there is one: its session
+/// says the version too, and a daemon asked once a minute at most need not be asked it twice.
+async fn abilities(rpc: &Rpc, recent: &Recent, deadline: Instant) -> Result<Capabilities, Error> {
+	let rpc_version = if let Some(version) = recent.rpc_version() {
+		version
+	} else {
+		let fields = json!({ "fields": ["rpc_version"] });
+		let session: Session = rpc.read("session_get", fields, deadline).await?;
+
+		session.rpc_version
+	};
 
 	Ok(Capabilities {
 		reorder: true,
 		force_start: false,
-		sequential: session.rpc_version >= RPC_WITH_SEQUENTIAL,
+		sequential: rpc_version >= RPC_WITH_SEQUENTIAL,
 		file_priority: true,
 		// As labels, which are not the same thing: see the top of this file
 		categories: true,
