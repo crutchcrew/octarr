@@ -81,12 +81,22 @@ async fn a_fresh_database_gets_the_heads_tables() {
 
 	assert_eq!(
 		applied(&report),
-		["core 0001_init", "core 0002_auth", "core 0003_api_tokens"]
+		[
+			"core 0001_init",
+			"core 0002_auth",
+			"core 0003_api_tokens",
+			"core 0004_action_kernel"
+		]
 	);
 	assert_eq!(report.already, 0);
 	assert_eq!(
 		recorded(&db).await,
-		["core 1 init", "core 2 auth", "core 3 api_tokens"]
+		[
+			"core 1 init",
+			"core 2 auth",
+			"core 3 api_tokens",
+			"core 4 action_kernel"
+		]
 	);
 	let (checksum, applied_at): (String, i64) = ok(db
 		.read(|connection| {
@@ -140,22 +150,23 @@ async fn a_second_run_applies_only_what_is_new() {
 		applied(&first),
 		["notes 0001_init", "notes 0002_views_and_triggers"]
 	);
-	assert_eq!(first.already, 3);
+	assert_eq!(first.already, 4);
 	assert_eq!(
 		again,
 		MigrationReport {
 			applied: vec![],
-			already: 5
+			already: 6
 		}
 	);
 	assert_eq!(applied(&next), ["notes 0003_pinned"]);
-	assert_eq!(next.already, 5);
+	assert_eq!(next.already, 6);
 	assert_eq!(
 		recorded(&db).await,
 		[
 			"core 1 init",
 			"core 2 auth",
 			"core 3 api_tokens",
+			"core 4 action_kernel",
 			"notes 1 init",
 			"notes 2 views_and_triggers",
 			"notes 3 pinned"
@@ -229,6 +240,7 @@ async fn a_migration_that_fails_leaves_no_trace_and_stops_the_sequence() {
 			"core 1 init",
 			"core 2 auth",
 			"core 3 api_tokens",
+			"core 4 action_kernel",
 			"notes 1 init"
 		]
 	);
@@ -278,7 +290,7 @@ async fn a_database_ahead_of_the_binary_is_refused() {
 	);
 	// Refused before anything was applied
 	assert_eq!(objects(&db, "fresh_").await, Vec::<String>::new());
-	assert_eq!(recorded(&db).await.len(), 6);
+	assert_eq!(recorded(&db).await.len(), 7);
 }
 
 #[tokio::test]
@@ -307,7 +319,7 @@ async fn a_recorded_migration_that_changed_is_refused() {
 	);
 	assert!(error.to_string().contains("never edited"), "{error}");
 	// The third migration was new and fine, but nothing runs on a database that fails the check
-	assert_eq!(recorded(&db).await.len(), 5);
+	assert_eq!(recorded(&db).await.len(), 6);
 }
 
 #[tokio::test]
@@ -332,7 +344,7 @@ async fn line_endings_do_not_change_a_checksum() {
 
 	let report = ok(db.migrate(&[WINDOWS]).await);
 
-	assert_eq!(report.already, 4);
+	assert_eq!(report.already, 5);
 }
 
 /// Migrations of the "notes" service that reach outside its prefix, and the object each is
@@ -480,7 +492,7 @@ async fn a_service_migration_outside_its_prefix_is_rolled_back() {
 			"{sql}: {error}"
 		);
 		assert_eq!(objects(&db, "").await, schema_before, "{sql}");
-		assert_eq!(recorded(&db).await.len(), 5, "{sql}");
+		assert_eq!(recorded(&db).await.len(), 6, "{sql}");
 		assert_eq!(
 			number(&db, "SELECT count(*) FROM settings WHERE value = 'v'").await,
 			1,
@@ -619,7 +631,7 @@ async fn a_migration_that_breaks_a_foreign_key_is_rolled_back() {
 		"migration notes 0003_orphans left foreign key violations: notes_notes row 1 references a missing notes_folders"
 	);
 	assert_eq!(number(&db, "SELECT count(*) FROM notes_notes").await, 0);
-	assert_eq!(recorded(&db).await.len(), 5);
+	assert_eq!(recorded(&db).await.len(), 6);
 }
 
 #[tokio::test]
@@ -661,7 +673,12 @@ async fn a_migration_that_ends_its_transaction_is_refused() {
 		assert_eq!(objects(&db, "").await, schema_before);
 		assert_eq!(
 			recorded(&db).await,
-			["core 1 init", "core 2 auth", "core 3 api_tokens"]
+			[
+				"core 1 init",
+				"core 2 auth",
+				"core 3 api_tokens",
+				"core 4 action_kernel"
+			]
 		);
 	}
 
@@ -735,7 +752,12 @@ async fn malformed_sets_are_refused_before_the_database_is_touched() {
 	// Not even the good set that came before the bad one ran
 	assert_eq!(
 		recorded(&db).await,
-		["core 1 init", "core 2 auth", "core 3 api_tokens"]
+		[
+			"core 1 init",
+			"core 2 auth",
+			"core 3 api_tokens",
+			"core 4 action_kernel"
+		]
 	);
 }
 

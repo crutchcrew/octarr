@@ -120,6 +120,8 @@ test.describe('content security policy', () => {
 		await walkAccount(page)
 		await walkSignIn(page)
 		await nonceOfPage(page, await page.goto('/apps'))
+		await nonceOfPage(page, await page.goto('/ledger'))
+		await nonceOfPage(page, await page.goto('/decisions'))
 		await nonceOfPage(page, await page.goto('/account/events'))
 		await page.getByRole('button', { name: 'Publish a test event' }).click()
 		await expect(page.getByRole('status')).toContainText('Published core.test')

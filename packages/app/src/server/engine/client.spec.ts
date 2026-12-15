@@ -1,5 +1,7 @@
 import { describe, expect, it, mock } from 'bun:test'
 
+import * as v from 'valibot'
+
 import { ENGINE_HEADER, UNREACHABLE } from '#/server/engine'
 
 import { createEngineApi, UNREADABLE } from './client'
@@ -73,6 +75,55 @@ describe('createEngineApi', () => {
 			'/api/v1/downloads/transfers',
 			'/api/v1/downloads/transfers?state=seeding&q=a+b',
 			'/api/v1/downloads/transfers/my%20client/a%2Fb',
+		])
+	})
+
+	it('reads the kernel under the API and writes to it under the internal routes', async () => {
+		const asked: { method: string; url: string; body: unknown }[] = []
+
+		const Body = v.optional(v.string(), 'null')
+
+		const send = mock(async (url: string, init: RequestInit) => {
+			const { pathname, search } = new URL(url)
+			const body: unknown = JSON.parse(v.parse(Body, init.body))
+
+			asked.push({ method: init.method ?? 'GET', url: `${pathname}${search}`, body })
+
+			return Response.json({})
+		})
+
+		const api = createEngineApi(SETTINGS, send)
+
+		const reader = new Request('http://localhost/', { headers: { Cookie: 'octarr_session=t' } })
+
+		await api.ledger(reader, new URLSearchParams({ status: 'shadow' }))
+		await api.ledger(reader, new URLSearchParams())
+		await api.action(reader, 'a/b')
+		await api.decisions(reader)
+		await api.oneTap(reader, 'v1.a.b')
+		await api.changeMode(reader, { op: 'set_mode', mode: 'auto' })
+		await api.undo(reader, 'a/b', true)
+		await api.answer(reader, 'd1', { choice: 'approve', remember: null, confirmed: true })
+		await api.answerOneTap(reader, 'v1.a.b')
+
+		expect(asked).toEqual([
+			{ method: 'GET', url: '/api/v1/core/actions?status=shadow', body: null },
+			{ method: 'GET', url: '/api/v1/core/actions', body: null },
+			{ method: 'GET', url: '/api/v1/core/actions/a%2Fb', body: null },
+			{ method: 'GET', url: '/api/v1/core/decisions', body: null },
+			{ method: 'GET', url: '/api/v1/core/decisions/one-tap?token=v1.a.b', body: null },
+			{
+				method: 'POST',
+				url: '/internal/core/actions/mode',
+				body: { op: 'set_mode', mode: 'auto' },
+			},
+			{ method: 'POST', url: '/internal/core/actions/a%2Fb/undo', body: { confirmed: true } },
+			{
+				method: 'POST',
+				url: '/internal/core/decisions/d1/answer',
+				body: { choice: 'approve', remember: null, confirmed: true },
+			},
+			{ method: 'POST', url: '/internal/core/decisions/one-tap', body: { token: 'v1.a.b' } },
 		])
 	})
 

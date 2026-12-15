@@ -13,8 +13,19 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   it again. An admin sees it at work on Account › Events. `OCTARR_EVENT_STREAMS_MAX` caps the
   streams open at once (256).
 - API tokens for scripts: an admin makes one on Account › API tokens, with its scopes and an
-  optional expiry, and sees it once. A token works only under `/api/v1/`, as
+  optional expiry and the agent it is for, and sees it once. A token works only under `/api/v1/`, as
   `Authorization: Bearer <token>`, and can be revoked at once.
+- An action kernel: every change octarr makes to an app, from a service, a page or an API token,
+  goes through one path that classes it, checks its guards and writes it to a ledger before it is
+  sent. A fresh install only observes. The Ledger page lists every action with what came of it, and
+  lets an admin choose observe, assist or auto, narrow a service or a playbook, undo an action, or
+  engage safe mode, which freezes every change until an admin clears it, or take a standing rule
+  away. An undo that destroys something is confirmed on the page. An app that is down or a
+  storage sentinel that is gone holds back what could strike on missing evidence.
+- A Decisions page for what octarr won't do without an owner: fixed choices, a deadline and a
+  default that changes nothing, Always and Never rules, answers that destroy data taken only from
+  an admin on the page and confirmed a second time, escalations that only tell, and one-tap links, kept for notifications,
+  for answers that destroy nothing.
 - A strict Content-Security-Policy on every page: scripts and styles only from octarr itself, or
   inline with a nonce made for that page, and no frames, plugins or other origins. Responses also
   carry `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy` and a `Permissions-Policy`

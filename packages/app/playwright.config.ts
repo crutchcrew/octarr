@@ -259,6 +259,11 @@ const healer = server(8, {
 	...SERVICES.keys,
 })
 
+// The head's own rehearsal playbooks, which act on nothing outside the engine, give the action
+// kernel something to run without an app
+const actions = server(9, { OCTARR_ACTIONS_REHEARSAL: '1' })
+
+
 /** The mock apps, up before the engines that read them. */
 const mocks = {
 	reuseExistingServer: false,
@@ -322,6 +327,11 @@ export default defineConfig({
 			testMatch: 'healer.spec.ts',
 			use: { ...devices['Desktop Chrome'], baseURL: healer.origin },
 		},
+		{
+			name: 'actions',
+			testMatch: 'actions.spec.ts',
+			use: { ...devices['Desktop Chrome'], baseURL: actions.origin },
+		},
 	],
 	webServer: [
 		accounts.webServer,
@@ -335,5 +345,6 @@ export default defineConfig({
 		downloadMocks,
 		downloads.webServer,
 		healer.webServer,
+		actions.webServer,
 	],
 })

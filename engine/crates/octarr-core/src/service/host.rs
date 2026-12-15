@@ -24,6 +24,7 @@ use super::{
 	API_PREFIX, APPS_PAGE, MountError, NavEntry, Needs, Off, Service, ServiceError,
 	ServiceErrorCode, State, Summary, SummaryError,
 };
+use crate::actions::{Kernel, ServiceActions};
 use crate::apps::Apps;
 use crate::db::{Database, MigrationSet};
 use crate::events::Events;
@@ -32,11 +33,27 @@ use crate::log;
 use crate::metrics::{Counter, Gauge, Registry};
 use crate::server::RouteClass;
 
-/// Ids a service may not take: the head's own owner, and the first segments of the head's and
-/// the web process's own paths.
-const RESERVED: [&str; 13] = [
-	CORE_OWNER, "api", "apps", "internal", "login", "logout", "setup", "settings", "healthz",
-	"readyz", "metrics", "src", "assets",
+/// Ids a service may not take: the head's own owner, the first segments of the head's and the web
+/// process's own paths, and the prefixes of the head's tables (a service's tables are named
+/// `<id>_…`, so a service called `action` would reach the ledger).
+const RESERVED: [&str; 17] = [
+	CORE_OWNER,
+	"api",
+	"apps",
+	"internal",
+	"login",
+	"logout",
+	"setup",
+	"settings",
+	"healthz",
+	"readyz",
+	"metrics",
+	"src",
+	"assets",
+	"action",
+	"actions",
+	"decisions",
+	"ledger",
 ];
 
 /// The longest id: it is a prefix of table and metric names.
@@ -108,6 +125,9 @@ pub struct Registrar {
 	/// The bus the services publish on and read their watchers from. A bus of their own, which
 	/// no stream carries, until [`Registrar::telling`] names the engine's.
 	events: Option<Events>,
+	/// The kernel the services' playbooks register with; a kernel of its own over the head's
+	/// database when none is given.
+	actions: Option<Kernel>,
 }
 
 impl fmt::Debug for Registrar {
@@ -129,6 +149,13 @@ impl Registrar {
 	#[must_use]
 	pub fn telling(mut self, events: Events) -> Self {
 		self.events = Some(events);
+		self
+	}
+
+	/// The action kernel the services reach through their [`Context`].
+	#[must_use]
+	pub fn with_actions(mut self, kernel: Kernel) -> Self {
+		self.actions = Some(kernel);
 		self
 	}
 
@@ -220,6 +247,9 @@ impl Registrar {
 		)?;
 		let mut slots = Vec::with_capacity(self.services.len());
 		let mut jobs = Vec::new();
+		let kernel = self
+			.actions
+			.unwrap_or_else(|| Kernel::new(head.db.clone(), Events::new(0)));
 
 		for (index, service) in self.services.into_iter().enumerate() {
 			let id = service.id();
@@ -233,6 +263,7 @@ impl Registrar {
 				head.registry.clone(),
 				Arc::clone(&jobs_handle),
 				events.clone(),
+				ServiceActions::new(id, kernel.clone()),
 			);
 			let routes = service
 				.routes(&context)

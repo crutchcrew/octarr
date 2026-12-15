@@ -40,6 +40,11 @@ fn write_the_api_types() -> Result<(), Box<dyn std::error::Error>> {
 	ServicesAnswer::export_all(&config)?;
 	HomeAnswer::export_all(&config)?;
 	ConfigAnswer::export_all(&config)?;
+	octarr_core::actions::LedgerAnswer::export_all(&config)?;
+	octarr_core::actions::ProposeAnswer::export_all(&config)?;
+	octarr_core::actions::DecisionsAnswer::export_all(&config)?;
+	octarr_core::actions::AnswerOutcome::export_all(&config)?;
+	octarr_core::actions::OneTapAnswer::export_all(&config)?;
 	octarr_core::service::ServiceError::export_all(&config)?;
 	octarr_healer::HealerStatus::export_all(&config)?;
 	octarr_healer::web::answers::OverviewAnswer::export_all(&config)?;

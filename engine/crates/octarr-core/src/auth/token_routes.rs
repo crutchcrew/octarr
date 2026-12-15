@@ -28,6 +28,7 @@ fn listed(token: &Listed) -> serde_json::Value {
 		"name": token.name,
 		"scopes": token.scopes.iter().map(Scope::as_str).collect::<Vec<_>>(),
 		"createdBy": token.created_by,
+		"agent": token.agent,
 		"createdAt": token.created_at,
 		"lastUsedAt": token.last_used_at,
 		"expiresAt": token.expires_at,
@@ -64,6 +65,9 @@ struct Create {
 	/// Days until it expires; never when left out.
 	#[serde(default)]
 	expires_in_days: Option<i64>,
+	/// The agent it is for; an agent of its own when left out or empty.
+	#[serde(default)]
+	agent: Option<String>,
 }
 
 /// `POST /internal/auth/tokens/create`: makes a token and answers with it, the one time it is
@@ -90,7 +94,13 @@ async fn create(
 	};
 
 	match auth
-		.create_token(&admin, &form.name, scopes, form.expires_in_days)
+		.create_agent_token(
+			&admin,
+			&form.name,
+			form.agent.as_deref(),
+			scopes,
+			form.expires_in_days,
+		)
 		.await
 	{
 		Ok(Ok(minted)) => done(

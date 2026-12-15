@@ -49,8 +49,9 @@
 //! # Connections
 //!
 //! The file is in WAL mode, so readers never wait for the writer and the writer never waits for
-//! readers. Every connection sets `busy_timeout = 5000`; the writer also sets `synchronous = NORMAL`
-//! and `foreign_keys = ON`.
+//! readers. Every connection sets `busy_timeout = 5000`; the writer also sets `synchronous = FULL`,
+//! so a committed transaction survives a power cut (the action kernel writes a row before it calls
+//! an app, and must find it after), and `foreign_keys = ON`.
 //!
 //! - **One writer.** [`Database::write`] calls run one at a time, in the order they were made, each
 //!   in its own `BEGIN IMMEDIATE` transaction: committed when the closure returns `Ok`, rolled back
@@ -429,7 +430,7 @@ fn open_writer(path: &Path) -> Result<(Connection, Gate), DbError> {
 	}
 
 	connection
-		.pragma_update(None, "synchronous", "NORMAL")
+		.pragma_update(None, "synchronous", "FULL")
 		.map_err(&failed)?;
 	connection
 		.pragma_update(None, "foreign_keys", true)

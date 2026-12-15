@@ -41,6 +41,9 @@ proptest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [features]
+# The head's rehearsal playbooks, which the end-to-end suite drives the action kernel with. Never in
+# a release build: without it `OCTARR_ACTIONS_REHEARSAL=1` is refused.
+e2e-rehearsal = []
 # Lets tests make a `WritePermit`. Only `[dev-dependencies]` may turn this on.
 test-support = []
 # The TypeScript types of what the API sends, for `bun run types`. Never in a release build.

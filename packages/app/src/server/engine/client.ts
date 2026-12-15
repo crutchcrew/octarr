@@ -10,8 +10,11 @@ import {
 	UNREACHABLE,
 } from '#/server/engine'
 
+import type { ActionSettings } from './api/core-action-settings'
+import type { ActionView, LedgerAnswer, Mode, Outcome, PlaybookMode } from './api/core-actions'
 import type { AppsAnswer } from './api/core-apps'
 import type { ConfigAnswer } from './api/core-config'
+import type { AnswerOutcome, DecisionsAnswer, OneTapAnswer } from './api/core-decisions'
 import type { HomeAnswer } from './api/core-home'
 import type { ServicesAnswer } from './api/core-services'
 import type { DownloadsStatus } from './api/downloads-status'
@@ -31,6 +34,26 @@ export const UNREADABLE: Failure = {
 	status: 502,
 	message: "octarr's engine answered in a way this page can't read. Reload to try again.",
 }
+
+/** A change to the action kernel's switches. Admins only, signed in. */
+export type ModeChange =
+	| { op: 'set_mode'; mode: Mode }
+	| { op: 'set_playbook_mode'; service: string; playbook: string | null; mode: PlaybookMode | null }
+	| { op: 'engage_safe_mode'; reason: string }
+	| { op: 'clear_safe_mode' }
+	| { op: 'remove_rule'; id: string }
+
+/** An answer to a decision, as a page sends it. */
+export interface DecisionAnswer {
+	choice: string
+	/** An Always or Never rule to keep, for this playbook and this target. */
+	remember: 'always' | 'never' | null
+	/** The reader agreed to an action that deletes or replaces something. */
+	confirmed: boolean
+}
+
+/** What a page writes to the kernel. */
+type Written = ModeChange | DecisionAnswer | { token: string } | { confirmed: boolean }
 
 /** What every refusal of the API carries, whatever else it says. */
 const Refusal = v.object({ message: v.string() })
@@ -65,11 +88,35 @@ export interface EngineApi {
 		client: string,
 		id: string,
 	) => Promise<Answer<TransferAnswer>>
+	/** The ledger, newest first, filtered by the query the page was asked with, and the switches. */
+	ledger: (request: Request, filter: URLSearchParams) => Promise<Answer<LedgerAnswer>>
+	/** One action of the ledger, wherever it is in it. */
+	action: (request: Request, id: string) => Promise<Answer<ActionView>>
+	/** The decision inbox: what waits for an answer, and what was answered. */
+	decisions: (request: Request) => Promise<Answer<DecisionsAnswer>>
+	/** What a one-tap link would answer, without answering. */
+	oneTap: (request: Request, token: string) => Promise<Answer<OneTapAnswer>>
+	/** Changes the mode, a playbook's mode or the safe-mode latch. */
+	changeMode: (request: Request, change: ModeChange) => Promise<Answer<ActionSettings>>
+	/** Undoes an action, through the same guards it ran through; `confirmed` for one that destroys. */
+	undo: (request: Request, id: string, confirmed: boolean) => Promise<Answer<Outcome>>
+	/** Answers a decision from the page. */
+	answer: (request: Request, id: string, answer: DecisionAnswer) => Promise<Answer<AnswerOutcome>>
+	/** Answers a decision with what a one-tap link names. */
+	answerOneTap: (request: Request, token: string) => Promise<Answer<AnswerOutcome>>
 }
 
 export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): EngineApi {
-	async function get<T>(request: Request, path: string): Promise<Answer<T>> {
+	/**
+	 * Reads go to the API under `/api/v1/`; writes go to the same handlers under `/internal/`,
+	 * which only this process reaches, as the signed-in reader whose cookie it relays.
+	 */
+	async function call<T>(request: Request, path: string, body?: Written): Promise<Answer<T>> {
 		const headers = new Headers({ [ENGINE_HEADER]: settings.secret })
+
+		if (body !== undefined) {
+			headers.set('Content-Type', 'application/json')
+		}
 
 		for (const name of RELAYED) {
 			const value = request.headers.get(name)
@@ -82,7 +129,12 @@ export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): 
 		let response: Response
 
 		try {
-			response = await send(`${settings.url}/api/v1/${path}`, { method: 'GET', headers })
+			response = await send(
+				`${settings.url}${path}`,
+				body === undefined
+					? { method: 'GET', headers }
+					: { method: 'POST', headers, body: JSON.stringify(body) },
+			)
 		} catch {
 			// The engine is this process's parent: it is restarting, or shutting both down
 			return UNREACHABLE
@@ -113,6 +165,14 @@ export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): 
 		return { ok: true, data: sent as T }
 	}
 
+	async function get<T>(request: Request, path: string): Promise<Answer<T>> {
+		return call(request, `/api/v1/${path}`)
+	}
+
+	async function post<T>(request: Request, path: string, body: Written): Promise<Answer<T>> {
+		return call(request, `/internal/${path}`, body)
+	}
+
 	return {
 		services: async (request) => get(request, 'core/services'),
 		home: async (request) => get(request, 'core/home'),
@@ -130,6 +190,21 @@ export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): 
 		},
 		downloadsTransfer: async (request, client, id) =>
 			get(request, `downloads/transfers/${encodeURIComponent(client)}/${encodeURIComponent(id)}`),
+		ledger: async (request, filter) => {
+			const query = filter.toString()
+
+			return get(request, query === '' ? 'core/actions' : `core/actions?${query}`)
+		},
+		action: async (request, id) => get(request, `core/actions/${encodeURIComponent(id)}`),
+		decisions: async (request) => get(request, 'core/decisions'),
+		oneTap: async (request, token) =>
+			get(request, `core/decisions/one-tap?${new URLSearchParams({ token })}`),
+		changeMode: async (request, change) => post(request, 'core/actions/mode', change),
+		undo: async (request, id, confirmed) =>
+			post(request, `core/actions/${encodeURIComponent(id)}/undo`, { confirmed }),
+		answer: async (request, id, answer) =>
+			post(request, `core/decisions/${encodeURIComponent(id)}/answer`, answer),
+		answerOneTap: async (request, token) => post(request, 'core/decisions/one-tap', { token }),
 	}
 }
 

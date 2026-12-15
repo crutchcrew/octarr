@@ -96,6 +96,8 @@ does anything else, reports every problem together under `Invalid configuration:
 | `OCTARR_WEB_LIVENESS_FAILURES`    | `3`                      | Checks in a row without an answer before the web process is restarted      |
 | `OCTARR_EVENT_STREAMS_MAX`        | `256`                    | Event streams open at once, for everyone together, 1 at least              |
 | `OCTARR_CONFIG_DIR`               | none                     | Folder of `*.toml` files that declare the apps. See below                  |
+| `OCTARR_ACTIONS_REHEARSAL`        | `0`                      | `1` registers the head's rehearsal playbooks. See Actions and decisions    |
+| `OCTARR_STORAGE_SENTINELS`        | none                     | Files, separated by `:`, that are there while the storage is mounted       |
 
 Relative paths become absolute against the engine's working directory.
 
@@ -107,10 +109,12 @@ file lacks, all before it listens and before the web process is started. When it
 one line saying why and exits 1 with nothing running: a folder it can't write to, a file written by
 a newer octarr, a recorded migration that has changed since.
 
-Then the jobs start. The head has four:
+Then the jobs start. The head has five:
 
 | Job                   | Every | What it does                                                              |
 | --------------------- | ----- | ------------------------------------------------------------------------- |
+| `core/actions-watch`  | 15 s  | Marks an app that is down, or a storage sentinel that is gone, as an      |
+|                       |       | outage the action kernel checks before it lets an action through          |
 | `core/apps-health`    | 1 min | Asks every configured app for its version and checks its contract         |
 | `core/db-maintenance` | day   | A verified copy of the database into `OCTARR_BACKUP_DIR`, then its upkeep |
 | `core/job-runs-prune` | 6 h   | Deletes the oldest of the runs on record, which are rows of the same file |
@@ -488,8 +492,10 @@ response's body goes, however it goes.
 ## API tokens
 
 A script outside the browser signs in with an API token, and only under `/api/v1/`. An admin makes
-one on Account › API tokens (`/account/tokens`), with a name, its scopes and how long it lives (7
-days to a year, or until it is revoked). The token reads `oct_<id>_<secret>`: 16 hex digits that
+one on Account › API tokens (`/account/tokens`), with a name, its scopes, how long it lives (7
+days to a year, or until it is revoked) and, optionally, the agent it is for: lowercase letters,
+digits, `.`, `_` and `-`, up to 64. Tokens of one agent are one proposer to the action kernel; a
+token without one is an agent of its own. The token reads `oct_<id>_<secret>`: 16 hex digits that
 name it, then 32 random bytes in base64url. It is shown once; the database keeps the id and the
 SHA-256 of the secret. Making and revoking one is logged with who did it and the token's id, never
 the secret. An admin has at most 100 tokens that are neither revoked nor expired. The form that
@@ -544,6 +550,160 @@ once, and an event stream opened with the token ends with it. `/metrics` counts 
 
 The page asks the engine at `/internal/auth/tokens`, `tokens/create` and `tokens/revoke`, for an
 admin's session only.
+
+## Actions and decisions
+
+octarr reads freely and changes an app only through the action kernel in the head
+(`octarr_core::actions`). A service's playbook, a button on a page and a script with an API token
+all ask it the same way, and every write a tentacle makes takes a `&WritePermit` that only the
+kernel can mint: after every guard passed a second time, in the same transaction that moved the
+action from `pending` to `executing`. A permit is lent to the one call it was minted for; it can't
+be built, cloned or kept. It names the service, the playbook, the operation, the app it may write
+to and the target, and allows as many requests as the playbook declared. Each write request spends
+one use of it, and a request can't be cloned or sent twice: a client refuses a write for another
+operation, app or target, or one more than the permit allows. Every write names its target, an
+addition too: a magnet link by the torrent hash it names, a torrent or NZB file by the SHA-256 of
+its bytes (`download::magnet_target`, `torrent_file_target`, `nzb_target`, which the caller uses
+too, with `download::parse_magnet`). A link is one `magnet:?` query with no fragment, whitespace
+or control character, every parameter of which is read percent-decoded, as a client reads it; one
+with a parameter that can't be decoded, a hash that can't be read, two hashes that differ, or
+another kind of exact topic is never sent. What is sent is the link as read: its one hash per
+kind, then its other parameters as they came.
+
+Every action has a class, which says who may let it run:
+
+| Class | What it is                                        | Who lets it run                    |
+| ----- | ------------------------------------------------- | ---------------------------------- |
+| `a0`  | A report: nothing changes                         | Recorded, never sent               |
+| `a1`  | Harmless to repeat or undo                        | The kernel; a token needs `act:a1` |
+| `a2`  | Changes what an app keeps, within a bound         | The kernel; a token needs `act:a2` |
+| `a3`  | Deletes or replaces something, or can't be undone | An owner, through a decision       |
+| `esc` | Something octarr shouldn't decide                 | An owner, through a decision       |
+
+A playbook that replaces something reads from the app what it would replace, before it runs and
+again just before the call; a proposal can't say it. A replacement of a file of the library,
+whether or not there is a recycle bin, and one of a transfer with no recycle bin to bring it back
+from, are treated as `a3` and destroy something. A transfer that goes to a recycle bin keeps its
+class and destroys nothing. A downgrade is refused, whatever its class, and so is a replacement
+whose list the app can't give. When what the app lists changed after an owner approved, or the
+action now destroys something where the approval destroyed nothing (a recycle bin switched off
+since), the owner is asked again, about what the app lists now; a restart that runs an approved
+answer checks the same.
+
+An action that destroys something always waits for an owner and is confirmed again, whatever its
+class, the mode or the rules say.
+
+**Modes.** A fresh install observes: every action is written to the ledger as a `shadow` and
+nothing is sent. An admin switches on the Ledger page between `observe`, `assist` (the kernel
+lets an `a1` that destroys nothing run, and `a2` and `a3` wait for an owner) and `auto` (the kernel
+lets `a1` and `a2` run). A service or a single playbook
+can be given `off`, `observe`, `assist` or `auto` too, which only narrows the global mode: the
+narrowest of the three applies.
+
+**Guards**, in the order they apply, each recorded with the action it stopped:
+
+- An action names one concrete thing (`{"kind": "download", "id": "<hash>"}`), never a pattern, a
+  wildcard or "all". A bulk request is up to 50 such items, each judged on its own.
+- A Never rule for the target refuses it. An Always rule lets an action that destroys nothing run
+  without asking where the mode would ask; it never stands in for an `a3`, a confirmation or an
+  escalation. Only an admin, signed in, keeps a rule or takes one away (on the Ledger page), and
+  its scope comes from the playbook, never from the proposal.
+- A caller may let run only what its authority covers: `act:a1` covers `a1`, `act:a2` covers `a2`,
+  a signed-in admin both. Anything above waits for an owner, whatever the mode or the rules say.
+- An `esc` is never sent: the owner is told, with nothing to approve.
+- Safe mode blocks everything from `a1` up. It latches: an admin engages it with a reason, and the
+  kernel engages it itself when a check after an action finds something it must not leave, or a
+  sentinel goes missing. Only an admin, signed in, clears it; no token can.
+- While an app a service needs is down or a storage sentinel is gone, actions from `a2` up,
+  destructive ones and retries wait, so nothing is struck while the evidence is missing.
+- Budgets per class: `a1` 60 an hour and 300 a day, `a2` and `a3` 10 an hour and 30 a day. Only
+  what was sent counts. The 11th `a2` in an hour is blocked.
+- A playbook may try one target 3 times; the next attempt becomes an escalation, and an owner's
+  `reset_attempts` answer, given by an admin on the decisions page, starts the count again. A
+  success, an undo or what was done already starts it again too.
+- A batch that names more than 10% of a library waits for an owner, a batch of one included.
+- A check before the call: the action may be done already, or the app may refuse it.
+
+Safe mode, the outages, the modes, the budgets and the attempts are read again in the transaction
+that moves the action to `executing`, so a change while the check before the call ran still
+stops it. What was blocked is recorded and not counted.
+
+Before the call the kernel asks the playbook for a snapshot of what it is about to change and
+writes it with the action; an undo restores that snapshot and nothing the call returned, and a
+restart keeps it. After the call it reads the app back. What
+landed is `succeeded`; what wasn't sent, or didn't land, is `failed`; an error that may have
+reached the app, and what can't be read back yet, is `needs_reverify`, which a job reads back every 30 s and a boot
+reads back before anything new. An action interrupted between `pending` and its answer is read back
+the same way, never sent again. An undo is an action of its own, through the same guards, with the
+app read before it; one undo per action is reserved before anything is sent. A playbook declares
+the operation that undoes it (`Playbook::undone_by`, such as a `resume` for a `pause`) and whether
+that destroys something; the undo's permit allows that operation, and an undo that destroys
+something is taken only from an admin on the Ledger page, who confirms it (`undoDestroys` on the
+action says so). A playbook that declares none is undone with its own operation, and its undo
+destroys as much as the action did. A check that finds
+something it must not leave engages safe mode in the same transaction that records it.
+
+The ledger keeps every row: no row is deleted, what was asked is never changed, and a row only
+moves forward (`pending` to `executing` to `succeeded`, `failed` or `needs_reverify`, and
+`succeeded` to `undone`). The Ledger page (`/ledger`) lists it, newest first, with the switches.
+
+**Decisions.** An action that needs an owner waits in the inbox (`/decisions`) with fixed choices,
+a deadline (7 days unless the proposer says otherwise) and a default that changes nothing, which
+applies at the deadline. An escalation only tells: its one choice is to acknowledge it. An answer
+can be kept as an Always or Never rule for that playbook and target. Whoever proposed an action
+can't answer its decision, nor can another token of the same agent: a token names its agent when
+it is made (`agent`), and tokens of one agent are one proposer whichever admin made them. An
+approval and the intent to run it are written in one transaction, against the clock read inside
+it, before the deadline; the intent is settled with the action's row whatever its outcome. A boot
+first looks for the storage sentinels and then runs what was approved and not yet run, once. An
+answer that destroys something is taken only from an admin signed in on the decisions page, who
+confirms it again, by a dialog with scripts and by the page without. `reset_attempts` too is taken
+only from an admin on the page, without a second confirmation. A token's answer to either is
+refused.
+
+Every notification is written to an outbox first: a new decision, the reminders after 24 and 72
+hours and then weekly while the deadline is ahead, and the default at the deadline. The sweep
+reads the clock once the database's writer is its own, so one that waited past a deadline applies
+the default and sends no reminder. An `a1` or `a2` decision that destroys
+nothing gets one-tap links in its notification: `/decisions/one-tap?token=…`, signed with a key the
+database keeps, which show what they answer and answer it once, for a signed-in admin. The proposer
+never gets them.
+
+Changes publish `core.actions` and `core.decisions` on the event stream. `/metrics` counts
+`octarr_actions_total` by service, class, playbook and result, and `octarr_action_permits_total`,
+and shows `octarr_safe_mode` and `octarr_decisions_waiting`.
+
+| Route                                        | What it does                                                                          | Who                              |
+| -------------------------------------------- | ------------------------------------------------------------------------------------- | -------------------------------- |
+| `GET /api/v1/core/actions`                   | The ledger (`service`, `class`, `status`, `limit`)                                    | `read`                           |
+| `POST /api/v1/core/actions`                  | Proposes `{"service", "items": [proposal, …]}`                                        | `act:a1`, `act:a2` for an `a2`   |
+| `GET /api/v1/core/actions/{id}`              | One action                                                                            | `read`                           |
+| `POST /api/v1/core/actions/{id}/undo`        | Undoes an action that succeeded; `{"confirmed"}` on the page                          | `act:a1` or `act:a2`; `a3` owner |
+| `GET /api/v1/core/actions/mode`              | The modes, safe mode, the budgets, the playbooks and the rules                        | `read`                           |
+| `POST /api/v1/core/actions/mode`             | `set_mode`, `set_playbook_mode`, `engage_safe_mode`, `clear_safe_mode`, `remove_rule` | An admin, signed in              |
+| `GET /api/v1/core/decisions`                 | What waits, and what was decided                                                      | `read`                           |
+| `GET /api/v1/core/decisions/{id}`            | One decision                                                                          | `read`                           |
+| `POST /api/v1/core/decisions/{id}/answer`    | `{"choice", "remember", "confirmed"}`                                                 | `approve`                        |
+| `GET /api/v1/core/decisions/notifications`   | The notification outbox, with its one-tap links                                       | An admin, signed in              |
+| `GET`, `POST /api/v1/core/decisions/one-tap` | What a one-tap token answers; answers it                                              | A signed-in session              |
+
+A proposal is `{"playbook", "target", "description"}`, with optional `params` (what the playbook
+needs), `ask` (prepare a decision even where the class would let it run) and `decision` (`{"title",
+"summary", "incidentKey", "deadlineSeconds"}`). Each item answers with its `result`: `shadow`,
+`blocked` (with the `guard`), `needs_decision` or `escalated` (with the `decisionId`),
+`already_done`, `succeeded`, `failed`, `unverified` or `refused`.
+
+Refusals use the API's JSON: 422 `not_concrete`, 404 `unknown_playbook` or `not_found`, 400
+`invalid`, 403 `owner_only`, `proposer_cannot_answer`, `not_an_owner`, `page_only` or
+`one_tap_refused`, and 409
+`already_answered`, `confirmation_required`, `not_undoable` or `undo_in_flight`. The pages write
+through the same handlers under `/internal/core/actions/` and `/internal/core/decisions/`.
+
+A build with the `e2e-rehearsal` feature of `octarr-engine` has five playbooks under `core` that
+act on nothing outside the engine (`rehearse-a1`, `rehearse-a2`, `rehearse-a3`, `rehearse-replace`
+and `rehearse-esc`), so every guard and page can be tried without an app. The end-to-end suite
+builds with it and registers them with `OCTARR_ACTIONS_REHEARSAL=1`; any other build refuses to
+start with that set.
 
 ## Requests
 

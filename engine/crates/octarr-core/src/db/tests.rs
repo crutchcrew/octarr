@@ -32,8 +32,8 @@ async fn the_connections_have_their_pragmas() {
 	let writer = ok(db.write(move |tx| pragmas(tx)).await);
 	let reader = ok(db.read(pragmas).await);
 
-	// WAL, 5 s, NORMAL, foreign keys on, writable
-	assert_eq!(writer, ("wal".to_owned(), 5000, 1, 1, 0));
+	// WAL, 5 s, FULL, foreign keys on, writable
+	assert_eq!(writer, ("wal".to_owned(), 5000, 2, 1, 0));
 	assert_eq!((reader.0.as_str(), reader.1, reader.4), ("wal", 5000, 1));
 }
 

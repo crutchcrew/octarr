@@ -154,6 +154,7 @@ fn a_secret_is_judged_against_its_own_token_only() {
 			username: "alex".to_owned(),
 			role: Role::Admin,
 		},
+		agent: "token:0123456789abcdef".to_owned(),
 	};
 	let stored = |expires_at: Option<i64>, revoked_at: Option<i64>| Stored {
 		grant: grant.clone(),
@@ -895,4 +896,45 @@ async fn only_an_admin_manages_tokens() {
 		)
 		.await;
 	assert_eq!(answer.json()["ok"], json!(true));
+}
+
+#[tokio::test]
+async fn one_agents_tokens_share_its_principal_whoever_made_them_and_two_agents_do_not() {
+	let bench = bench().await;
+	let alex = bench.set_up().await.session;
+	let sam = bench.signed_in("sam").await;
+	let make = async |session: &crate::auth::Session, agent: Option<&str>| {
+		let minted = ok(bench
+			.auth
+			.create_agent_token(session, "ci", agent, Scopes::DEFAULT, None)
+			.await)
+		.unwrap_or_else(|failure| panic!("{failure:?}"));
+
+		match ok(bench.auth.check_token(minted.token.expose()).await) {
+			Checked::Granted(grant) => grant,
+			other => panic!("{other:?}"),
+		}
+	};
+
+	let by_alex = make(&alex, Some("ops-bot")).await;
+	let by_sam = make(&sam, Some("ops-bot")).await;
+	let other = make(&alex, Some("audit-bot")).await;
+	let alone = make(&alex, None).await;
+	let refused = ok(bench
+		.auth
+		.create_agent_token(&alex, "ci", Some("Ops Bot"), Scopes::DEFAULT, None)
+		.await);
+	let listed = ok(bench.auth.tokens().await);
+
+	assert_eq!([&by_alex.agent, &by_sam.agent], ["ops-bot", "ops-bot"]);
+	assert_eq!(other.agent, "audit-bot");
+	assert_eq!(alone.agent, format!("token:{}", alone.id));
+	assert!(matches!(refused, Err(failure) if failure.status == 422));
+	assert_eq!(
+		listed
+			.iter()
+			.filter(|token| token.agent.as_deref() == Some("ops-bot"))
+			.count(),
+		2
+	);
 }

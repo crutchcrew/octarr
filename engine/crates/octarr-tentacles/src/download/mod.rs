@@ -7,7 +7,8 @@
 //! offer only what works.
 //!
 //! Every action changes one transfer and takes a `&WritePermit`. There is no call that takes a
-//! list, a pattern or "all".
+//! list, a pattern or "all". Each request takes a spend from the permit for its [`operation`], the
+//! client's instance and the transfer, so a permit for one of them sends nothing else.
 //!
 //! [`conformance::run`] checks an adapter against this contract. Every adapter runs it against its
 //! mock, and later against a real client.
@@ -19,13 +20,254 @@ mod tests;
 use std::fmt;
 use std::time::Duration;
 
-use octarr_core::actions::WritePermit;
+use octarr_core::actions::{Target, WritePermit, WriteSpend};
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 
 use crate::health::{Tentacle, TentacleId};
 use crate::http::{Error, ErrorClass};
 use crate::time::Timestamp;
 use crate::{BoxFuture, Instant};
+
+/// The kind of target a write permit names a transfer by: the kernel's `download`, with the
+/// transfer's id as the client writes it.
+pub const TRANSFER: &str = "download";
+
+/// The operations of a download client, by the names of [`DownloadClient`]'s methods: what a
+/// playbook declares with `Playbook::writes`, and what a permit allows.
+pub mod operation {
+	pub const PAUSE: &str = "pause";
+	pub const RESUME: &str = "resume";
+	pub const REMOVE_KEEPING_DATA: &str = "remove_keeping_data";
+	pub const REMOVE_WITH_DATA: &str = "remove_with_data";
+	pub const RECHECK: &str = "recheck";
+	pub const REORDER: &str = "reorder";
+	pub const FORCE_START: &str = "force_start";
+	pub const SET_CATEGORY: &str = "set_category";
+	pub const ADD_MAGNET: &str = "add_magnet";
+	pub const ADD_TORRENT_FILE: &str = "add_torrent_file";
+	pub const ADD_NZB: &str = "add_nzb";
+}
+
+/// The kind of target a write permit names a torrent file to add by: the SHA-256 of its bytes,
+/// in lower-case hex. A file names its torrent only once it is parsed, and two files of one
+/// torrent are two things to approve.
+pub const TORRENT_FILE: &str = "torrent_file";
+
+/// The kind of target a write permit names an NZB file to add by: the SHA-256 of its bytes.
+pub const NZB_FILE: &str = "nzb_file";
+
+/// A magnet link read and checked: what adding it is aimed at, and the link to send for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Magnet {
+	/// The transfer it names, by the torrent hash in lower-case hex that a client lists it under.
+	pub target: Target,
+	/// The link as an adapter sends it: its one exact topic per kind, in the hash just read, then
+	/// every other parameter as it came. A client reads no hash but the one the permit names.
+	pub link: String,
+}
+
+/// Why a magnet link is refused, in words for the error an adapter answers with.
+pub mod magnet_refusal {
+	pub const NOT_ONE_LINK: &str = "not one magnet link";
+	pub const UNDECODABLE: &str = "a magnet link that can't be decoded";
+	pub const NO_ONE_HASH: &str = "a magnet link that names no one torrent hash";
+}
+
+/// Reads the magnet link `link`, as both the caller that proposes an addition and the adapter
+/// that sends it do, so a permit for one link sends no other.
+///
+/// A link is one `magnet:?` query: no fragment, no whitespace, no control character. Every
+/// parameter is percent-decoded as a client decodes it, and one that can't be is refused, whatever
+/// its name. A name is read in any case and with an index (`xt.1`). Every exact topic must be a
+/// `btih` hash, in hex or base32, or a `btmh` one, and every hash of one kind the same however it
+/// is written; a `btih` hash comes before a `btmh` one.
+///
+/// # Errors
+///
+/// A [`magnet_refusal`] for a link that isn't one, can't be decoded, or names no hash, two that
+/// differ or another kind of topic: an addition whose target can't be read is never sent.
+pub fn parse_magnet(link: &str) -> Result<Magnet, &'static str> {
+	let query = link
+		.strip_prefix("magnet:?")
+		.filter(|query| {
+			!query
+				.chars()
+				.any(|c| c == '#' || c.is_whitespace() || c.is_control())
+		})
+		.ok_or(magnet_refusal::NOT_ONE_LINK)?;
+	let mut v1 = None;
+	let mut v2 = None;
+	let mut others = Vec::new();
+
+	for parameter in query.split('&').filter(|parameter| !parameter.is_empty()) {
+		let (name, value) = parameter.split_once('=').unwrap_or((parameter, ""));
+		let name = percent_decoded(name).ok_or(magnet_refusal::UNDECODABLE)?;
+		let topic = percent_decoded(value).ok_or(magnet_refusal::UNDECODABLE)?;
+		let name = name.to_ascii_lowercase();
+
+		if name != "xt" && !name.starts_with("xt.") {
+			others.push(parameter);
+			continue;
+		}
+
+		let lower = topic.to_ascii_lowercase();
+		let hash = topic.get(9..).unwrap_or_default();
+		let (slot, hash) = if lower.starts_with("urn:btih:") {
+			(&mut v1, btih_of(hash))
+		} else if lower.starts_with("urn:btmh:") {
+			(&mut v2, btmh_of(hash))
+		} else {
+			return Err(magnet_refusal::NO_ONE_HASH);
+		};
+		let hash = hash.ok_or(magnet_refusal::NO_ONE_HASH)?;
+
+		if slot.as_ref().is_some_and(|named| *named != hash) {
+			return Err(magnet_refusal::NO_ONE_HASH);
+		}
+
+		*slot = Some(hash);
+	}
+
+	let mut topics = Vec::with_capacity(2);
+	topics.extend(v1.as_ref().map(|hash| format!("xt=urn:btih:{hash}")));
+	topics.extend(v2.as_ref().map(|hash| format!("xt=urn:btmh:1220{hash}")));
+	let hash = v1.or(v2).ok_or(magnet_refusal::NO_ONE_HASH)?;
+	let rest = topics
+		.iter()
+		.map(String::as_str)
+		.chain(others)
+		.collect::<Vec<_>>()
+		.join("&");
+
+	Ok(Magnet {
+		target: Target::new(TRANSFER, hash),
+		link: format!("magnet:?{rest}"),
+	})
+}
+
+/// What adding the magnet link `magnet` is aimed at, as [`parse_magnet`] reads it. `None` for a
+/// link it refuses.
+#[must_use]
+pub fn magnet_target(magnet: &str) -> Option<Target> {
+	parse_magnet(magnet).ok().map(|magnet| magnet.target)
+}
+
+/// A part of a query with its `%XX` escapes and `+` decoded. `None` for an escape that isn't two
+/// hex digits, or bytes that aren't UTF-8.
+pub(crate) fn percent_decoded(part: &str) -> Option<String> {
+	let mut bytes = Vec::with_capacity(part.len());
+	let mut rest = part.bytes();
+
+	while let Some(byte) = rest.next() {
+		bytes.push(match byte {
+			b'%' => {
+				let high = char::from(rest.next()?).to_digit(16)?;
+				let low = char::from(rest.next()?).to_digit(16)?;
+				u8::try_from(high * 16 + low).ok()?
+			}
+			b'+' => b' ',
+			byte => byte,
+		});
+	}
+
+	String::from_utf8(bytes).ok()
+}
+
+/// What adding the torrent file `file` is aimed at: its digest. `None` for an empty file.
+#[must_use]
+pub fn torrent_file_target(file: &[u8]) -> Option<Target> {
+	digest_of(file).map(|digest| Target::new(TORRENT_FILE, digest))
+}
+
+/// What adding the NZB file `file` is aimed at: its digest. `None` for an empty file.
+#[must_use]
+pub fn nzb_target(file: &[u8]) -> Option<Target> {
+	digest_of(file).map(|digest| Target::new(NZB_FILE, digest))
+}
+
+fn digest_of(file: &[u8]) -> Option<String> {
+	(!file.is_empty()).then(|| hex_of(&Sha256::digest(file)))
+}
+
+/// A v1 torrent hash: 40 hex digits, or 32 base32 letters.
+fn btih_of(hash: &str) -> Option<String> {
+	match hash.len() {
+		40 if hash.bytes().all(|byte| byte.is_ascii_hexdigit()) => Some(hash.to_ascii_lowercase()),
+		32 => base32_of(hash).map(|bytes| hex_of(&bytes)),
+		_ => None,
+	}
+}
+
+/// A v2 torrent hash: the multihash of a SHA-256, `1220` and 64 hex digits.
+fn btmh_of(hash: &str) -> Option<String> {
+	let digest = hash.strip_prefix("1220")?;
+
+	(digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+		.then(|| digest.to_ascii_lowercase())
+}
+
+/// 32 letters of RFC 4648 base32, without padding, as the 20 bytes they spell.
+fn base32_of(letters: &str) -> Option<Vec<u8>> {
+	let mut bytes = Vec::with_capacity(20);
+	let mut buffer: u64 = 0;
+	let mut bits = 0;
+
+	for letter in letters.bytes() {
+		let value = match letter.to_ascii_uppercase() {
+			upper @ b'A'..=b'Z' => upper - b'A',
+			digit @ b'2'..=b'7' => digit - b'2' + 26,
+			_ => return None,
+		};
+
+		buffer = (buffer << 5) | u64::from(value);
+		bits += 5;
+
+		if bits >= 8 {
+			bits -= 8;
+			bytes.push(u8::try_from((buffer >> bits) & 0xff).ok()?);
+		}
+	}
+
+	Some(bytes)
+}
+
+fn hex_of(bytes: &[u8]) -> String {
+	use fmt::Write as _;
+
+	bytes
+		.iter()
+		.fold(String::with_capacity(bytes.len() * 2), |mut hex, byte| {
+			let _ = write!(hex, "{byte:02x}");
+			hex
+		})
+}
+
+/// One request's spend from `permit`: `operation`, at the client `client`, aimed at `target`:
+/// the transfer, or for an addition what [`magnet_target`] or [`torrent_file_target`] names.
+/// Refused before anything is built, so a refusal says nothing about the client.
+pub(crate) fn spend(
+	permit: &WritePermit,
+	operation: &str,
+	client: &TentacleId,
+	target: &Target,
+) -> Result<WriteSpend, Error> {
+	permit
+		.take(operation, &client.instance, (&target.kind, &target.id))
+		.map_err(|refusal| Error::Invalid(refusal.as_str()))
+}
+
+/// The same check as [`spend`], spending nothing: before a read that comes ahead of the write.
+pub(crate) fn may_spend(
+	permit: &WritePermit,
+	operation: &str,
+	client: &TentacleId,
+	target: &Target,
+) -> Result<(), Error> {
+	permit
+		.check(operation, &client.instance, (&target.kind, &target.id))
+		.map_err(|refusal| Error::Invalid(refusal.as_str()))
+}
 
 /// A transfer's id in its client: a torrent's hash, a usenet job's id. Only meaningful together
 /// with the client it came from.
@@ -44,6 +286,12 @@ impl TransferId {
 	#[must_use]
 	pub fn as_str(&self) -> &str {
 		&self.0
+	}
+
+	/// The transfer as a write permit names it.
+	#[must_use]
+	pub fn target(&self) -> Target {
+		Target::new(TRANSFER, self.0.clone())
 	}
 }
 

@@ -332,6 +332,23 @@ pub struct Events {
 	pub max_streams: usize,
 }
 
+/// The action kernel (`crate::actions`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct Actions {
+	/// `OCTARR_ACTIONS_REHEARSAL=1`: the head registers playbooks of its own that act on nothing
+	/// outside the process, one per class, so every guard and page can be exercised end to end
+	/// without an app. Off unless set, and refused by a build without the `e2e-rehearsal`
+	/// feature, which no release has.
+	pub rehearsal: bool,
+	/// `OCTARR_STORAGE_SENTINELS`: files, separated by `:`, that are always there while the
+	/// storage they sit on is mounted as it should be. One found missing engages safe mode.
+	pub sentinels: Vec<PathBuf>,
+}
+
+/// Whether this build has the rehearsal playbooks.
+const REHEARSAL_BUILT: bool = cfg!(feature = "e2e-rehearsal");
+
 /// The whole configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -343,6 +360,7 @@ pub struct Config {
 	pub web: Web,
 	pub events: Events,
 	pub apps: AppsDir,
+	pub actions: Actions,
 }
 
 /// Where the apps of the stack are described. What the directory holds is read by
@@ -394,6 +412,24 @@ impl Config {
 		let apps = AppsDir {
 			config_dir: env.get(files::CONFIG_DIR).map(|dir| absolute(base, dir)),
 		};
+		let actions = Actions {
+			rehearsal: switch(env, "OCTARR_ACTIONS_REHEARSAL", &mut issues),
+			sentinels: env
+				.get("OCTARR_STORAGE_SENTINELS")
+				.unwrap_or_default()
+				.split(':')
+				.filter(|path| !path.trim().is_empty())
+				.map(|path| absolute(base, path.trim()))
+				.collect(),
+		};
+
+		if actions.rehearsal && !REHEARSAL_BUILT {
+			issue(
+				&mut issues,
+				"OCTARR_ACTIONS_REHEARSAL",
+				"this build has no rehearsal playbooks: they are only in the end-to-end suite's",
+			);
+		}
 
 		if web.dev {
 			development(&http, &web, &mut issues);
@@ -415,6 +451,7 @@ impl Config {
 				web,
 				events,
 				apps,
+				actions,
 			})
 		} else {
 			Err(ConfigError { issues })
@@ -702,6 +739,18 @@ fn port(env: &Env, name: &'static str, issues: &mut Vec<Issue>) -> Option<u16> {
 	}
 
 	port
+}
+
+/// `1` or `0`; unset is `0`.
+fn switch(env: &Env, name: &'static str, issues: &mut Vec<Issue>) -> bool {
+	match env.get(name) {
+		None | Some("0") => false,
+		Some("1") => true,
+		Some(value) => {
+			issue(issues, name, format!("\"{value}\" is neither 1 nor 0"));
+			false
+		}
+	}
 }
 
 fn whole_number(env: &Env, name: &'static str, min: u64, issues: &mut Vec<Issue>) -> Option<u64> {

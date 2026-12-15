@@ -21,11 +21,13 @@ const fragment = isFragment(Astro.request) && Astro.slots.has('fragment')
 // Only the whole page draws the navigation, so a fragment doesn't ask the engine for it
 const listed = fragment ? undefined : await engineApi().services(Astro.request)
 
-// Home and Apps are always there; between them, the services that are on. While the engine
-// can't say which those are, the page still leads home and to the apps.
+// Home, the decisions, the ledger and Apps are always there; between Home and them, the services
+// that are on. While the engine can't say which those are, the page still leads to the head's own.
 const entries = [
 	{ label: 'Home', path: '/' },
 	...(listed?.ok ? listed.data.navigation : []),
+	{ label: 'Decisions', path: '/decisions' },
+	{ label: 'Ledger', path: '/ledger' },
 	{ label: 'Apps', path: '/apps' },
 ]
 

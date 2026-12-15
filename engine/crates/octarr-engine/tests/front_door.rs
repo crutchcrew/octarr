@@ -3350,6 +3350,46 @@ fn assert_refused_to_boot(code: Option<i32>, output: &str, parts: &[&str]) {
 	assert!(!output.contains("fake-child"), "{output}");
 }
 
+/// Every table a fresh database holds once the head and every service migrated it.
+const TABLES: [&str; 36] = [
+	"action_attempt_resets",
+	"action_ledger",
+	"action_modes",
+	"action_outages",
+	"action_rules",
+	"action_settings",
+	"api_tokens",
+	"decision_notifications",
+	"decisions",
+	"downloads_heartbeat",
+	"healer_apps",
+	"healer_download_files",
+	"healer_episodes",
+	"healer_files",
+	"healer_heartbeat",
+	"healer_incidents",
+	"healer_items",
+	"healer_movies",
+	"healer_passes",
+	"healer_queue",
+	"healer_seasons",
+	"healer_series",
+	"healer_settings_snapshots",
+	"healer_transfers",
+	"healer_unknown_messages",
+	"healer_wanted",
+	"healer_wanted_lists",
+	"healer_webhooks",
+	"job_leases",
+	"job_runs",
+	"passkey_challenges",
+	"passkeys",
+	"schema_migrations",
+	"sessions",
+	"settings",
+	"users",
+];
+
 #[tokio::test]
 async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 	let engine = Engine::start(&[], None);
@@ -3357,50 +3397,19 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 	until_ready(&client, &engine).await;
 
 	let database = database_in(&engine.dir);
-	assert_eq!(
-		tables(&database),
-		[
-			"api_tokens",
-			"downloads_heartbeat",
-			"healer_apps",
-			"healer_download_files",
-			"healer_episodes",
-			"healer_files",
-			"healer_heartbeat",
-			"healer_incidents",
-			"healer_items",
-			"healer_movies",
-			"healer_passes",
-			"healer_queue",
-			"healer_seasons",
-			"healer_series",
-			"healer_settings_snapshots",
-			"healer_transfers",
-			"healer_unknown_messages",
-			"healer_wanted",
-			"healer_wanted_lists",
-			"healer_webhooks",
-			"job_leases",
-			"job_runs",
-			"passkey_challenges",
-			"passkeys",
-			"schema_migrations",
-			"sessions",
-			"settings",
-			"users"
-		]
-	);
+	assert_eq!(tables(&database), TABLES);
 	assert_in_order(
 		&engine.output(),
 		&[
 			&format!(
 				"[engine] database {} open, migrations applied: core 0001_init, core 0002_auth, \
-				 core 0003_api_tokens, healer 0001_heartbeat, healer 0002_observe, downloads \
-				 0001_heartbeat\n",
+				 core 0003_api_tokens, core 0004_action_kernel, healer 0001_heartbeat, healer \
+				 0002_observe, downloads 0001_heartbeat\n",
 				database.display()
 			),
-			"[engine] jobs scheduled: core/apps-health, core/db-maintenance, core/job-runs-prune, \
-			 core/sessions-sweep, downloads/heartbeat, healer/heartbeat, healer/reconcile\n",
+			"[engine] jobs scheduled: core/actions-sweep, core/actions-watch, core/apps-health, \
+			 core/db-maintenance, core/job-runs-prune, core/sessions-sweep, downloads/heartbeat, \
+			 healer/heartbeat, healer/reconcile\n",
 			"fake-child: listening on ",
 		],
 	);
@@ -3474,7 +3483,7 @@ async fn a_database_ahead_of_the_binary_stops_the_boot_before_the_web_process() 
 	sqlite(&database)
 		.execute(
 			"INSERT INTO schema_migrations (owner, version, name, checksum, applied_at)
-				VALUES ('core', 4, 'later', 'unknown', 0)",
+				VALUES ('core', 5, 'later', 'unknown', 0)",
 			[],
 		)
 		.unwrap_or_else(|e| panic!("{e}"));
@@ -3488,7 +3497,7 @@ async fn a_database_ahead_of_the_binary_stops_the_boot_before_the_web_process() 
 		&output,
 		&[
 			&format!("[engine] cannot migrate {}: ", database.display()),
-			"the database has migration 4 of core, but this binary only knows up to 3",
+			"the database has migration 5 of core, but this binary only knows up to 4",
 		],
 	);
 	// Nothing was left listening where the web process would be
@@ -3570,7 +3579,7 @@ async fn a_shutdown_stops_the_jobs_then_closes_the_database_after_the_web_proces
 			|row| row.get(0),
 		)
 		.unwrap_or_else(|e| panic!("{e}"));
-	assert_eq!((sound.as_str(), migrations), ("ok", 3));
+	assert_eq!((sound.as_str(), migrations), ("ok", 4));
 	// No job was running, so none left its lease behind
 	let leases: i64 = connection
 		.query_row("SELECT count(*) FROM job_leases", [], |row| row.get(0))

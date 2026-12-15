@@ -181,6 +181,9 @@ pub struct TokenGrant {
 	pub scopes: Scopes,
 	/// The admin who made it.
 	pub created_by: User,
+	/// The agent it was made for, as the admin named it: one agent's tokens, by whoever made
+	/// them, are one proposer. A token made for no agent is an agent of its own, `token:<id>`.
+	pub agent: String,
 }
 
 /// What a bearer token came to.
@@ -222,6 +225,8 @@ pub struct Listed {
 	pub scopes: Scopes,
 	/// The username of the admin who made it.
 	pub created_by: String,
+	/// The agent it was made for; `None` for a token that is an agent of its own.
+	pub agent: Option<String>,
 	pub created_at: i64,
 	pub last_used_at: Option<i64>,
 	pub expires_at: Option<i64>,
@@ -289,7 +294,8 @@ fn lookup(connection: &Connection, id: &str) -> rusqlite::Result<Option<Stored>>
 	connection
 		.query_row(
 			"SELECT api_tokens.name, api_tokens.scopes, users.id, users.username, users.role,
-			        api_tokens.last_used_at, api_tokens.expires_at, api_tokens.revoked_at
+			        api_tokens.last_used_at, api_tokens.expires_at, api_tokens.revoked_at,
+			        coalesce(api_tokens.agent, 'token:' || api_tokens.id)
 			 FROM api_tokens JOIN users ON users.id = api_tokens.created_by
 			 WHERE api_tokens.id = ?1",
 			[id],
@@ -312,6 +318,7 @@ fn lookup(connection: &Connection, id: &str) -> rusqlite::Result<Option<Stored>>
 							username: row.get(3)?,
 							role: role_from(4, &row.get::<_, String>(4)?)?,
 						},
+						agent: row.get(8)?,
 					},
 					last_used_at: row.get(5)?,
 					expires_at: row.get(6)?,
@@ -373,14 +380,16 @@ struct NewRow {
 	name: String,
 	scopes: Scopes,
 	created_by: uuid::Uuid,
+	agent: Option<String>,
 	created_at: i64,
 	expires_at: Option<i64>,
 }
 
 fn insert(connection: &Connection, row: &NewRow) -> rusqlite::Result<()> {
 	connection.execute(
-		"INSERT INTO api_tokens (id, secret_hash, name, scopes, created_by, created_at, expires_at)
-		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+		"INSERT INTO api_tokens
+		 (id, secret_hash, name, scopes, created_by, created_at, expires_at, agent)
+		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
 		params![
 			row.id,
 			hash_token(&row.secret),
@@ -388,7 +397,8 @@ fn insert(connection: &Connection, row: &NewRow) -> rusqlite::Result<()> {
 			row.scopes.to_stored(),
 			row.created_by.to_string(),
 			row.created_at,
-			row.expires_at
+			row.expires_at,
+			row.agent
 		],
 	)?;
 
@@ -408,7 +418,7 @@ fn list(connection: &Connection) -> rusqlite::Result<Vec<Listed>> {
 	let mut statement = connection.prepare(
 		"SELECT api_tokens.id, api_tokens.name, api_tokens.scopes, users.username,
 		        api_tokens.created_at, api_tokens.last_used_at, api_tokens.expires_at,
-		        api_tokens.revoked_at
+		        api_tokens.revoked_at, api_tokens.agent
 		 FROM api_tokens JOIN users ON users.id = api_tokens.created_by
 		 ORDER BY api_tokens.created_at DESC, api_tokens.id",
 	)?;
@@ -426,6 +436,7 @@ fn list(connection: &Connection) -> rusqlite::Result<Vec<Listed>> {
 				last_used_at: row.get(5)?,
 				expires_at: row.get(6)?,
 				revoked_at: row.get(7)?,
+				agent: row.get(8)?,
 			})
 		})?
 		.collect()
@@ -493,6 +504,20 @@ pub(crate) fn delete_ended(connection: &Connection, now: i64) -> rusqlite::Resul
 }
 
 /// The words for a name that can't be a token's, if it can't.
+/// What is wrong with `agent` as the name of an agent, if anything: lower-case letters, digits,
+/// dashes, dots and underscores, at most 64, so no name reads as another kind of principal.
+fn agent_problem(agent: &str) -> Option<&'static str> {
+	if agent.is_empty() || agent.len() > NAME_MAX {
+		Some("An agent's name is 1 to 64 characters.")
+	} else if !agent.bytes().all(|byte| {
+		byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'.' | b'_')
+	}) {
+		Some("An agent's name is lower-case letters, digits, dashes, dots and underscores.")
+	} else {
+		None
+	}
+}
+
 fn name_problem(name: &str) -> Option<&'static str> {
 	if name.is_empty() {
 		Some("Give the token a name.")
@@ -599,8 +624,8 @@ impl Auth {
 			.await
 	}
 
-	/// Makes a token for `admin`. `lifetime_days` is how long it lives, or `None` for until it
-	/// is revoked.
+	/// Makes a token for `admin`, for no agent but itself. `lifetime_days` is how long it lives,
+	/// or `None` for until it is revoked.
 	pub async fn create_token(
 		&self,
 		admin: &Session,
@@ -608,9 +633,29 @@ impl Auth {
 		scopes: Scopes,
 		lifetime_days: Option<i64>,
 	) -> Result<Outcome<Minted>, AuthError> {
+		self.create_agent_token(admin, name, None, scopes, lifetime_days)
+			.await
+	}
+
+	/// Makes a token for `admin`, for the agent called `agent`: every token of one agent is the
+	/// same proposer, whichever admin made it, so none answers what another proposed. `None`
+	/// makes the token an agent of its own.
+	pub async fn create_agent_token(
+		&self,
+		admin: &Session,
+		name: &str,
+		agent: Option<&str>,
+		scopes: Scopes,
+		lifetime_days: Option<i64>,
+	) -> Result<Outcome<Minted>, AuthError> {
 		let name = name.trim().to_owned();
+		let agent = agent.map(str::trim).filter(|agent| !agent.is_empty());
 
 		if let Some(problem) = name_problem(&name) {
+			return Ok(Err(Failure::new(422, problem)));
+		}
+
+		if let Some(problem) = agent.and_then(agent_problem) {
 			return Ok(Err(Failure::new(422, problem)));
 		}
 
@@ -634,6 +679,7 @@ impl Auth {
 			name,
 			scopes,
 			created_by: admin.user.id,
+			agent: agent.map(str::to_owned),
 			created_at: now,
 			expires_at,
 		};

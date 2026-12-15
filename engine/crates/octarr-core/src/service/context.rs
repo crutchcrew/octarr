@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
+use crate::actions::ServiceActions;
 use crate::apps::{Apps, Kind};
 use crate::db::ServiceDatabase;
 use crate::events::Events;
@@ -92,6 +93,7 @@ impl Live {
 /// own tables, its own jobs and its own metrics. Cheap to clone.
 ///
 /// There is deliberately no way from here to the head's [`Database`](crate::db::Database), to
+/// the action kernel's switches or a [`WritePermit`](crate::actions::WritePermit), to
 /// the metrics registry as a whole, to another service, or to a client of a kind the service did
 /// not declare.
 #[derive(Clone)]
@@ -111,6 +113,7 @@ struct Inner {
 	metrics: ServiceMetrics,
 	jobs: ServiceJobs,
 	events: Events,
+	actions: ServiceActions,
 }
 
 impl fmt::Debug for Context {
@@ -136,6 +139,7 @@ impl Context {
 		registry: Registry,
 		jobs: Arc<OnceLock<JobsHandle>>,
 		events: Events,
+		actions: ServiceActions,
 	) -> Self {
 		Self {
 			inner: Arc::new(Inner {
@@ -147,6 +151,7 @@ impl Context {
 				metrics: ServiceMetrics { id, registry },
 				jobs: ServiceJobs { id, jobs },
 				events,
+				actions,
 			}),
 		}
 	}
@@ -191,6 +196,13 @@ impl Context {
 	#[must_use]
 	pub fn metrics(&self) -> &ServiceMetrics {
 		&self.inner.metrics
+	}
+
+	/// The action kernel, as the service reaches it: its own playbooks, and proposals of their
+	/// actions. Every write the service makes to an app goes through here.
+	#[must_use]
+	pub fn actions(&self) -> &ServiceActions {
+		&self.inner.actions
 	}
 
 	/// The service's own jobs, once the runner started.

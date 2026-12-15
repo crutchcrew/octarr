@@ -444,3 +444,163 @@ async fn the_metrics_show_a_download_client_up_once_a_page_s_reads_found_it_so()
 	engine.db.close().await?;
 	Ok(())
 }
+
+/// The apps of `toml`, with every key the files name set to the same value.
+fn apps(scratch: &Scratch, toml: &str) -> Result<AppsConfig, Box<dyn std::error::Error>> {
+	let dir = scratch.0.join("config");
+	std::fs::create_dir_all(&dir)?;
+	std::fs::write(dir.join("apps.toml"), toml)?;
+	let env = [("KEY".to_owned(), "a-key".to_owned())]
+		.into_iter()
+		.collect();
+
+	Ok(AppsConfig::load(Some(&dir), &env, &[])?)
+}
+
+#[tokio::test]
+async fn the_watch_tells_the_kernel_what_is_down_and_what_is_missing()
+-> Result<(), Box<dyn std::error::Error>> {
+	let scratch = Scratch::new()?;
+	let db = Database::open(scratch.0.join("octarr.db"), DbOptions::default()).await?;
+	db.migrate(&[]).await?;
+	let kernel = Kernel::new(db, Events::new(0));
+	let registry = AppRegistry::new(&Registry::new())?;
+	let sentinel = scratch.0.join(".mounted");
+	std::fs::write(&sentinel, "")?;
+	// Nothing listens on port 1: the probe can't reach the app
+	let config = apps(
+		&scratch,
+		"[[apps]]\nkind = \"sonarr\"\nname = \"tv\"\nurl = \"http://127.0.0.1:1\"\nkey_env = \"KEY\"\n",
+	)?;
+	let _ = registry.apply(config, |_| {});
+
+	// Not probed yet: nothing is said either way
+	watch(&kernel, &registry, std::slice::from_ref(&sentinel)).await?;
+	let before = kernel.outages().await?;
+	registry
+		.probe(octarr_tentacles::Instant::now() + Duration::from_secs(5))
+		.await;
+	watch(&kernel, &registry, std::slice::from_ref(&sentinel)).await?;
+	let down = kernel.outages().await?;
+	// The app is taken out of the configuration
+	let _ = registry.apply(apps(&scratch, "")?, |_| {});
+	watch(&kernel, &registry, std::slice::from_ref(&sentinel)).await?;
+	let gone = kernel.outages().await?;
+	let calm = kernel.settings().await?.safe_mode.engaged;
+	std::fs::remove_file(&sentinel)?;
+	watch(&kernel, &registry, std::slice::from_ref(&sentinel)).await?;
+	let safe = kernel.settings().await?.safe_mode;
+
+	assert_eq!(before, []);
+	assert_eq!(
+		down.iter()
+			.map(|outage| outage.source.as_str())
+			.collect::<Vec<_>>(),
+		["app:tv"]
+	);
+	assert_eq!(gone, []);
+	assert!(!calm);
+	assert!(safe.engaged);
+	assert!(
+		safe.reason
+			.unwrap_or_default()
+			.contains(&sentinel.display().to_string())
+	);
+	Ok(())
+}
+
+/// A playbook's handler that counts its calls and finds each one landed.
+struct Counting(std::sync::Arc<AtomicU32>);
+
+impl actions::Handler for Counting {
+	fn pre_check<'a>(
+		&'a self,
+		_: &'a actions::Planned,
+	) -> octarr_core::service::BoxFuture<'a, Result<actions::PreCheck, actions::HandlerError>> {
+		Box::pin(async { Ok(actions::PreCheck::Proceed) })
+	}
+
+	fn execute<'a>(
+		&'a self,
+		_: &'a actions::Planned,
+		_: &'a actions::WritePermit,
+	) -> octarr_core::service::BoxFuture<'a, Result<(), actions::HandlerError>> {
+		Box::pin(async move {
+			self.0.fetch_add(1, Ordering::AcqRel);
+			Ok(())
+		})
+	}
+
+	fn verify<'a>(
+		&'a self,
+		_: &'a actions::Planned,
+	) -> octarr_core::service::BoxFuture<'a, Result<actions::Verified, actions::HandlerError>> {
+		Box::pin(async { Ok(actions::Verified::Landed("read back".to_owned())) })
+	}
+}
+
+#[tokio::test]
+async fn a_boot_looks_for_the_storage_before_it_runs_an_approved_answer()
+-> Result<(), Box<dyn std::error::Error>> {
+	let scratch = Scratch::new()?;
+	let db = Database::open(scratch.0.join("octarr.db"), DbOptions::default()).await?;
+	db.migrate(&[]).await?;
+	let calls = std::sync::Arc::new(AtomicU32::new(0));
+	let boot = |db: &Database| -> Result<Kernel, actions::ActionError> {
+		let kernel = Kernel::new(db.clone(), Events::new(0));
+		kernel.register(
+			actions::CORE_SERVICE,
+			"tidy",
+			actions::Playbook::new(
+				"Tidy",
+				actions::Class::A3,
+				Counting(std::sync::Arc::clone(&calls)),
+			),
+		)?;
+		Ok(kernel)
+	};
+	let before = boot(&db)?;
+	before
+		.set_mode(actions::Mode::Auto, &actions::Actor::user("owner"))
+		.await?;
+	let asked = before
+		.propose(
+			actions::CORE_SERVICE,
+			actions::Proposal::new(
+				"tidy",
+				actions::Target::new("download", "abc"),
+				"Tidy one download",
+			),
+			actions::Actor::playbook(),
+		)
+		.await?;
+	let decision = asked.decision_id.clone().unwrap_or_default();
+	// The owner approved it, and octarr stopped before it ran; the storage went away meanwhile
+	db.write(move |tx| {
+		tx.execute(
+			"UPDATE decisions SET status = 'answered', chosen = 'approve',
+				answered_by_kind = 'user', answered_by_id = 'owner', answered_via = 'page',
+				answered_at = 1, execution = 'pending'
+			WHERE id = ?1",
+			[&decision],
+		)?;
+		Ok::<_, octarr_core::db::DbError>(())
+	})
+	.await?;
+	let missing = scratch.0.join(".mounted");
+
+	let after = boot(&db)?;
+	let recovered = recover(&after, std::slice::from_ref(&missing)).await?;
+	let safe = after.settings().await?.safe_mode;
+	let ledger = after.list(actions::Filter::default()).await?;
+
+	// The answer was taken up, and safe mode, engaged first, held it
+	assert_eq!(recovered.resumed, 1);
+	assert!(safe.engaged);
+	assert_eq!(calls.load(Ordering::Acquire), 0);
+	assert_eq!(
+		ledger.first().and_then(|row| row.guard_reason.clone()),
+		Some("safe_mode".to_owned())
+	);
+	Ok(())
+}

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use octarr_core::actions::WritePermit;
+use octarr_core::actions::WriteSpend;
 use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 use reqwest::{Method, StatusCode, Url, multipart};
@@ -302,11 +302,20 @@ struct FilePart {
 /// let request = Request::notify(Method::POST, "/");
 /// ```
 ///
-/// Inside this crate a write takes a `&WritePermit`, and the class is fixed when the request is
-/// built.
-#[derive(Clone)]
+/// Inside this crate a write takes a [`WriteSpend`], which only `WritePermit::take` gives, for
+/// the one operation, app instance and target the kernel admitted. The class is fixed when the
+/// request is built. A request can't be cloned, and [`Client`] consumes it when it sends it, so
+/// one spend is one request on the wire:
+///
+/// ```compile_fail,E0599
+/// fn twice(request: &octarr_tentacles::http::Request) -> octarr_tentacles::http::Request {
+///     request.clone()
+/// }
+/// ```
 pub struct Request {
 	class: Class,
+	/// For a write: the one request its permit allowed, spent by sending it.
+	spend: Option<WriteSpend>,
 	method: Method,
 	path: String,
 	query: Vec<(String, String)>,
@@ -335,11 +344,13 @@ impl Request {
 		Self::read(Method::GET, path)
 	}
 
-	/// A request that can change something in the app. The permit proves the action kernel
-	/// allowed it.
+	/// A request that can change something in the app. The spend proves the action kernel
+	/// allowed this one request.
 	#[must_use]
-	pub(crate) fn write(_permit: &WritePermit, method: Method, path: impl Into<String>) -> Self {
-		Self::new(Class::Write, method, path.into())
+	pub(crate) fn write(spend: WriteSpend, method: Method, path: impl Into<String>) -> Self {
+		let mut request = Self::new(Class::Write, method, path.into());
+		request.spend = Some(spend);
+		request
 	}
 
 	/// A request that hands a notification to a notification channel, such as ntfy.
@@ -358,6 +369,7 @@ impl Request {
 	const fn new(class: Class, method: Method, path: String) -> Self {
 		Self {
 			class,
+			spend: None,
 			method,
 			path,
 			query: Vec::new(),
@@ -465,6 +477,7 @@ impl fmt::Debug for Request {
 
 		f.debug_struct("Request")
 			.field("class", &self.class)
+			.field("spent", &self.spend.is_some())
 			.field("method", &self.method)
 			.field("path", &self.path)
 			.field("query", &names(&self.query))
@@ -652,6 +665,12 @@ impl Client {
 			return Err(Error::Invalid(
 				"only a notification channel sends a notification",
 			));
+		}
+
+		// Only `write` makes a write, and it takes a spend; this holds the type's promise even so
+		if request.class == Class::Write && request.spend.is_none() {
+			flight.outcome = Outcome::Blocked;
+			return Err(Error::Invalid("a write without a permit's spend"));
 		}
 
 		// A paced caller's request waits its turn; one whose turn would come too late is not

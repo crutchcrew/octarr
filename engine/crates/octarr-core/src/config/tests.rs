@@ -70,6 +70,64 @@ fn has_a_default_for_everything() {
 	assert_eq!(config.web.command, WebCommand::Bun);
 	assert_eq!(config.web.startup_timeout, Duration::from_mins(1));
 	assert_eq!(config.web.liveness, Liveness::default());
+	assert!(!config.actions.rehearsal);
+	assert_eq!(config.actions.sentinels, Vec::<std::path::PathBuf>::new());
+}
+
+#[test]
+fn the_rehearsal_playbooks_are_a_switch_of_1_or_0() {
+	let scratch = Scratch::with_app("rehearsal", ".");
+	let off = Config::from_env(&env(&[("OCTARR_ACTIONS_REHEARSAL", "0")]), &scratch.0)
+		.unwrap_or_else(|e| panic!("{e}"));
+	let other = Config::from_env(&env(&[("OCTARR_ACTIONS_REHEARSAL", "yes")]), &scratch.0);
+
+	assert!(!off.actions.rehearsal);
+	assert_eq!(
+		problems(other),
+		["OCTARR_ACTIONS_REHEARSAL: \"yes\" is neither 1 nor 0"]
+	);
+}
+
+#[cfg(feature = "e2e-rehearsal")]
+#[test]
+fn the_rehearsal_playbooks_switch_on_in_a_build_that_has_them() {
+	let scratch = Scratch::with_app("rehearsal-on", ".");
+	let on = Config::from_env(&env(&[("OCTARR_ACTIONS_REHEARSAL", "1")]), &scratch.0)
+		.unwrap_or_else(|e| panic!("{e}"));
+
+	assert!(on.actions.rehearsal);
+}
+
+#[cfg(not(feature = "e2e-rehearsal"))]
+#[test]
+fn a_build_without_the_rehearsal_playbooks_refuses_to_switch_them_on() {
+	let scratch = Scratch::with_app("rehearsal-refused", ".");
+	let on = Config::from_env(&env(&[("OCTARR_ACTIONS_REHEARSAL", "1")]), &scratch.0);
+
+	assert_eq!(
+		problems(on),
+		[
+			"OCTARR_ACTIONS_REHEARSAL: this build has no rehearsal playbooks: they are only in the end-to-end suite's"
+		]
+	);
+}
+
+#[test]
+fn the_storage_sentinels_are_paths_separated_by_colons() {
+	let scratch = Scratch::with_app("sentinels", ".");
+	let config = Config::from_env(
+		&env(&[("OCTARR_STORAGE_SENTINELS", "/media/.octarr:data/.mounted::")]),
+		&scratch.0,
+	)
+	.unwrap_or_else(|e| panic!("{e}"));
+
+	assert_eq!(
+		config.actions.sentinels,
+		[
+			std::path::PathBuf::from("/media/.octarr"),
+			scratch.0.join("data/.mounted")
+		]
+	);
 }
 
 #[test]

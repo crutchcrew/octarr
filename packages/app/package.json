@@ -10,7 +10,7 @@
 	"scripts": {
 		"dev": "OCTARR_WEB_COMMAND='bun --bun astro dev --ignore-lock' cargo run --manifest-path ../../engine/Cargo.toml -p octarr-engine -- dev",
 		"types": "bun scripts/types.ts",
-		"e2e": "vp run build && cargo build --locked --manifest-path ../../engine/Cargo.toml -p octarr-engine --bin octarr -p octarr-mocks --bin octarr-mock && bun --bun playwright test"
+		"e2e": "vp run build && cargo build --locked --manifest-path ../../engine/Cargo.toml -p octarr-engine --features octarr-engine/e2e-rehearsal --bin octarr -p octarr-mocks --bin octarr-mock && bun --bun playwright test"
 	},
 	"dependencies": {
 		"@crutchcrew/invariant": "^1.1.1",

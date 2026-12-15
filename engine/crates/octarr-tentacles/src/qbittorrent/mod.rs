@@ -29,7 +29,7 @@ use crate::cache::Cache;
 use crate::contract::{Contract, Drift, VersionRange};
 use crate::download::{
 	AddOptions, Added, Capabilities, ClientStatus, DownloadClient, QueueMove, Tracker, Transfer,
-	TransferDetail, TransferId,
+	TransferDetail, TransferId, operation, parse_magnet, spend, torrent_file_target,
 };
 use crate::health::{Base, Health, Kind, Tentacle, TentacleId};
 use crate::http::{
@@ -53,9 +53,6 @@ const API_VERSIONS: VersionRange = VersionRange {
 	min: &[2, 14, 1],
 	below: &[3],
 };
-
-/// The parameter that says where a magnet link's torrent id is.
-const MAGNET_ID: &str = "xt=urn:btih:";
 
 /// How long the adapter keeps what it read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,14 +161,15 @@ impl QBittorrent {
 	async fn act(
 		&self,
 		permit: &WritePermit,
+		operation: &'static str,
 		action: &'static str,
 		id: &TransferId,
 		fields: &[(&str, &str)],
 		deadline: Instant,
 	) -> Result<(), Error> {
-		let mut request =
-			Request::write(permit, Method::POST, format!("/api/v2/torrents/{action}"))
-				.form("hashes", hash_of(id)?);
+		let spend = spend(permit, operation, self.base.client().id(), &id.target())?;
+		let mut request = Request::write(spend, Method::POST, format!("/api/v2/torrents/{action}"))
+			.form("hashes", hash_of(id)?);
 
 		for (name, value) in fields {
 			request = request.form(name, value);
@@ -358,7 +356,7 @@ impl DownloadClient for QBittorrent {
 		id: &'a TransferId,
 		deadline: Instant,
 	) -> BoxFuture<'a, Result<(), Error>> {
-		Box::pin(self.act(permit, "stop", id, &[], deadline))
+		Box::pin(self.act(permit, operation::PAUSE, "stop", id, &[], deadline))
 	}
 
 	fn resume<'a>(
@@ -367,7 +365,7 @@ impl DownloadClient for QBittorrent {
 		id: &'a TransferId,
 		deadline: Instant,
 	) -> BoxFuture<'a, Result<(), Error>> {
-		Box::pin(self.act(permit, "start", id, &[], deadline))
+		Box::pin(self.act(permit, operation::RESUME, "start", id, &[], deadline))
 	}
 
 	fn remove_keeping_data<'a>(
@@ -376,7 +374,14 @@ impl DownloadClient for QBittorrent {
 		id: &'a TransferId,
 		deadline: Instant,
 	) -> BoxFuture<'a, Result<(), Error>> {
-		Box::pin(self.act(permit, "delete", id, &[("deleteFiles", "false")], deadline))
+		Box::pin(self.act(
+			permit,
+			operation::REMOVE_KEEPING_DATA,
+			"delete",
+			id,
+			&[("deleteFiles", "false")],
+			deadline,
+		))
 	}
 
 	fn remove_with_data<'a>(
@@ -385,7 +390,14 @@ impl DownloadClient for QBittorrent {
 		id: &'a TransferId,
 		deadline: Instant,
 	) -> BoxFuture<'a, Result<(), Error>> {
-		Box::pin(self.act(permit, "delete", id, &[("deleteFiles", "true")], deadline))
+		Box::pin(self.act(
+			permit,
+			operation::REMOVE_WITH_DATA,
+			"delete",
+			id,
+			&[("deleteFiles", "true")],
+			deadline,
+		))
 	}
 
 	fn recheck<'a>(
@@ -394,7 +406,7 @@ impl DownloadClient for QBittorrent {
 		id: &'a TransferId,
 		deadline: Instant,
 	) -> BoxFuture<'a, Result<(), Error>> {
-		Box::pin(self.act(permit, "recheck", id, &[], deadline))
+		Box::pin(self.act(permit, operation::RECHECK, "recheck", id, &[], deadline))
 	}
 
 	fn reorder<'a>(
@@ -418,7 +430,8 @@ impl DownloadClient for QBittorrent {
 				deadline,
 			)
 			.await?;
-			self.act(permit, action, id, &[], deadline).await
+			self.act(permit, operation::REORDER, action, id, &[], deadline)
+				.await
 		})
 	}
 
@@ -438,8 +451,15 @@ impl DownloadClient for QBittorrent {
 				deadline,
 			)
 			.await?;
-			self.act(permit, "setForceStart", id, &[("value", value)], deadline)
-				.await
+			self.act(
+				permit,
+				operation::FORCE_START,
+				"setForceStart",
+				id,
+				&[("value", value)],
+				deadline,
+			)
+			.await
 		})
 	}
 
@@ -459,6 +479,7 @@ impl DownloadClient for QBittorrent {
 			.await?;
 			self.act(
 				permit,
+				operation::SET_CATEGORY,
 				"setCategory",
 				id,
 				&[("category", category)],
@@ -476,11 +497,6 @@ impl DownloadClient for QBittorrent {
 		deadline: Instant,
 	) -> BoxFuture<'a, Result<Added, Error>> {
 		Box::pin(async move {
-			// `urls` takes one link per line, so a link with a line break would be two
-			if !magnet.starts_with("magnet:?") || magnet.chars().any(char::is_whitespace) {
-				return Err(Error::Invalid("not one magnet link"));
-			}
-
 			self.require(
 				|can| can.add_magnet,
 				"this qBittorrent cannot add torrents",
@@ -488,13 +504,26 @@ impl DownloadClient for QBittorrent {
 			)
 			.await?;
 
-			let request =
-				Request::write(permit, Method::POST, "/api/v2/torrents/add").form("urls", magnet);
+			// `urls` takes one link per line, so a link with a line break would be two.
+			// What is sent is the link as read, with the one hash the permit names
+			let magnet = parse_magnet(magnet).map_err(Error::Invalid)?;
+
+			// The hash the link names is what the permit must name, and the id it is listed by
+			let target = &magnet.target;
+			let named = TransferId::new(target.id.clone());
+			let spend = spend(
+				permit,
+				operation::ADD_MAGNET,
+				self.base.client().id(),
+				target,
+			)?;
+			let request = Request::write(spend, Method::POST, "/api/v2/torrents/add")
+				.form("urls", &magnet.link);
 			let id = self.add(request, options, deadline).await?;
 
 			// A client that only queued the link does not name the torrent: the link does
 			Ok(Added {
-				id: id.or_else(|| magnet_id(magnet)),
+				id: id.or(Some(named)),
 			})
 		})
 	}
@@ -514,7 +543,15 @@ impl DownloadClient for QBittorrent {
 			)
 			.await?;
 
-			let request = Request::write(permit, Method::POST, "/api/v2/torrents/add").file(
+			let target =
+				torrent_file_target(file).ok_or(Error::Invalid("an empty torrent file"))?;
+			let spend = spend(
+				permit,
+				operation::ADD_TORRENT_FILE,
+				self.base.client().id(),
+				&target,
+			)?;
+			let request = Request::write(spend, Method::POST, "/api/v2/torrents/add").file(
 				"torrents",
 				"transfer.torrent",
 				file.to_vec(),
@@ -566,16 +603,6 @@ fn hash_of(id: &TransferId) -> Result<String, Error> {
 			"a qBittorrent transfer id is a torrent hash of 40 or 64 hex digits",
 		))
 	}
-}
-
-/// The torrent id a magnet link names, when it names one as a hex hash.
-fn magnet_id(magnet: &str) -> Option<TransferId> {
-	magnet
-		.split(['?', '&'])
-		.find_map(|parameter| parameter.strip_prefix(MAGNET_ID))
-		.map(str::to_ascii_lowercase)
-		.map(TransferId::new)
-		.filter(|id| hash_of(id).is_ok())
 }
 
 /// The client's version, such as `v5.2.4`.

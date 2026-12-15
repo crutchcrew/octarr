@@ -172,3 +172,102 @@ async fn two_kinds_of_client_give_one_sortable_list_with_stable_ids() -> TestRes
 	assert_eq!(transmission.writes(), []);
 	Ok(())
 }
+
+#[test]
+fn an_addition_is_aimed_at_the_hash_its_link_names_or_the_digest_of_its_file() {
+	let hex = "0123456789ABCDEF0123456789ABCDEF01234567";
+	let lower = hex.to_ascii_lowercase();
+	let v2 = "ab".repeat(32);
+	let target = |kind: &str, id: &str| Some(Target::new(kind, id));
+
+	let by_hex = magnet_target(&format!("magnet:?xt=urn:btih:{hex}&dn=Example"));
+	let by_base32 =
+		magnet_target("magnet:?dn=Example&xt=urn:btih:aeruKZ4JVPG66AJDIVTYTK6N54ASGRLH");
+	let hybrid = magnet_target(&format!("magnet:?xt=urn:btmh:1220{v2}&xt=urn:btih:{lower}"));
+	let only_v2 = magnet_target(&format!("magnet:?xt=urn:btmh:1220{v2}"));
+	let refused = [
+		"magnet:?dn=Example".to_owned(),
+		"magnet:?xt=urn:btih:not-a-hash".to_owned(),
+		format!("magnet:?xt=urn:btih:{lower}&xt=urn:btih:{}", "1".repeat(40)),
+		format!("magnet:?xt=urn:btmh:1114{v2}"),
+		format!("http://tracker.example/?xt=urn:btih:{lower}"),
+	]
+	.map(|link| magnet_target(&link));
+	let other = "1".repeat(40);
+	let encoded = magnet_target(&format!("magnet:?xt=urn%3Abtih%3A{hex}&dn=Example"));
+	let encoded_name = magnet_target(&format!("magnet:?%58T=urn:btih:{lower}"));
+	let indexed = magnet_target(&format!("magnet:?xt.1=URN:BTIH:{hex}"));
+	let same_twice = magnet_target(&format!(
+		"magnet:?xt=urn:btih:{lower}&xt=urn%3Abtih%3A{hex}"
+	));
+	let conflicting = [
+		format!("magnet:?xt=urn:btih:{lower}&xt=urn%3Abtih%3A{other}"),
+		format!("magnet:?xt=urn:btih:{lower}&%78t=urn:btih:{other}"),
+		format!("magnet:?xt=urn:btih:{lower}&xt.2=urn:btih:{other}"),
+		// Another kind of topic, or one that can't be decoded, is not passed over
+		format!("magnet:?xt=urn:btih:{lower}&xt=urn:sha1:{other}"),
+		format!("magnet:?xt=urn:btih:{lower}&xt=urn%3Gbtih"),
+		format!("magnet:?xt=urn:btih:{lower}&%7xt=urn:btih:{other}"),
+	]
+	.map(|link| magnet_target(&link));
+	let file = torrent_file_target(b"d4:infod4:name1:aee");
+	let other_file = torrent_file_target(b"d4:infod4:name1:bee");
+
+	assert_eq!(by_hex, target(TRANSFER, &lower));
+	assert_eq!(by_base32, target(TRANSFER, &lower));
+	assert_eq!(hybrid, target(TRANSFER, &lower));
+	assert_eq!(only_v2, target(TRANSFER, &v2));
+	assert_eq!(refused, [None, None, None, None, None]);
+	assert_eq!(encoded, target(TRANSFER, &lower));
+	assert_eq!(encoded_name, target(TRANSFER, &lower));
+	assert_eq!(indexed, target(TRANSFER, &lower));
+	assert_eq!(same_twice, target(TRANSFER, &lower));
+	assert_eq!(conflicting, [None, None, None, None, None, None]);
+	assert_eq!(
+		file.as_ref().map(|file| file.kind.as_str()),
+		Some(TORRENT_FILE)
+	);
+	assert_eq!(file.as_ref().map(|file| file.id.len()), Some(64));
+	assert_ne!(file, other_file);
+	assert_eq!(torrent_file_target(b""), None);
+}
+
+#[test]
+fn a_magnet_link_is_one_link_every_parameter_of_which_decodes_and_is_sent_as_read() {
+	let lower = "0123456789abcdef0123456789abcdef01234567";
+	let upper = lower.to_ascii_uppercase();
+
+	let refused = [
+		format!("magnet:?xt=urn:btih:{lower}&dn=%ZZ"),
+		format!("magnet:?xt=urn:btih:{lower}&tr=http%3A%2F%2Ftracker.example%2"),
+		format!("magnet:?dn=example#&xt=urn:btih:{lower}"),
+		format!("magnet:?xt=urn:btih:{lower}&dn=two words"),
+		format!("magnet:?xt=urn:btih:{lower}&dn=line\nbreak"),
+		format!("magnet:?xt=urn:btih:{lower}&dn=tab\tbed"),
+	]
+	.map(|link| parse_magnet(&link).err());
+	let read = parse_magnet(&format!(
+		"magnet:?dn=Two%20words&%58T=urn%3Abtih%3A{upper}&tr=udp%3A%2F%2Ftracker.example&xt=urn:btih:{lower}"
+	));
+
+	assert_eq!(
+		refused,
+		[
+			Some(magnet_refusal::UNDECODABLE),
+			Some(magnet_refusal::UNDECODABLE),
+			Some(magnet_refusal::NOT_ONE_LINK),
+			Some(magnet_refusal::NOT_ONE_LINK),
+			Some(magnet_refusal::NOT_ONE_LINK),
+			Some(magnet_refusal::NOT_ONE_LINK),
+		]
+	);
+	assert_eq!(
+		read,
+		Ok(Magnet {
+			target: Target::new(TRANSFER, lower),
+			link: format!(
+				"magnet:?xt=urn:btih:{lower}&dn=Two%20words&tr=udp%3A%2F%2Ftracker.example"
+			),
+		})
+	);
+}

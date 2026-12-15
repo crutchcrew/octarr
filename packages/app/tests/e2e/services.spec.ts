@@ -31,7 +31,14 @@ test.describe('services', () => {
 
 		const nav = page.getByRole('navigation', { name: 'Main' })
 
-		await expect(nav.getByRole('link')).toHaveText(['Home', 'Healer', 'Downloads', 'Apps'])
+		await expect(nav.getByRole('link')).toHaveText([
+			'Home',
+			'Healer',
+			'Downloads',
+			'Decisions',
+			'Ledger',
+			'Apps',
+		])
 	})
 
 	test('Home shows what each service says', async ({ page }) => {
@@ -139,7 +146,7 @@ test.describe('services', () => {
 				},
 				{ timeout: 20_000 },
 			)
-			.toEqual(['Home', 'Healer', 'Apps'])
+			.toEqual(['Home', 'Healer', 'Decisions', 'Ledger', 'Apps'])
 
 		await page.goto('/downloads/')
 

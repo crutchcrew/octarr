@@ -44,14 +44,15 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use octarr_core::actions::WritePermit;
+use octarr_core::actions::{Target, WritePermit};
 use serde_json::{Map, Value, json};
 
 use crate::cache::Cache;
 use crate::contract::{Contract, Drift, VersionRange};
 use crate::download::{
 	AddOptions, Added, Capabilities, ClientStatus, Connectability, DownloadClient, QueueMove,
-	Transfer, TransferDetail, TransferId,
+	Transfer, TransferDetail, TransferId, may_spend, operation, parse_magnet, spend,
+	torrent_file_target,
 };
 use crate::health::{Base, Health, Kind, Tentacle, TentacleId};
 use crate::http::{Connector, Credential, Error, Secret, Settings};
@@ -205,11 +206,18 @@ impl Transmission {
 	async fn act(
 		&self,
 		permit: &WritePermit,
+		operation: &'static str,
 		method: &'static str,
 		id: &TransferId,
 		more: Value,
 		deadline: Instant,
 	) -> Result<(), Error> {
+		let client = self.base.id();
+		let target = id.target();
+
+		// Before anything is built: a permit for another operation, app or transfer sends nothing
+		may_spend(permit, operation, client, &target)?;
+
 		let mut params = match more {
 			Value::Object(params) => params,
 			_ => Map::new(),
@@ -221,20 +229,32 @@ impl Transmission {
 		let _expire = self.expire();
 
 		self.rpc
-			.write(permit, method, Value::Object(params), deadline)
+			.write(
+				|| spend(permit, operation, client, &target),
+				method,
+				Value::Object(params),
+				deadline,
+			)
 			.await
 			.map(drop)
 	}
 
-	/// Sends one `torrent_add` and reads the transfer's id from the answer. A torrent the daemon
-	/// has already is answered with that torrent, and is not an error.
+	/// Sends one `torrent_add` for `target`, what the permit must name, and reads the transfer's
+	/// id from the answer. A torrent the daemon has already is answered with that torrent, and is
+	/// not an error.
 	async fn add(
 		&self,
 		permit: &WritePermit,
+		operation: &'static str,
+		target: &Target,
 		mut params: Map<String, Value>,
 		options: &AddOptions,
 		deadline: Instant,
 	) -> Result<Added, Error> {
+		let client = self.base.id();
+
+		may_spend(permit, operation, client, target)?;
+
 		if let Some(category) = options.category.as_deref().filter(|name| !name.is_empty()) {
 			params.insert("labels".to_owned(), json!([label_of(category)?]));
 		}
@@ -250,7 +270,12 @@ impl Transmission {
 		let _expire = self.expire();
 		let answer = self
 			.rpc
-			.write(permit, "torrent_add", Value::Object(params), deadline)
+			.write(
+				|| spend(permit, operation, client, target),
+				"torrent_add",
+				Value::Object(params),
+				deadline,
+			)
 			.await?;
 		let added: AddResult = serde_json::from_value(answer).unwrap_or_default();
 
@@ -431,7 +456,14 @@ impl DownloadClient for Transmission {
 		id: &'a TransferId,
 		deadline: Instant,
 	) -> BoxFuture<'a, Result<(), Error>> {
-		Box::pin(self.act(permit, "torrent_stop", id, Value::Null, deadline))
+		Box::pin(self.act(
+			permit,
+			operation::PAUSE,
+			"torrent_stop",
+			id,
+			Value::Null,
+			deadline,
+		))
 	}
 
 	fn resume<'a>(
@@ -440,7 +472,14 @@ impl DownloadClient for Transmission {
 		id: &'a TransferId,
 		deadline: Instant,
 	) -> BoxFuture<'a, Result<(), Error>> {
-		Box::pin(self.act(permit, "torrent_start", id, Value::Null, deadline))
+		Box::pin(self.act(
+			permit,
+			operation::RESUME,
+			"torrent_start",
+			id,
+			Value::Null,
+			deadline,
+		))
 	}
 
 	fn remove_keeping_data<'a>(
@@ -451,7 +490,14 @@ impl DownloadClient for Transmission {
 	) -> BoxFuture<'a, Result<(), Error>> {
 		let keep = json!({ "delete_local_data": false });
 
-		Box::pin(self.act(permit, "torrent_remove", id, keep, deadline))
+		Box::pin(self.act(
+			permit,
+			operation::REMOVE_KEEPING_DATA,
+			"torrent_remove",
+			id,
+			keep,
+			deadline,
+		))
 	}
 
 	fn remove_with_data<'a>(
@@ -462,7 +508,14 @@ impl DownloadClient for Transmission {
 	) -> BoxFuture<'a, Result<(), Error>> {
 		let delete = json!({ "delete_local_data": true });
 
-		Box::pin(self.act(permit, "torrent_remove", id, delete, deadline))
+		Box::pin(self.act(
+			permit,
+			operation::REMOVE_WITH_DATA,
+			"torrent_remove",
+			id,
+			delete,
+			deadline,
+		))
 	}
 
 	fn recheck<'a>(
@@ -471,7 +524,14 @@ impl DownloadClient for Transmission {
 		id: &'a TransferId,
 		deadline: Instant,
 	) -> BoxFuture<'a, Result<(), Error>> {
-		Box::pin(self.act(permit, "torrent_verify", id, Value::Null, deadline))
+		Box::pin(self.act(
+			permit,
+			operation::RECHECK,
+			"torrent_verify",
+			id,
+			Value::Null,
+			deadline,
+		))
 	}
 
 	fn reorder<'a>(
@@ -497,7 +557,15 @@ impl DownloadClient for Transmission {
 				deadline,
 			)
 			.await?;
-			self.act(permit, method, id, Value::Null, deadline).await
+			self.act(
+				permit,
+				operation::REORDER,
+				method,
+				id,
+				Value::Null,
+				deadline,
+			)
+			.await
 		})
 	}
 
@@ -575,6 +643,7 @@ impl DownloadClient for Transmission {
 
 			self.act(
 				permit,
+				operation::SET_CATEGORY,
 				"torrent_set",
 				id,
 				json!({ "labels": labels }),
@@ -592,12 +661,6 @@ impl DownloadClient for Transmission {
 		deadline: Instant,
 	) -> BoxFuture<'a, Result<Added, Error>> {
 		Box::pin(async move {
-			// `filename` is also an address the daemon fetches, or a file on the daemon's own
-			// disk. Only a magnet link gets past this, so neither can be sent in its place
-			if !magnet.starts_with("magnet:?") || magnet.chars().any(char::is_whitespace) {
-				return Err(Error::Invalid("not one magnet link"));
-			}
-
 			self.require(
 				|can| can.add_magnet,
 				"this Transmission cannot add torrents",
@@ -605,10 +668,23 @@ impl DownloadClient for Transmission {
 			)
 			.await?;
 
-			let mut params = Map::new();
-			params.insert("filename".to_owned(), json!(magnet));
+			// `filename` is also an address the daemon fetches, or a file on the daemon's own
+			// disk. Only a magnet link gets past this, so neither can be sent in its place.
+			// What is sent is the link as read, with the one hash the permit names
+			let magnet = parse_magnet(magnet).map_err(Error::Invalid)?;
 
-			self.add(permit, params, options, deadline).await
+			let mut params = Map::new();
+			params.insert("filename".to_owned(), json!(magnet.link));
+
+			self.add(
+				permit,
+				operation::ADD_MAGNET,
+				&magnet.target,
+				params,
+				options,
+				deadline,
+			)
+			.await
 		})
 	}
 
@@ -627,10 +703,20 @@ impl DownloadClient for Transmission {
 			)
 			.await?;
 
+			let target =
+				torrent_file_target(file).ok_or(Error::Invalid("an empty torrent file"))?;
 			let mut params = Map::new();
 			params.insert("metainfo".to_owned(), json!(BASE64.encode(file)));
 
-			self.add(permit, params, options, deadline).await
+			self.add(
+				permit,
+				operation::ADD_TORRENT_FILE,
+				&target,
+				params,
+				options,
+				deadline,
+			)
+			.await
 		})
 	}
 

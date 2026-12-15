@@ -14,7 +14,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use octarr_core::actions::WritePermit;
+use octarr_core::actions::WriteSpend;
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::{Value, json};
@@ -191,7 +191,7 @@ impl Rpc {
 			json!({ "jsonrpc": "2.0", "method": method, "params": params, "id": REQUEST_ID });
 
 		self.exchange(
-			|| Request::read(Method::POST, PATH),
+			|| Ok(Request::read(Method::POST, PATH)),
 			&body,
 			deadline,
 			result_of,
@@ -199,14 +199,16 @@ impl Rpc {
 		.await
 	}
 
-	/// Calls a method that can change something.
+	/// Calls a method that can change something. `spend` takes one request's spend from the
+	/// action's permit, for each request sent.
 	///
 	/// The session id is asked for with a read first when none is known, so a write is not the
-	/// request that finds it out. A write that meets an id that ran out is still sent twice: the
-	/// first is answered 409 and not carried out, and both are counted as writes.
+	/// request that finds it out. A write that meets an id that ran out is still sent twice, on a
+	/// spend each: the first is answered 409 and not carried out, and both are counted as writes.
+	/// A permit with one request left refuses the second.
 	pub(super) async fn write(
 		&self,
-		permit: &WritePermit,
+		spend: impl Fn() -> Result<WriteSpend, Error>,
 		method: &'static str,
 		params: Value,
 		deadline: Instant,
@@ -222,7 +224,7 @@ impl Rpc {
 			json!({ "jsonrpc": "2.0", "method": method, "params": params, "id": REQUEST_ID });
 
 		self.exchange(
-			|| Request::write(permit, Method::POST, PATH),
+			|| Ok(Request::write(spend()?, Method::POST, PATH)),
 			&body,
 			deadline,
 			result_of,
@@ -237,7 +239,7 @@ impl Rpc {
 		let body = json!({ "method": "session-get" });
 
 		self.exchange(
-			|| Request::read(Method::POST, PATH),
+			|| Ok(Request::read(Method::POST, PATH)),
 			&body,
 			deadline,
 			|body| {
@@ -260,7 +262,7 @@ impl Rpc {
 	/// sends a third time: a daemon that refuses the id it has just named would be asked forever.
 	async fn exchange<T>(
 		&self,
-		request: impl Fn() -> Request,
+		request: impl Fn() -> Result<Request, Error>,
 		body: &Value,
 		deadline: Instant,
 		read: impl Fn(&[u8]) -> Result<T, Error>,
@@ -268,7 +270,7 @@ impl Rpc {
 		let mut retried = false;
 
 		loop {
-			let mut request = request()
+			let mut request = request()?
 				.json(body)
 				.accept(StatusCode::CONFLICT)
 				.keep_header(SESSION_HEADER);

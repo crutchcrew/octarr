@@ -1,6 +1,7 @@
 //! The head of octarr. Every service and tentacle builds on this crate.
 //!
-//! - [`actions`]: the permit a write to an app needs.
+//! - [`actions`]: the action kernel: the ledger, the guards, the decision inbox, and the permit a
+//!   write to an app needs.
 //! - [`apps`]: the kinds of app, and typed access to the clients built for the configured ones.
 //! - [`auth`]: accounts, sessions and passkeys, and the gate every request passes.
 //! - [`config`]: the `OCTARR_*` settings, read and checked in one place.

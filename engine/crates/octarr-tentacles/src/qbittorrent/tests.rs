@@ -12,7 +12,7 @@ use super::*;
 use crate::breaker::BreakerState;
 use crate::contract::ContractStatus;
 use crate::download::conformance::{self, Fixture, Verdict};
-use crate::download::{Connectability, FilePriority, TrackerStatus, TransferState};
+use crate::download::{Connectability, FilePriority, TrackerStatus, TransferState, nzb_target};
 use crate::http::{Class, ErrorClass};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -159,6 +159,106 @@ fn find(list: &[Transfer], number: u32) -> Result<&Transfer, String> {
 	list.iter()
 		.find(|transfer| transfer.id == id(number))
 		.ok_or(format!("no transfer {number}"))
+}
+
+#[tokio::test]
+async fn a_permit_to_add_one_torrent_adds_no_other_and_a_link_without_a_hash_adds_nothing()
+-> TestResult {
+	let rig = Rig::start().await?;
+	let client = rig.client(no_cache())?;
+	let instance = client.id().instance.to_string();
+	let options = AddOptions::default();
+	let (file, other_file) = (b"d4:infod4:name1:aee", b"d4:infod4:name1:bee");
+	let link_target = crate::download::magnet_target(&magnet(900)).ok_or("no target")?;
+	let file_target = crate::download::torrent_file_target(file).ok_or("no target")?;
+	let by_link = WritePermit::for_tests_of(operation::ADD_MAGNET, &instance, link_target, 1);
+	let by_file = WritePermit::for_tests_of(operation::ADD_TORRENT_FILE, &instance, file_target, 1);
+	let two_hashes = format!(
+		"magnet:?xt=urn:btih:{}&xt=urn:btih:{}",
+		mock::hash(902),
+		mock::hash(903)
+	);
+
+	let other_link = client
+		.add_magnet(&by_link, &magnet(901), &options, far())
+		.await;
+	let other_torrent = client
+		.add_torrent_file(&by_file, other_file, &options, far())
+		.await;
+	// Even a permit for anything sends no link whose torrent can't be named
+	let mut nameless = Vec::new();
+	for link in [
+		"magnet:?dn=Example",
+		"magnet:?xt=urn:btih:not-a-hash",
+		&two_hashes,
+	] {
+		nameless.push(
+			client
+				.add_magnet(&rig.permit, link, &options, far())
+				.await
+				.err(),
+		);
+	}
+	let empty = client
+		.add_torrent_file(&rig.permit, b"", &options, far())
+		.await
+		.err();
+	let refused_writes = rig.mock.writes().len();
+	let own_link = client
+		.add_magnet(&by_link, &magnet(900), &options, far())
+		.await;
+	let own_file = client
+		.add_torrent_file(&by_file, file, &options, far())
+		.await;
+
+	let elsewhere = Err(Error::Invalid("the write permit is for another target"));
+	assert_eq!(
+		[other_link.map(drop), other_torrent.map(drop)],
+		[elsewhere.clone(), elsewhere]
+	);
+	let nameless_link = Some(Error::Invalid(
+		"a magnet link that names no one torrent hash",
+	));
+	assert_eq!(
+		nameless,
+		[nameless_link.clone(), nameless_link.clone(), nameless_link]
+	);
+	assert_eq!(empty, Some(Error::Invalid("an empty torrent file")));
+	assert_eq!(refused_writes, 0);
+	assert!(own_link.is_ok(), "{own_link:?}");
+	assert!(own_file.is_ok(), "{own_file:?}");
+	assert_eq!(rig.mock.writes().len(), 2);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_permit_for_one_pause_of_one_transfer_at_one_client_sends_nothing_else() -> TestResult {
+	let rig = Rig::start().await?;
+	let client = rig.client(no_cache())?;
+	let instance = client.id().instance.to_string();
+	let target = || octarr_core::actions::Target::new(crate::download::TRANSFER, id(1).as_str());
+	let permit = WritePermit::for_tests_of(operation::PAUSE, &instance, target(), 1);
+	let elsewhere = WritePermit::for_tests_of(operation::PAUSE, "another", target(), 1);
+
+	let other = client.pause(&permit, &id(2), far()).await;
+	let removal = client.remove_with_data(&permit, &id(1), far()).await;
+	let other_app = client.pause(&elsewhere, &id(1), far()).await;
+	let own = client.pause(&permit, &id(1), far()).await;
+	let again = client.pause(&permit, &id(1), far()).await;
+
+	assert_eq!(
+		[other, removal, other_app, own, again],
+		[
+			Err(Error::Invalid("the write permit is for another target")),
+			Err(Error::Invalid("the write permit is for another operation")),
+			Err(Error::Invalid("the write permit is for another app")),
+			Ok(()),
+			Err(Error::Invalid("the write permit allows no more requests")),
+		]
+	);
+	assert_eq!(rig.mock.writes().len(), 1);
+	assert_eq!(permit.remaining(), 0);
+	Ok(())
 }
 
 #[tokio::test]
@@ -1413,9 +1513,10 @@ impl DownloadClient for Broken {
 		}
 
 		Box::pin(async move {
-			let request =
-				Request::write(permit, Method::POST, "/api/v2/torrents/stop").form("hashes", "all");
 			let client = self.inner.base.client();
+			let spend = spend(permit, operation::PAUSE, client.id(), &id.target())?;
+			let request =
+				Request::write(spend, Method::POST, "/api/v2/torrents/stop").form("hashes", "all");
 
 			client.send(request, deadline).await.map(drop)
 		})
@@ -1433,12 +1534,14 @@ impl DownloadClient for Broken {
 		}
 
 		Box::pin(async move {
-			let request = Request::write(permit, Method::POST, "/api/v2/torrents/add").file(
+			let client = self.inner.base.client();
+			let target = nzb_target(file).ok_or(Error::Invalid("an empty NZB file"))?;
+			let spend = spend(permit, operation::ADD_NZB, client.id(), &target)?;
+			let request = Request::write(spend, Method::POST, "/api/v2/torrents/add").file(
 				"torrents",
 				"example.nzb",
 				file.to_vec(),
 			);
-			let client = self.inner.base.client();
 
 			// The answer does not matter: the request has left by now
 			let _ = client.send(request, deadline).await;
@@ -1515,6 +1618,62 @@ async fn the_traffic_counts_each_read_and_each_write_it_sent() -> TestResult {
 	assert_eq!(
 		after.reads - before.reads + after.writes - before.writes,
 		u64::try_from(sent.len())?
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn sends_the_magnet_link_as_read_with_the_one_hash_the_permit_names() -> TestResult {
+	let rig = Rig::start().await?;
+	let client = rig.client(no_cache())?;
+	let hash = mock::hash(905);
+	let sent = format!(
+		"magnet:?dn=Two%20words&%58T=urn%3Abtih%3A{}&tr=udp%3A%2F%2Ftracker.example",
+		hash.to_ascii_uppercase()
+	);
+	let expected = format!(
+		"magnet:?xt=urn:btih:{}&dn=Two%20words&tr=udp%3A%2F%2Ftracker.example",
+		hash.to_ascii_lowercase()
+	);
+
+	let added = client
+		.add_magnet(&rig.permit, &sent, &AddOptions::default(), far())
+		.await?;
+	let refused = [
+		format!("magnet:?xt=urn:btih:{hash}&dn=%ZZ"),
+		format!("magnet:?dn=example#&xt=urn:btih:{hash}"),
+	];
+	let mut refusals = Vec::new();
+	for link in &refused {
+		refusals.push(
+			client
+				.add_magnet(&rig.permit, link, &AddOptions::default(), far())
+				.await
+				.err(),
+		);
+	}
+	let links: Vec<String> = rig
+		.mock
+		.writes()
+		.iter()
+		.filter(|request| request.path == "/api/v2/torrents/add")
+		.flat_map(|request| {
+			String::from_utf8_lossy(&request.body)
+				.split('&')
+				.filter_map(|pair| pair.strip_prefix("urls="))
+				.filter_map(crate::download::percent_decoded)
+				.collect::<Vec<_>>()
+		})
+		.collect();
+
+	assert_eq!(links, [expected]);
+	assert_eq!(added.id, Some(TransferId::new(hash.to_ascii_lowercase())));
+	assert_eq!(
+		refusals,
+		[
+			Some(Error::Invalid("a magnet link that can't be decoded")),
+			Some(Error::Invalid("not one magnet link")),
+		]
 	);
 	Ok(())
 }

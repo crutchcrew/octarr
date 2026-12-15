@@ -47,6 +47,8 @@ const ListedToken = v.object({
 	scopes: v.array(v.string()),
 	/** The username of the admin who made it. */
 	createdBy: v.string(),
+	/** The agent it was made for: one agent's tokens never answer what another of them proposed. */
+	agent: v.nullable(v.string()),
 	/** Unix time in milliseconds, like the rest. */
 	createdAt: v.number(),
 	lastUsedAt: v.nullable(v.number()),

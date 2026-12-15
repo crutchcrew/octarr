@@ -5,7 +5,7 @@ import * as v from 'valibot'
 import { CreatedTokenAnswer, TokensAnswer } from './engine-answers'
 
 describe('engine answers', () => {
-	it('reads a list of tokens, with or without the times a token may lack', () => {
+	it('reads a list of tokens, with or without the times and the agent a token may lack', () => {
 		const listed = {
 			ok: true,
 			setCookie: [],
@@ -15,9 +15,21 @@ describe('engine answers', () => {
 					name: 'ci',
 					scopes: ['read', 'act:a1'],
 					createdBy: 'alex',
+					agent: null,
 					createdAt: 1,
 					lastUsedAt: null,
 					expiresAt: 2,
+					revokedAt: null,
+				},
+				{
+					id: 'fedcba9876543210',
+					name: 'bot',
+					scopes: ['read'],
+					createdBy: 'alex',
+					agent: 'ops-bot',
+					createdAt: 3,
+					lastUsedAt: 4,
+					expiresAt: null,
 					revokedAt: null,
 				},
 			],

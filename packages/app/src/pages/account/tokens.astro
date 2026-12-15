@@ -55,12 +55,13 @@ let revokedName: string | null = null
 /** What the form shows: what was typed when it was refused, else a new token's defaults. */
 interface Typed {
 	name: string
+	agent: string
 	/** Null for the scopes a new token gets unless told otherwise. */
 	scopes: string[] | null
 	lifetime: string
 }
 
-let typed: Typed = { name: '', scopes: null, lifetime: DEFAULT_LIFETIME }
+let typed: Typed = { name: '', agent: '', scopes: null, lifetime: DEFAULT_LIFETIME }
 
 if (Astro.request.method === 'POST') {
 	const form = await Astro.request.formData()
@@ -70,10 +71,11 @@ if (Astro.request.method === 'POST') {
 		const lifetime = field(form, 'lifetime')
 		const scopes = fields(form, 'scope')
 
-		typed = { name: field(form, 'name'), scopes, lifetime }
+		typed = { name: field(form, 'name'), agent: field(form, 'agent'), scopes, lifetime }
 
 		const outcome = await engine().createToken(Astro.request, {
 			name: typed.name,
+			agent: typed.agent.trim() === '' ? null : typed.agent.trim(),
 			scopes,
 			expiresInDays: lifetime === '' ? null : Number(lifetime),
 		})
@@ -209,6 +211,21 @@ function day(milliseconds: number | null, none: string): string {
 				<Input id="token-name" name="name" required maxlength={64} value={typed.name} />
 				<FieldDescription>What uses it, so you know which to revoke.</FieldDescription>
 			</Field>
+			<Field>
+				<FieldLabel for="token-agent">Agent</FieldLabel>
+				<Input
+					id="token-agent"
+					name="agent"
+					maxlength={64}
+					pattern="[a-z0-9._\-]+"
+					value={typed.agent}
+				/>
+				<FieldDescription>
+					The script or agent that holds it, such as <code>ops-bot</code>. Every token of one agent
+					is one proposer: none of them approves what another of them proposed. Left empty, the
+					token is an agent of its own.
+				</FieldDescription>
+			</Field>
 			<fieldset class="flex flex-col gap-2">
 				<legend class="mb-1 text-sm font-medium">Scopes</legend>
 				{scopes.map((scope) => (
@@ -246,6 +263,7 @@ function day(milliseconds: number | null, none: string): string {
 				<TableHeader>
 					<TableRow>
 						<TableHead>Name</TableHead>
+						<TableHead>Agent</TableHead>
 						<TableHead>Scopes</TableHead>
 						<TableHead>Made</TableHead>
 						<TableHead>Last used</TableHead>
@@ -260,6 +278,7 @@ function day(milliseconds: number | null, none: string): string {
 					{tokens.map((token) => (
 						<TableRow data-token={token.id}>
 							<TableCell class="font-medium">{token.name}</TableCell>
+							<TableCell>{token.agent === null ? 'Its own' : <code>{token.agent}</code>}</TableCell>
 							<TableCell>
 								<span class="flex flex-wrap gap-1">
 									{token.scopes.map((scope) => (

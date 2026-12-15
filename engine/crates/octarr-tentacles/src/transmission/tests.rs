@@ -1838,3 +1838,124 @@ async fn a_run_for_a_real_client_names_the_checks_it_leaves_out() -> TestResult 
 	);
 	Ok(())
 }
+
+#[tokio::test]
+async fn a_permit_to_add_one_torrent_adds_no_other_and_a_link_without_a_hash_adds_nothing()
+-> TestResult {
+	let rig = Rig::start().await?;
+	let client = rig.client(no_cache())?;
+	let instance = client.id().instance.to_string();
+	let options = AddOptions::default();
+	let (file, other_file) = (b"d4:infod4:name1:aee", b"d4:infod4:name1:bee");
+	let link_target = crate::download::magnet_target(&magnet(900)).ok_or("no target")?;
+	let file_target = crate::download::torrent_file_target(file).ok_or("no target")?;
+	let by_link = WritePermit::for_tests_of(operation::ADD_MAGNET, &instance, link_target, 1);
+	let by_file = WritePermit::for_tests_of(operation::ADD_TORRENT_FILE, &instance, file_target, 1);
+	let two_hashes = format!(
+		"magnet:?xt=urn:btih:{}&xt=urn:btih:{}",
+		mock::hash(902),
+		mock::hash(903)
+	);
+
+	let other_link = client
+		.add_magnet(&by_link, &magnet(901), &options, far())
+		.await;
+	let other_torrent = client
+		.add_torrent_file(&by_file, other_file, &options, far())
+		.await;
+	// Even a permit for anything sends no link whose torrent can't be named
+	let mut nameless = Vec::new();
+	for link in [
+		"magnet:?dn=Example",
+		"magnet:?xt=urn:btih:not-a-hash",
+		&two_hashes,
+	] {
+		nameless.push(
+			client
+				.add_magnet(&rig.permit, link, &options, far())
+				.await
+				.err(),
+		);
+	}
+	let empty = client
+		.add_torrent_file(&rig.permit, b"", &options, far())
+		.await
+		.err();
+	let refused_writes = rig.mock.writes().len();
+	let own_link = client
+		.add_magnet(&by_link, &magnet(900), &options, far())
+		.await;
+	let own_file = client
+		.add_torrent_file(&by_file, file, &options, far())
+		.await;
+
+	let elsewhere = Err(Error::Invalid("the write permit is for another target"));
+	assert_eq!(
+		[other_link.map(drop), other_torrent.map(drop)],
+		[elsewhere.clone(), elsewhere]
+	);
+	let nameless_link = Some(Error::Invalid(
+		"a magnet link that names no one torrent hash",
+	));
+	assert_eq!(
+		nameless,
+		[nameless_link.clone(), nameless_link.clone(), nameless_link]
+	);
+	assert_eq!(empty, Some(Error::Invalid("an empty torrent file")));
+	assert_eq!(refused_writes, 0);
+	assert!(own_link.is_ok(), "{own_link:?}");
+	assert!(own_file.is_ok(), "{own_file:?}");
+	assert_eq!(rig.mock.writes().len(), 2);
+	Ok(())
+}
+
+#[tokio::test]
+async fn sends_the_magnet_link_as_read_with_the_one_hash_the_permit_names() -> TestResult {
+	let rig = Rig::start().await?;
+	let client = rig.client(no_cache())?;
+	let hash = mock::hash(905);
+	let sent = format!(
+		"magnet:?dn=Two%20words&%58T=urn%3Abtih%3A{}&tr=udp%3A%2F%2Ftracker.example",
+		hash.to_ascii_uppercase()
+	);
+	let expected = format!(
+		"magnet:?xt=urn:btih:{}&dn=Two%20words&tr=udp%3A%2F%2Ftracker.example",
+		hash.to_ascii_lowercase()
+	);
+
+	let added = client
+		.add_magnet(&rig.permit, &sent, &AddOptions::default(), far())
+		.await?;
+	let refused = [
+		format!("magnet:?xt=urn:btih:{hash}&dn=%ZZ"),
+		format!("magnet:?dn=example#&xt=urn:btih:{hash}"),
+	];
+	let mut refusals = Vec::new();
+	for link in &refused {
+		refusals.push(
+			client
+				.add_magnet(&rig.permit, link, &AddOptions::default(), far())
+				.await
+				.err(),
+		);
+	}
+	let links: Vec<String> = rig
+		.mock
+		.writes()
+		.iter()
+		.filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok())
+		.filter(|body| body["method"] == "torrent_add")
+		.filter_map(|body| body["params"]["filename"].as_str().map(str::to_owned))
+		.collect();
+
+	assert_eq!(links, [expected]);
+	assert!(added.id.is_some());
+	assert_eq!(
+		refusals,
+		[
+			Some(Error::Invalid("a magnet link that can't be decoded")),
+			Some(Error::Invalid("not one magnet link")),
+		]
+	);
+	Ok(())
+}

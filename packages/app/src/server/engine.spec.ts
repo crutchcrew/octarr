@@ -181,7 +181,12 @@ describe('the engine', () => {
 		await client.events(request())
 		await client.publishTestEvent(request())
 		await client.tokens(request())
-		await client.createToken(request(), { name: 'ci', scopes: ['read'], expiresInDays: null })
+		await client.createToken(request(), {
+			name: 'ci',
+			agent: 'ops-bot',
+			scopes: ['read'],
+			expiresInDays: null,
+		})
 		await client.revokeToken(request(), { id: '0123456789abcdef' })
 
 		expect(asked).toEqual([

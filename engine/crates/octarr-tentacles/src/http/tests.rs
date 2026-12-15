@@ -191,8 +191,12 @@ async fn sends_a_bearer_credential_and_a_form() -> TestResult {
 	let client = connector.client(TentacleId::new(Kind::QBittorrent, "main"), settings);
 	let permit = WritePermit::for_tests();
 
-	let request =
-		Request::write(&permit, Method::POST, "/api/v2/torrents/stop").form("hashes", "ab|cd");
+	let request = Request::write(
+		permit.take("pause", "main", ("download", "ab"))?,
+		Method::POST,
+		"/api/v2/torrents/stop",
+	)
+	.form("hashes", "ab|cd");
 	let response = client.send(request, far()).await?;
 
 	let requests = server.requests();
@@ -211,6 +215,56 @@ async fn sends_a_bearer_credential_and_a_form() -> TestResult {
 		"{sent}"
 	);
 	assert!(sent.ends_with("\r\n\r\nhashes=ab%7Ccd"), "{sent}");
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_permit_gives_one_spend_per_request_and_only_for_what_it_names() -> TestResult {
+	use octarr_core::actions::{PermitRefusal, Target};
+
+	let server =
+		Server::replying(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+			.await?;
+	let connector = Connector::new()?;
+	let settings = Settings::new(
+		&format!("http://{}", server.address),
+		Credential::Bearer(Secret::new(KEY)),
+	)?;
+	let client = connector.client(TentacleId::new(Kind::QBittorrent, "main"), settings);
+	let permit = WritePermit::for_tests_of("pause", "main", Target::new("download", "ab"), 1);
+	let target = ("download", "ab");
+
+	// A pause permit is not a removal's, nor another app's, nor another transfer's
+	let removal = permit.take("remove_with_data", "main", target).err();
+	let elsewhere = permit.take("pause", "other", target).err();
+	let other = permit.take("pause", "main", ("download", "cd")).err();
+	let nothing = permit.take("pause", "main", ("download", "")).err();
+	let first = client
+		.send(
+			Request::write(
+				permit.take("pause", "main", target)?,
+				Method::POST,
+				"/api/v2/torrents/stop",
+			),
+			far(),
+		)
+		.await;
+	// The one request it allowed is spent: the same one again gets no spend
+	let second = permit.take("pause", "main", target).err();
+
+	assert_eq!(
+		[removal, elsewhere, other, nothing, second],
+		[
+			Some(PermitRefusal::Operation),
+			Some(PermitRefusal::App),
+			Some(PermitRefusal::Target),
+			Some(PermitRefusal::Target),
+			Some(PermitRefusal::Spent),
+		]
+	);
+	assert!(first.is_ok());
+	assert_eq!(server.requests().len(), 1);
+	assert_eq!(permit.remaining(), 0);
 	Ok(())
 }
 
@@ -620,10 +674,14 @@ async fn no_error_or_config_output_holds_the_credential() -> TestResult {
 		let server = Server::replying(reply).await?;
 		let client = server.client(&connector)?;
 		// A caller that wrongly puts the key in the query, a form field and a JSON body
-		let request = Request::write(&permit, Method::POST, "/api/v3/command")
-			.query("apikey", KEY)
-			.form("password", KEY)
-			.json(&serde_json::json!({ "key": KEY }));
+		let request = Request::write(
+			permit.take("command", "main", ("download", "ab"))?,
+			Method::POST,
+			"/api/v3/command",
+		)
+		.query("apikey", KEY)
+		.form("password", KEY)
+		.json(&serde_json::json!({ "key": KEY }));
 		outputs.push(format!("{request:?}"));
 		errors.extend(client.json::<Version>(request, far()).await.err());
 		outputs.push(format!("{client:?} {:?}", server.settings()?));
@@ -701,7 +759,11 @@ async fn counts_reads_and_writes_apart() -> TestResult {
 	let before = connector.audit().snapshot();
 	client
 		.send(
-			Request::write(&permit, Method::POST, "/api/v3/command"),
+			Request::write(
+				permit.take("command", "main", ("download", "ab"))?,
+				Method::POST,
+				"/api/v3/command",
+			),
 			far(),
 		)
 		.await?;
@@ -906,7 +968,11 @@ async fn a_write_whose_caller_stopped_waiting_is_still_counted() -> TestResult {
 	let client = server.client(&connector)?;
 	let permit = WritePermit::for_tests();
 
-	let request = Request::write(&permit, Method::POST, "/api/v3/command");
+	let request = Request::write(
+		permit.take("command", "main", ("download", "ab"))?,
+		Method::POST,
+		"/api/v3/command",
+	);
 	let call = client.send(request, Instant::now() + Duration::from_secs(60));
 	let abandoned = tokio::time::timeout(Duration::from_secs(1), call).await;
 

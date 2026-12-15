@@ -197,10 +197,13 @@ export interface EngineClient {
 	publishTestEvent: (request: Request) => Promise<(Done & { version: number }) | Failure>
 	/** Every API token, newest first. Admins only. */
 	tokens: (request: Request) => Promise<Tokens | Failure>
-	/** Makes an API token. `expiresInDays` null lives until it is revoked. Admins only. */
+	/**
+	 * Makes an API token. `expiresInDays` null lives until it is revoked; `agent` null makes the
+	 * token an agent of its own. Admins only.
+	 */
 	createToken: (
 		request: Request,
-		form: { name: string; scopes: string[]; expiresInDays: number | null },
+		form: { name: string; agent: string | null; scopes: string[]; expiresInDays: number | null },
 	) => Promise<(Done & { id: string; token: string }) | Failure>
 	/** Revokes an API token at once. Admins only. */
 	revokeToken: (request: Request, form: { id: string }) => Promise<Done | Failure>
