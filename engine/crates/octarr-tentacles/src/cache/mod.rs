@@ -477,7 +477,11 @@ where
 		});
 		self.inner.loads.fetch_add(1, Ordering::Relaxed);
 
-		tokio::spawn(async move {
+		// The load runs on its own task, under the gate of the caller that started it: what it
+		// sends counts against that caller's limit as a send of its own would
+		let gate = crate::http::gate::current();
+
+		tokio::spawn(crate::http::gate::within(gate, async move {
 			// The loader is called here, with `landing` in place and the slot unlocked: if it
 			// breaks, in the call or in its future, the load still ends with an error
 			let load = (inner.loader)(&key, deadline);
@@ -487,7 +491,7 @@ where
 				.unwrap_or(Err(Error::Timeout));
 
 			landing.land(result);
-		});
+		}));
 
 		result
 	}

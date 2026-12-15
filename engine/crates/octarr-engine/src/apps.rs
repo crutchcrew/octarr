@@ -5,7 +5,7 @@
 //! address and credential are the same keeps its tentacle, with its caches, its breaker and its
 //! health; any other is built anew, and one that is gone is dropped with its series.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -219,6 +219,9 @@ pub struct AppRegistry {
 	metrics: AppMetrics,
 	/// Where the pages hear that the apps changed ([`events::APPS`]), when anyone listens.
 	events: Option<Events>,
+	/// The kinds the health job never probes: the service that uses them probes them, only while
+	/// a page needs them and within what they may be asked.
+	on_demand: BTreeSet<Kind>,
 }
 
 impl AppRegistry {
@@ -256,7 +259,23 @@ impl AppRegistry {
 					.map_err(register)?,
 			},
 			events: None,
+			on_demand: BTreeSet::new(),
 		})
+	}
+
+	/// The same registry, leaving apps of `kinds` to the service that probes them on demand: the
+	/// health job sends them nothing, and their health is what their tentacles last heard.
+	#[must_use]
+	pub fn probed_on_demand(self, kinds: impl IntoIterator<Item = Kind>) -> Self {
+		Self {
+			on_demand: kinds.into_iter().collect(),
+			..self
+		}
+	}
+
+	/// Whether apps of `kind` are probed only on demand, by the service that uses them.
+	pub fn is_on_demand(&self, kind: Kind) -> bool {
+		self.on_demand.contains(&kind)
 	}
 
 	/// The same registry, telling `events` whenever what it holds changes.
@@ -431,11 +450,19 @@ impl AppRegistry {
 		}
 	}
 
-	/// Probes every app at once, each by `deadline`, and keeps what they said.
+	/// Probes every app at once, each by `deadline`, and keeps what they said. An app probed on
+	/// demand is left out: it hears nothing from the job.
 	pub async fn probe(&self, deadline: Instant) {
 		let mut probes = JoinSet::new();
+		let snapshot = self.snapshot();
 
-		for (name, entry) in self.snapshot().entries {
+		self.recall(&snapshot);
+
+		for (name, entry) in snapshot.entries {
+			if self.is_on_demand(entry.app.kind) {
+				continue;
+			}
+
 			let tentacle = entry.client.tentacle();
 
 			probes.spawn(async move {
@@ -449,7 +476,6 @@ impl AppRegistry {
 			let Ok((name, kind, tentacle, health)) = probed else {
 				continue;
 			};
-			let labels = [name.as_str(), kind.as_str()];
 			let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
 
 			// An app a reload replaced meanwhile keeps the health of its own tentacle
@@ -461,16 +487,7 @@ impl AppRegistry {
 				continue;
 			};
 
-			self.metrics
-				.up
-				.set(labels, f64::from(u8::from(health.reachable)));
-			self.metrics.drift.set(
-				labels,
-				f64::from(u8::from(matches!(
-					health.contract,
-					ContractStatus::Drift(_)
-				))),
-			);
+			self.gauge(&name, kind, &health);
 			entry.checked = Some((health, unix_ms()));
 		}
 
@@ -478,7 +495,48 @@ impl AppRegistry {
 		self.changed();
 	}
 
-	/// The job that probes every app each minute.
+	/// Sets the gauges of each app in `snapshot` probed on demand from what its service's probes
+	/// and reads last found, from memory: no request. Under the lock, and only for the tentacle
+	/// the app still has: one a reload removed or replaced since `snapshot` neither comes back
+	/// in the metrics nor lays its health over its successor's.
+	fn recall(&self, snapshot: &Snapshot) {
+		let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+
+		for (name, entry) in &snapshot.entries {
+			if !self.is_on_demand(entry.app.kind) {
+				continue;
+			}
+
+			let tentacle = entry.client.tentacle();
+			let current = state
+				.entries
+				.get(name)
+				.is_some_and(|now| Arc::ptr_eq(&now.client.tentacle(), &tentacle));
+
+			if current {
+				self.gauge(name, entry.app.kind, &tentacle.health());
+			}
+		}
+	}
+
+	/// Sets `octarr_app_up` and `octarr_app_contract_drift` of the app `name` from `health`.
+	fn gauge(&self, name: &str, kind: Kind, health: &Health) {
+		let labels = [name, kind.as_str()];
+
+		self.metrics
+			.up
+			.set(labels, f64::from(u8::from(health.reachable)));
+		self.metrics.drift.set(
+			labels,
+			f64::from(u8::from(matches!(
+				health.contract,
+				ContractStatus::Drift(_)
+			))),
+		);
+	}
+
+	/// The job that probes every app each minute, and reads the health of an app probed on demand
+	/// from memory.
 	pub fn job(registry: &Arc<Self>) -> Job {
 		let registry = Arc::clone(registry);
 		let (owner, name) = HEALTH_JOB;

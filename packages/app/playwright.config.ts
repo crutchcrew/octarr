@@ -77,6 +77,94 @@ if (SERVICES.dir === '') {
 }
 
 /**
+ * What the downloads spec's engine reads its download clients from: a mock qBittorrent and a mock
+ * Transmission, and a second Transmission whose port nothing listens on until the spec starts it.
+ */
+export const DOWNLOADS = {
+	dir: env.E2E_DOWNLOADS_DIR ?? '',
+	keys: {
+		QBITTORRENT_API_KEY: 'e2e-downloads-qbittorrent-key-7c1e',
+		TRANSMISSION_PASSWORD: 'e2e-downloads-transmission-password-3f9a',
+	},
+	user: 'octarr',
+	/** The one transfer of the second Transmission, and its private tracker's key. */
+	tracker: {
+		hash: 'abcdef0123456789abcdef0123456789abcdef01',
+		key: 'e2eTrackerKey7d3c9b1a5f20',
+	},
+	ports: {
+		qbittorrent: Number(port) + 53,
+		transmission: Number(port) + 54,
+		spare: Number(port) + 55,
+	},
+	mockBinary,
+}
+
+/** A Transmission's `[[apps]]` table, its password named by `TRANSMISSION_PASSWORD`. */
+function transmissionApp(name: string, url: string): string {
+	return `[[apps]]\nkind = "transmission"\nname = "${name}"\nurl = "${url}"\nusername = "${DOWNLOADS.user}"\npassword_env = "TRANSMISSION_PASSWORD"\n`
+}
+
+if (DOWNLOADS.dir === '') {
+	DOWNLOADS.dir = mkdtempSync(join(tmpdir(), 'octarr-e2e-downloads-'))
+	env.E2E_DOWNLOADS_DIR = DOWNLOADS.dir
+
+	const { ports, keys } = DOWNLOADS
+
+	const mocks = {
+		qbittorrent: { listen: `127.0.0.1:${ports.qbittorrent}`, apiKey: keys.QBITTORRENT_API_KEY },
+		transmission: {
+			listen: `127.0.0.1:${ports.transmission}`,
+			username: DOWNLOADS.user,
+			password: keys.TRANSMISSION_PASSWORD,
+		},
+	}
+
+	mkdirSync(join(DOWNLOADS.dir, 'config'))
+	writeFileSync(join(DOWNLOADS.dir, 'mocks.json'), JSON.stringify(mocks))
+	// The second Transmission holds one transfer from a private tracker, whose key is in the
+	// announce address and in what the tracker said back
+	const { key } = DOWNLOADS.tracker
+	const announce = `https://tracker.example:8443/${key}/announce?passkey=${key}`
+
+	const tracker = {
+		announce,
+		tier: 0,
+		announce_state: 1,
+		has_announced: true,
+		last_announce_succeeded: false,
+		last_announce_timed_out: false,
+		last_announce_result: `Unregistered passkey ${key} for ${announce}`,
+		seeder_count: -1,
+		leecher_count: -1,
+	}
+
+	const torrent = { hash_string: DOWNLOADS.tracker.hash, name: 'Private Example', status: 6 }
+
+	const spare = {
+		listen: `127.0.0.1:${ports.spare}`,
+		state: { torrents: [{ ...torrent, trackers: [tracker] }] },
+	}
+
+	writeFileSync(
+		join(DOWNLOADS.dir, 'spare.json'),
+		JSON.stringify({ transmission: { ...mocks.transmission, ...spare } }),
+	)
+	writeFileSync(
+		join(DOWNLOADS.dir, 'config', 'torrents.toml'),
+		[
+			declared(
+				'qbittorrent',
+				`http://127.0.0.1:${ports.qbittorrent}`,
+				'QBITTORRENT_API_KEY',
+			).replace('name = "qbittorrent"', 'name = "torrents"'),
+			transmissionApp('daemon', `http://127.0.0.1:${ports.transmission}`),
+			transmissionApp('spare', `http://127.0.0.1:${ports.spare}`),
+		].join('\n'),
+	)
+}
+
+/**
  * An engine of its own for one spec file, on its own port, with the built app behind it. Every
  * run starts it on an empty database: the file's first step is the first-run setup.
  */
@@ -123,6 +211,20 @@ const tokens = server(4)
 const policy = server(5)
 
 const services = server(6, { OCTARR_CONFIG_DIR: join(SERVICES.dir, 'config'), ...SERVICES.keys })
+
+const downloads = server(7, {
+	OCTARR_CONFIG_DIR: join(DOWNLOADS.dir, 'config'),
+	...DOWNLOADS.keys,
+})
+
+/** The mock download clients of the downloads spec, up before its engine. */
+const downloadMocks = {
+	reuseExistingServer: false,
+	stdout: 'pipe',
+	stderr: 'pipe',
+	command: `"${mockBinary}" "${join(DOWNLOADS.dir, 'mocks.json')}"`,
+	port: DOWNLOADS.ports.transmission,
+} as const
 
 /** The mock apps, up before the engine that reads them. */
 const mocks = {
@@ -177,6 +279,11 @@ export default defineConfig({
 			testMatch: 'services.spec.ts',
 			use: { ...devices['Desktop Chrome'], baseURL: services.origin },
 		},
+		{
+			name: 'downloads',
+			testMatch: 'downloads.spec.ts',
+			use: { ...devices['Desktop Chrome'], baseURL: downloads.origin },
+		},
 	],
 	webServer: [
 		accounts.webServer,
@@ -187,5 +294,7 @@ export default defineConfig({
 		policy.webServer,
 		mocks,
 		services.webServer,
+		downloadMocks,
+		downloads.webServer,
 	],
 })

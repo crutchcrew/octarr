@@ -522,14 +522,17 @@ async fn the_services_follow_the_config_directory_without_a_restart() {
 	assert_eq!(home["services"][1]["outcome"]["state"], "on", "{home}");
 	assert_eq!(home["apps"]["total"], 2);
 
-	// The first look at the apps happened at boot
+	// The first look at the apps happened at boot; a download client is looked at only while a
+	// Downloads page needs it
 	let apps = engine
 		.until("/api/v1/core/apps", |apps| {
-			apps["apps"]
-				.as_array()
-				.is_some_and(|apps| apps.iter().all(|app| app["health"]["checkedAt"].is_i64()))
+			apps["apps"].as_array().is_some_and(|apps| {
+				apps.iter()
+					.all(|app| app["health"]["checkedAt"].is_i64() || app["health"]["idle"] == true)
+			})
 		})
 		.await;
+	assert_eq!(apps["apps"][1]["health"]["onDemand"], true, "{apps}");
 	assert_eq!(apps["apps"][0]["name"], "sonarr");
 	assert_eq!(apps["apps"][0]["health"]["reachable"], true, "{apps}");
 	assert_eq!(apps["apps"][0]["usedBy"], json!(["Healer"]));
@@ -756,9 +759,10 @@ async fn what_an_app_says_of_itself_is_shown_with_care() {
 
 	let apps = engine
 		.until("/api/v1/core/apps", |apps| {
-			apps["apps"]
-				.as_array()
-				.is_some_and(|apps| apps.iter().all(|app| app["health"]["checkedAt"].is_i64()))
+			apps["apps"].as_array().is_some_and(|apps| {
+				apps.iter()
+					.all(|app| app["health"]["checkedAt"].is_i64() || app["health"]["idle"] == true)
+			})
 		})
 		.await;
 	let by_name = |name: &str| {
@@ -946,12 +950,25 @@ async fn no_credential_leaves_the_engine() {
 	let mut engine = Engine::start(dir, &environment);
 	engine.until_ready().await;
 
-	// Every app was probed, so every credential was sent at least once
+	// Every app was probed, or for a download client asked for the Downloads page, so every
+	// credential was sent at least once
 	engine
 		.until("/api/v1/core/apps", |apps| {
 			apps["apps"].as_array().is_some_and(|apps| {
-				apps.len() == 12 && apps.iter().all(|app| app["health"]["checkedAt"].is_i64())
+				apps.len() == 12
+					&& apps.iter().all(|app| {
+						app["health"]["checkedAt"].is_i64() || app["health"]["onDemand"] == true
+					})
 			})
+		})
+		.await;
+	let (listed, _, _) = engine.get("/api/v1/downloads/transfers").await;
+	assert_eq!(listed, StatusCode::OK);
+	engine
+		.until("/api/v1/core/apps", |apps| {
+			apps["apps"]
+				.as_array()
+				.is_some_and(|apps| apps.iter().all(|app| app["health"]["idle"] == false))
 		})
 		.await;
 	// And a reload that changes nothing but the order of the files reads them all again
@@ -971,6 +988,7 @@ async fn no_credential_leaves_the_engine() {
 		"/api/v1/core/config",
 		"/api/v1/healer/status",
 		"/api/v1/downloads/status",
+		"/api/v1/downloads/transfers",
 	] {
 		let (status, _, body) = engine.get(path).await;
 

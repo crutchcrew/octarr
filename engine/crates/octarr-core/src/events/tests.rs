@@ -211,6 +211,11 @@ async fn live(max: usize) -> Live {
 		ok(StreamMetrics::register(&registry)),
 		max,
 	);
+	// The services a stream may watch, as the head admits them: only one here
+	streams
+		.events()
+		.watches()
+		.admit(|owner| owner == "downloads");
 	let router = streams.routes().layer(axum::middleware::from_fn_with_state(
 		bench.auth.clone(),
 		gate,
@@ -231,7 +236,11 @@ impl Live {
 	}
 
 	async fn open_with(&self, cookie: Option<&str>) -> http::Response<Body> {
-		let mut request = Request::get(STREAM_PATH)
+		self.open_at(STREAM_PATH, cookie).await
+	}
+
+	async fn open_at(&self, path: &str, cookie: Option<&str>) -> http::Response<Body> {
+		let mut request = Request::get(path)
 			.header("host", HOST)
 			.header("accept", "text/event-stream");
 
@@ -253,6 +262,14 @@ impl Live {
 	async fn open(&self) -> http::Response<Body> {
 		self.open_with(Some(&session_cookie(&self.opened.token)))
 			.await
+	}
+
+	async fn open_watching(&self, query: &str) -> http::Response<Body> {
+		self.open_at(
+			&format!("{STREAM_PATH}?{query}"),
+			Some(&session_cookie(&self.opened.token)),
+		)
+		.await
 	}
 
 	fn metric(&self, line: &str) -> bool {
@@ -608,4 +625,159 @@ async fn a_change_the_hello_already_counts_is_not_sent_again() {
 			.as_deref()
 			.is_some_and(|text| text.contains(&format!("\"version\":{version}")))
 	);
+}
+
+// ---------- watching ----------
+
+#[test]
+fn a_query_names_a_few_topics_to_watch_each_once() {
+	assert_eq!(
+		watched_topics(Some(
+			"watch=downloads&watch=downloads&other=healer&watch=Bad&watch=healer.queue"
+		)),
+		vec!["downloads".to_owned(), "healer.queue".to_owned()]
+	);
+	assert_eq!(watched_topics(None), Vec::<String>::new());
+	assert_eq!(
+		watched_topics(Some("watch=a&watch=b&watch=c&watch=d&watch=e")).len(),
+		WATCHES_PER_STREAM
+	);
+}
+
+#[test]
+fn a_watch_counts_once_per_owner_until_it_is_dropped() {
+	let watches = Watches::default();
+	watches.admit(|owner| owner == "downloads");
+	let watching = watches.watching("downloads");
+	let page = |topics: &[&str]| -> Vec<String> {
+		topics.iter().map(|topic| (*topic).to_owned()).collect()
+	};
+
+	let first = watches.hold(&page(&[
+		"downloads",
+		"downloads.transfers",
+		"healer",
+		"Not a topic",
+	]));
+	let second = watches.hold(&page(&["downloads.transfer.t1"]));
+	let both = *watching.borrow();
+	let named = watches.topics("downloads");
+	drop(first);
+	let one = watches.count("downloads");
+	let left = watches.topics("downloads");
+	drop(second);
+
+	// One stream is one watcher of its owner, however many of its topics it names
+	assert_eq!((both, one), (2, 1));
+	assert_eq!(
+		named,
+		page(&["downloads", "downloads.transfer.t1", "downloads.transfers"])
+	);
+	assert_eq!(left, page(&["downloads.transfer.t1"]));
+	assert_eq!(*watching.borrow(), 0);
+	assert_eq!(watches.topics("downloads"), Vec::<String>::new());
+	assert_eq!(watches.count("healer"), 0);
+}
+
+#[test]
+fn nothing_is_watched_before_the_head_admits_an_owner() {
+	let watches = Watches::default();
+
+	let held = watches.hold(&["downloads".to_owned()]);
+
+	assert!(held.is_empty());
+	assert_eq!(watches.count("downloads"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_watches_what_its_query_names_while_it_is_open() {
+	let live = live(8).await;
+	let mut watching = live.events().watches().watching("downloads");
+
+	let plain = live.open().await;
+	let unwatched = *watching.borrow_and_update();
+	let response = live.open_watching("watch=downloads").await;
+	let status = response.status();
+	let watched = *watching.borrow_and_update();
+	drop(response);
+	let gone = *watching.borrow_and_update();
+	drop(plain);
+
+	assert_eq!(status, StatusCode::OK);
+	assert_eq!((unwatched, watched, gone), (0, 1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_the_engine_ends_stops_watching_at_once() {
+	let live = live(8).await;
+	let mut body = live.open_watching("watch=downloads").await.into_body();
+	let _hello = frame(&mut body, SOON).await;
+	let watched = live.events().watches().count("downloads");
+
+	live.events().close();
+	let ended = frame(&mut body, SOON).await;
+
+	assert_eq!(watched, 1);
+	assert_eq!(ended, None);
+	assert_eq!(live.events().watches().count("downloads"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_stream_watches_nothing() {
+	let live = live(1).await;
+	let first = live.open().await;
+
+	let refused = live.open_watching("watch=downloads").await;
+
+	assert_eq!(first.status(), StatusCode::OK);
+	assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+	assert_eq!(live.events().watches().count("downloads"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_name_no_service_answers_to_is_dropped_and_the_stream_answers_the_same() {
+	let live = live(8).await;
+
+	let known = live.open_watching("watch=downloads").await;
+	let unknown = live.open_watching("watch=secret&watch=secret.things").await;
+	let several = live
+		.open_watching("watch=downloads&watch=downloads.transfers&watch=downloads.clients")
+		.await;
+
+	assert_eq!(known.status(), unknown.status());
+	assert_eq!(known.headers().len(), unknown.headers().len());
+	assert_eq!(live.events().watches().count("secret"), 0);
+	assert_eq!(
+		live.events().watches().topics("secret"),
+		Vec::<String>::new()
+	);
+	// Two streams, each one watcher however many topics of the owner it names
+	assert_eq!(live.events().watches().count("downloads"), 2);
+	drop((known, unknown, several));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_is_counted_as_watching_only_once_it_is_let_in() {
+	let live = live(8).await;
+	let session = live.opened.session.clone();
+	// The gate saw the session; it ends before the stream's own check
+	let router = live.streams.routes().layer(axum::middleware::from_fn(
+		move |mut request: Request, next: axum::middleware::Next| {
+			request.extensions_mut().insert(session.clone());
+			next.run(request)
+		},
+	));
+	let watching = live.events().watches().watching("downloads");
+	ok(live.bench.auth.sign_out(&live.opened.session.id).await);
+
+	let request = ok(Request::get(format!("{STREAM_PATH}?watch=downloads")).body(Body::empty()));
+	let response = match router.oneshot(request).await {
+		Ok(response) => response,
+		Err(never) => match never {},
+	};
+
+	assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+	// Not even for the moment the check took
+	assert!(!ok(watching.has_changed()));
+	assert_eq!(*watching.borrow(), 0);
 }

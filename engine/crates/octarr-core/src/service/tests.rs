@@ -996,3 +996,120 @@ async fn the_routes_are_taken_once() {
 fn bug() -> &'static str {
 	panic!("a bug in the probe")
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_service_publishes_only_its_own_topics_and_reads_its_own_watchers() {
+	let events = crate::events::Events::new(0);
+	let dir = TempDir::new();
+	let db = dir.empty_db().await;
+	let mut registrar = Registrar::new().telling(events.clone());
+	let probe = Probe::theirs();
+	let seen = Arc::clone(&probe.seen);
+	ok(registrar.register(probe));
+	ok(db.migrate(&registrar.migrations()).await);
+	let (services, _jobs) = ok(registrar.mount(&Head {
+		db: db.clone(),
+		registry: Registry::new(),
+		summaries: SummaryThreads::Caller,
+	}));
+	events.watches().admit(services.admission());
+	services.apply(
+		&Apps::new().with("torrents", Arc::new(FakeQBittorrent)),
+		&BTreeSet::new(),
+	);
+	let context = ok(seen
+		.lock()
+		.unwrap_or_else(PoisonError::into_inner)
+		.clone()
+		.ok_or("the service saw no context"));
+	let mut subscription = events.subscribe();
+	let watchers = context.watchers();
+
+	context.publish(["theirs.list", "healer.incidents", "theirsalso", "theirs"]);
+	let change = tokio::time::timeout(Duration::from_secs(1), subscription.next()).await;
+	let watch = events
+		.watches()
+		.hold(&["theirs.list".to_owned(), "theirs.detail.one".to_owned()]);
+	let watched = *watchers.borrow();
+	let topics = context.watched();
+	let other = events.watches().hold(&["mine".to_owned()]);
+	let still = *watchers.borrow();
+	drop((watch, other));
+
+	assert_eq!(
+		change.ok().and_then(Result::ok).map(|change| change.topics),
+		Some(vec!["theirs".to_owned(), "theirs.list".to_owned()])
+	);
+	assert_eq!((watched, still), (1, 1));
+	assert_eq!(
+		topics,
+		vec!["theirs.detail.one".to_owned(), "theirs.list".to_owned()]
+	);
+	assert_eq!(*watchers.borrow(), 0);
+	assert_eq!(context.watched(), Vec::<String>::new());
+	ok(db.close().await);
+}
+
+#[tokio::test]
+async fn a_page_may_watch_only_a_service_that_is_registered_and_on() {
+	let dir = TempDir::new();
+	let db = dir.empty_db().await;
+	let mut registrar = Registrar::new();
+	ok(registrar.register(Probe::theirs()));
+	ok(db.migrate(&registrar.migrations()).await);
+	let (services, _jobs) = ok(registrar.mount(&Head {
+		db: db.clone(),
+		registry: Registry::new(),
+		summaries: SummaryThreads::Caller,
+	}));
+
+	let off = services.is_on("theirs");
+	services.apply(
+		&Apps::new().with("torrents", Arc::new(FakeQBittorrent)),
+		&BTreeSet::new(),
+	);
+	let on = services.is_on("theirs");
+	let unknown = services.is_on("nobody");
+
+	assert_eq!((off, on, unknown), (false, true, false));
+	ok(db.close().await);
+}
+
+#[tokio::test]
+async fn the_services_go_once_dropped_though_the_bus_still_asks_them_who_may_watch() {
+	let events = crate::events::Events::new(0);
+	let dir = TempDir::new();
+	let db = dir.empty_db().await;
+	let mut registrar = Registrar::new().telling(events.clone());
+	ok(registrar.register(Probe::theirs()));
+	ok(db.migrate(&registrar.migrations()).await);
+	let (services, jobs) = ok(registrar.mount(&Head {
+		db: db.clone(),
+		registry: Registry::new(),
+		summaries: SummaryThreads::Caller,
+	}));
+	services.apply(
+		&Apps::new().with("torrents", Arc::new(FakeQBittorrent)),
+		&BTreeSet::new(),
+	);
+	let admission = services.admission();
+	events.watches().admit(services.admission());
+	let while_mounted = admission("theirs");
+	let page = events.watches().hold(&["theirs".to_owned()]);
+	let counted = events.watches().count("theirs");
+	drop(page);
+
+	// The engine stopping: everything but the bus is dropped
+	drop((services, jobs));
+	let after = admission("theirs");
+	let later = events.watches().hold(&["theirs".to_owned()]);
+
+	assert!(while_mounted);
+	assert_eq!(counted, 1);
+	// Nothing but the services themselves held them: they are gone, and the bus lets no page
+	// watch what is gone
+	assert!(!after);
+	assert_eq!(events.watches().count("theirs"), 0);
+	drop(later);
+	ok(db.close().await);
+}

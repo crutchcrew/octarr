@@ -131,13 +131,16 @@ const failure = [apps, config].find((answer) => !answer.ok)
 						<TableCell class="break-all">{app.url}</TableCell>
 						<TableCell>
 							<div class="flex flex-col items-start gap-1">
-								{app.health.checkedAt === null && <Badge>Not checked yet</Badge>}
-								{app.health.checkedAt !== null && app.health.reachable && (
-									<Badge variant="success">Answers</Badge>
+								{app.health.idle && <Badge>Asked only while its page is open</Badge>}
+								{!app.health.idle && !app.health.onDemand && app.health.checkedAt === null && (
+									<Badge>Not checked yet</Badge>
 								)}
-								{app.health.checkedAt !== null && !app.health.reachable && (
-									<Badge variant="destructive">No answer</Badge>
-								)}
+								{!app.health.idle &&
+									(app.health.onDemand || app.health.checkedAt !== null) &&
+									app.health.reachable && <Badge variant="success">Answers</Badge>}
+								{!app.health.idle &&
+									(app.health.onDemand || app.health.checkedAt !== null) &&
+									!app.health.reachable && <Badge variant="destructive">No answer</Badge>}
 								{app.health.contract === 'drift' && <Badge variant="warning">Changed</Badge>}
 								{app.health.lastError !== null && (
 									<span class="text-xs text-muted-foreground">

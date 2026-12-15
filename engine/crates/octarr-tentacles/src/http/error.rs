@@ -40,6 +40,12 @@ pub enum Error {
 		/// When the breaker lets the next request through.
 		retry_at: Instant,
 	},
+	/// The caller's [`gate`](super::gate) let no more requests go out just now, so this one was not
+	/// sent.
+	Throttled {
+		/// When the gate lets the next request through.
+		retry_at: Instant,
+	},
 	/// The app cannot do this, so the request was not sent. Callers ask for capabilities first and
 	/// offer only what the app can do.
 	Unsupported(&'static str),
@@ -66,6 +72,8 @@ pub enum ErrorClass {
 	Decode,
 	/// [`Error::BreakerOpen`]
 	BreakerOpen,
+	/// [`Error::Throttled`]
+	Throttled,
 	/// [`Error::Unsupported`]
 	Unsupported,
 	/// [`Error::Invalid`]
@@ -84,6 +92,7 @@ impl Error {
 			Self::Status { .. } => ErrorClass::Status,
 			Self::Decode(_) => ErrorClass::Decode,
 			Self::BreakerOpen { .. } => ErrorClass::BreakerOpen,
+			Self::Throttled { .. } => ErrorClass::Throttled,
 			Self::Unsupported(_) => ErrorClass::Unsupported,
 			Self::Invalid(_) => ErrorClass::Invalid,
 		}
@@ -191,6 +200,9 @@ impl fmt::Display for Error {
 			Self::Status { code, body } => write!(f, "the app answered with status {code}: {body}"),
 			Self::Decode(detail) => write!(f, "the response could not be used: {detail}"),
 			Self::BreakerOpen { .. } => f.write_str("the breaker is open, nothing was sent"),
+			Self::Throttled { .. } => {
+				f.write_str("the caller's limit was reached, nothing was sent")
+			}
 			Self::Unsupported(what) => write!(f, "the app cannot do this: {what}"),
 			Self::Invalid(why) => write!(f, "refused before sending: {why}"),
 		}

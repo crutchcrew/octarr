@@ -27,7 +27,7 @@ pub fn registrar() -> Result<Registrar, RegisterError> {
 	let mut registrar = Registrar::new();
 
 	registrar.register(octarr_healer::Healer)?;
-	registrar.register(octarr_downloads::Downloads)?;
+	registrar.register(octarr_downloads::Downloads::default())?;
 
 	Ok(registrar)
 }
@@ -95,14 +95,24 @@ pub async fn mount(
 	registry: &Registry,
 	events: Events,
 ) -> Result<Mounted, String> {
+	// The services publish on the bus the pages listen to, and read from it who watches them
 	let (services, jobs) = registrar
+		.telling(events.clone())
 		.mount(&Head {
 			db: db.clone(),
 			registry: registry.clone(),
 			summaries: SummaryThreads::Own(SUMMARY_THREADS),
 		})
 		.map_err(|problem| format!("cannot mount the services: {problem}"))?;
-	let apps = Arc::new(AppRegistry::new(registry)?.telling(events));
+	// A page may watch only a service that is there and on; any other name is dropped
+	events.watches().admit(services.admission());
+	// The download clients hear from octarr only while a Downloads page is open, and only as much
+	// as they may be asked: the downloads service probes them then, and the health job never
+	let apps = Arc::new(
+		AppRegistry::new(registry)?
+			.telling(events)
+			.probed_on_demand(octarr_downloads::KINDS),
+	);
 	let reloader = Arc::new(
 		Reloader::new(
 			config.apps.config_dir.clone(),
@@ -122,3 +132,6 @@ pub async fn mount(
 		reloader,
 	})
 }
+
+#[cfg(test)]
+mod tests;

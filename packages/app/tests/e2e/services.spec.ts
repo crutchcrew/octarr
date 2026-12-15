@@ -40,8 +40,10 @@ test.describe('services', () => {
 		await expect(page.locator('[data-service="healer"]')).toContainText(
 			/Watching \d+ series and \d+ movies/u,
 		)
-		await expect(page.locator('[data-service="downloads"]')).toContainText(/transfers/u)
-		await expect(page.locator('[data-apps]')).toContainText('3 of 3 apps answer.')
+		// No Downloads page is open, so Home asks no download client and says so
+		await expect(page.locator('[data-service="downloads"]')).toContainText('Not asked yet')
+		await expect(page.locator('[data-apps]')).toContainText('2 of 2 apps answer.')
+		await expect(page.locator('[data-apps-idle]')).toContainText('qbittorrent')
 	})
 
 	test('Apps shows each app’s health and none of their keys', async ({ page }) => {
@@ -49,9 +51,12 @@ test.describe('services', () => {
 		await page.goto('/apps')
 
 		await Promise.all(
-			['sonarr', 'radarr', 'qbittorrent'].map(async (name) =>
+			['sonarr', 'radarr'].map(async (name) =>
 				expect(page.locator(`[data-app="${name}"]`)).toContainText('Answers'),
 			),
+		)
+		await expect(page.locator('[data-app="qbittorrent"]')).toContainText(
+			'Asked only while its page is open',
 		)
 
 		await expect(page.locator('[data-app="sonarr"]')).toContainText(
@@ -85,7 +90,7 @@ test.describe('services', () => {
 
 		await page.goto('/')
 
-		await expect(page.locator('[data-service="downloads"]')).toContainText(/transfers/u)
+		await expect(page.locator('[data-service="downloads"]')).toContainText('Not asked yet')
 	})
 
 	test('Home and Apps are whole with scripts off', async ({ browser }) => {
@@ -94,11 +99,14 @@ test.describe('services', () => {
 
 		await signIn(page)
 
-		await expect(page.locator('[data-apps]')).toContainText('3 of 3 apps answer.')
+		await expect(page.locator('[data-apps]')).toContainText('2 of 2 apps answer.')
 
 		await page.goto('/apps')
 
-		await expect(page.locator('[data-app="qbittorrent"]')).toContainText('Answers')
+		await expect(page.locator('[data-app="sonarr"]')).toContainText('Answers')
+		await expect(page.locator('[data-app="qbittorrent"]')).toContainText(
+			'Asked only while its page is open',
+		)
 		// The server writes the time in words before any script could
 		await expect(page.locator('[data-config] time')).toHaveAttribute('datetime', /Z$/u)
 
@@ -110,7 +118,7 @@ test.describe('services', () => {
 	}) => {
 		await signIn(page)
 		await page.goto('/apps')
-		await expect(page.locator('[data-app="qbittorrent"]')).toContainText('Answers')
+		await expect(page.locator('[data-app="qbittorrent"]')).toHaveCount(1)
 
 		rmSync(join(SERVICES.dir, 'config', 'torrents.toml'))
 

@@ -18,11 +18,14 @@
 //!   a channel.
 //! - Every request reports to the [`Audit`]: tentacle, class, method, outcome and duration, and
 //!   nothing of what was sent.
+//! - A caller may limit what it sends with a [`gate`]: each send asks it at the moment it would
+//!   go out.
 
 mod audit;
 mod client;
 mod decode;
 mod error;
+pub mod gate;
 mod secret;
 #[cfg(test)]
 mod tests;

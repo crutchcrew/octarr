@@ -12,6 +12,11 @@ export interface AppsRollup {
 	 */
 	unreachable: string[]
 	/**
+	 * The names of the apps asked only while a page needs them, and not asked yet: neither
+	 * answering nor failing.
+	 */
+	idle: string[]
+	/**
 	 * The names of the apps that differ from what their clients were written for.
 	 */
 	drifting: string[]

@@ -22,6 +22,7 @@ use octarr_core::service::{
 };
 use octarr_tentacles::Instant;
 use octarr_tentacles::contract::ContractStatus;
+use octarr_tentacles::health::Health;
 use octarr_tentacles::http::ErrorClass;
 use serde::Serialize;
 
@@ -86,9 +87,15 @@ pub struct HealthView {
 	/// When it happened, in Unix milliseconds.
 	#[cfg_attr(feature = "ts", ts(type = "number | null"))]
 	pub last_error_at: Option<i64>,
-	/// When the app was last probed, in Unix milliseconds. `null` until the first probe.
+	/// When the app was last probed, in Unix milliseconds, or for an app asked on demand when it
+	/// last answered or failed. `null` until then.
 	#[cfg_attr(feature = "ts", ts(type = "number | null"))]
 	pub checked_at: Option<i64>,
+	/// Whether octarr asks the app anything only while a page needs it.
+	pub on_demand: bool,
+	/// Whether nothing asked it anything yet, because nothing needed it: an app asked on demand,
+	/// before its first answer or failure.
+	pub idle: bool,
 }
 
 /// Whether the app is the one its client was written for.
@@ -195,6 +202,9 @@ pub struct AppsRollup {
 	pub reachable: usize,
 	/// The names of the apps that did not answer.
 	pub unreachable: Vec<String>,
+	/// The names of the apps asked only while a page needs them, and not asked yet: neither
+	/// answering nor failing.
+	pub idle: Vec<String>,
 	/// The names of the apps that differ from what their clients were written for.
 	pub drifting: Vec<String>,
 }
@@ -292,8 +302,25 @@ fn wall(at: Instant, now: Instant, now_ms: i64) -> i64 {
 	now_ms.saturating_sub(ago)
 }
 
-fn health(entry: &Entry, now: Instant, now_ms: i64) -> HealthView {
+/// Whether an app asked on demand has not been asked anything yet.
+fn idle(on_demand: bool, health: &Health) -> bool {
+	on_demand && !health.reachable && health.last_error.is_none()
+}
+
+fn health(entry: &Entry, on_demand: bool, now: Instant, now_ms: i64) -> HealthView {
 	let (health, checked_at) = entry.health();
+	// The job never probes an app asked on demand: it was checked when it last answered or failed
+	let checked_at = if on_demand {
+		health
+			.last_success
+			.into_iter()
+			.chain(health.last_error.map(|error| error.at))
+			.max()
+			.map(|at| wall(at, now, now_ms))
+	} else {
+		checked_at
+	};
+	let idle = idle(on_demand, &health);
 	let (contract, drift) = match health.contract {
 		ContractStatus::Unknown => (ContractView::Unknown, Vec::new()),
 		ContractStatus::Ok => (ContractView::Ok, Vec::new()),
@@ -318,6 +345,8 @@ fn health(entry: &Entry, now: Instant, now_ms: i64) -> HealthView {
 		last_error: health.last_error.map(|error| error.class),
 		last_error_at: health.last_error.map(|error| wall(error.at, now, now_ms)),
 		checked_at,
+		on_demand,
+		idle,
 	}
 }
 
@@ -329,10 +358,10 @@ fn page(info: &ServiceInfo) -> String {
 
 fn apps(core: &Core) -> AppsAnswer {
 	core.registry
-		.view(|snapshot| apps_of(snapshot, &core.services.info()))
+		.view(|snapshot| apps_of(&core.registry, snapshot, &core.services.info()))
 }
 
-fn apps_of(snapshot: &Snapshot, services: &[ServiceInfo]) -> AppsAnswer {
+fn apps_of(registry: &AppRegistry, snapshot: &Snapshot, services: &[ServiceInfo]) -> AppsAnswer {
 	let (now, now_ms) = (Instant::now(), unix_ms());
 	let configured = snapshot
 		.entries
@@ -355,7 +384,7 @@ fn apps_of(snapshot: &Snapshot, services: &[ServiceInfo]) -> AppsAnswer {
 					.filter(|info| info.needs.kinds().contains(&entry.app.kind))
 					.map(|info| info.title.to_owned())
 					.collect(),
-				health: health(entry, now, now_ms),
+				health: health(entry, registry.is_on_demand(entry.app.kind), now, now_ms),
 			})
 			.collect(),
 		missing: services
@@ -418,6 +447,7 @@ async fn home(core: &Core) -> HomeAnswer {
 		total: snapshot.entries.len(),
 		reachable: 0,
 		unreachable: Vec::new(),
+		idle: Vec::new(),
 		drifting: Vec::new(),
 	};
 
@@ -426,6 +456,8 @@ async fn home(core: &Core) -> HomeAnswer {
 
 		if health.reachable {
 			rollup.reachable += 1;
+		} else if idle(core.registry.is_on_demand(entry.app.kind), &health) {
+			rollup.idle.push(name.clone());
 		} else {
 			rollup.unreachable.push(name.clone());
 		}

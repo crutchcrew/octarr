@@ -25,6 +25,7 @@ use super::{
 };
 use crate::apps::Apps;
 use crate::db::{Database, MigrationSet};
+use crate::events::Events;
 use crate::jobs::{CORE_OWNER, Job, JobsHandle};
 use crate::log;
 use crate::metrics::{Counter, Gauge, Registry};
@@ -103,6 +104,9 @@ fn is_id(id: &str) -> bool {
 #[derive(Default)]
 pub struct Registrar {
 	services: Vec<Arc<dyn Service>>,
+	/// The bus the services publish on and read their watchers from. A bus of their own, which
+	/// no stream carries, until [`Registrar::telling`] names the engine's.
+	events: Option<Events>,
 }
 
 impl fmt::Debug for Registrar {
@@ -117,6 +121,14 @@ impl Registrar {
 	#[must_use]
 	pub fn new() -> Self {
 		Self::default()
+	}
+
+	/// The same registrar, its services publishing on `events` and reading who watches their pages
+	/// from it ([`Context::publish`], [`Context::watchers`]).
+	#[must_use]
+	pub fn telling(mut self, events: Events) -> Self {
+		self.events = Some(events);
+		self
 	}
 
 	/// Adds `service`, once its declarations are checked.
@@ -191,6 +203,7 @@ impl Registrar {
 	/// When a service cannot be set up, or the head's own metrics cannot be registered.
 	pub fn mount(self, head: &Head) -> Result<(Services, Vec<Job>), MountError> {
 		let live = Live::default();
+		let events = self.events.unwrap_or_else(|| Events::new(0));
 		let pool = Pool::new(head.summaries)?;
 		let mut states = Vec::with_capacity(self.services.len());
 		let jobs_handle = Arc::new(OnceLock::new());
@@ -218,6 +231,7 @@ impl Registrar {
 				head.db.confined_to(id),
 				head.registry.clone(),
 				Arc::clone(&jobs_handle),
+				events.clone(),
 			);
 			let routes = service
 				.routes(&context)
@@ -542,6 +556,30 @@ impl Services {
 	#[must_use]
 	pub fn ids(&self) -> Vec<&'static str> {
 		self.shared.slots.iter().map(|slot| slot.id()).collect()
+	}
+
+	/// Whether a service of this id is registered and on now: what a page may watch.
+	#[must_use]
+	pub fn is_on(&self, id: &str) -> bool {
+		let runtime = self.shared.live.latest();
+
+		self.shared
+			.slots
+			.iter()
+			.any(|slot| slot.id() == id && runtime.state(slot.index).is_on())
+	}
+
+	/// What says whether a page may watch the service of an id: [`Self::is_on`], holding the
+	/// services only weakly. The events bus keeps it for as long as the engine runs, and the
+	/// services hold the bus, so a strong hold would keep both alive for ever.
+	pub fn admission(&self) -> impl Fn(&str) -> bool + Send + Sync + 'static {
+		let shared = Arc::downgrade(&self.shared);
+
+		move |id| {
+			shared
+				.upgrade()
+				.is_some_and(|shared| Self { shared }.is_on(id))
+		}
 	}
 
 	/// Every service as it is now, in the order they were registered.

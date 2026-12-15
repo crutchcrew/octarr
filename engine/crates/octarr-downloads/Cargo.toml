@@ -15,11 +15,13 @@ axum.workspace = true
 octarr-core.workspace = true
 octarr-tentacles.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
 ts-rs = { workspace = true, optional = true }
+url.workspace = true
 
 [dev-dependencies]
 octarr-mocks.workspace = true
-serde_json.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 

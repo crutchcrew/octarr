@@ -1,29 +1,50 @@
 ---
+import { Live } from '@octarr/ui/live'
+
 import App from '#/layouts/app.astro'
+import { signedOut } from '#/lib/fragment'
 import { engineApi } from '#/server/engine/client'
 
-import ServiceStatus from '#/components/service-status.astro'
+import Filters from '#/components/downloads/filters.astro'
+import { listHref, listQuery } from '#/components/downloads/format'
+import TransfersView from '#/components/downloads/transfers-view.astro'
+import WatchStream from '#/components/downloads/watch-stream.astro'
 
-const answer = await engineApi().downloadsStatus(Astro.request)
+const query = listQuery(Astro.url)
+
+const answer = await engineApi().downloadsTransfers(Astro.request, query)
+
+// The engine only lets signed-in people this far; a session that ended since goes back to sign
+// in, and the live region's fetch is told so
+if (!answer.ok && answer.status === 401) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return signedOut(Astro.request)
+}
 
 // The engine sends an off service's page to the Apps page before it gets here; one that went off
-// in between goes there too, and a session that ended goes back to sign in
-if (!answer.ok && (answer.status === 401 || answer.status === 404)) {
+// in between goes there too
+if (!answer.ok && answer.status === 404) {
 	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
-	return Astro.redirect(answer.status === 401 ? '/login' : '/apps?service=downloads', 303)
+	return Astro.redirect('/apps?service=downloads', 303)
 }
+
+// The region asks for the same page of the same list when the engine says the transfers or the
+// clients changed. A change to the configured clients is one of those: the next look finds it.
+const src = listHref(query)
 ---
 
 <App title="Downloads">
-	<h1 class="text-2xl font-semibold tracking-tight">Downloads</h1>
-	<p class="text-sm text-muted-foreground">
-		Reads the transfers of qBittorrent and Transmission. For now it only checks in every few
-		minutes.
-	</p>
-	<ServiceStatus
-		id="downloads"
-		status={answer.ok ? answer.data : undefined}
-		apps={answer.ok ? answer.data.clients : []}
-		failure={answer.ok ? undefined : answer.message}
-	/>
+	<WatchStream />
+	<div class="flex flex-col gap-1">
+		<h1 class="text-2xl font-semibold tracking-tight">Downloads</h1>
+		<p class="text-sm text-muted-foreground">
+			Every transfer of every download client, in one list. This page only reads: the clients are
+			asked while it is open, and not otherwise.
+		</p>
+	</div>
+	<Filters query={query} clients={answer.ok ? answer.data.clients : []} />
+	<Live topic="downloads" {src} data-downloads-live>
+		<TransfersView answer={answer} query={query} />
+	</Live>
+	<TransfersView slot="fragment" answer={answer} query={query} />
 </App>

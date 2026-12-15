@@ -22,6 +22,9 @@ const statuses: Record<SummaryStatus, { label: string; variant: BadgeVariant }> 
 	failing: { label: 'Failing', variant: 'destructive' },
 }
 
+// The apps asked only while a page needs them, and not asked yet, neither answer nor fail
+const asked = home.ok ? home.data.apps.total - home.data.apps.idle.length : 0
+
 const unavailable: Record<Unavailable, string> = {
 	failed: "It couldn't say how it is doing.",
 	timed_out: 'It took too long to say how it is doing.',
@@ -112,10 +115,17 @@ const unavailable: Record<Unavailable, string> = {
 					</EmptyState>
 				) : (
 					<Card class="flex flex-col gap-2" data-apps>
-						<p class="text-sm">
-							<span class="font-semibold tabular-nums">{home.data.apps.reachable}</span> of{' '}
-							<span class="font-semibold tabular-nums">{home.data.apps.total}</span> apps answer.
-						</p>
+						{asked > 0 && (
+							<p class="text-sm">
+								<span class="font-semibold tabular-nums">{home.data.apps.reachable}</span> of{' '}
+								<span class="font-semibold tabular-nums">{asked}</span> apps answer.
+							</p>
+						)}
+						{home.data.apps.idle.length > 0 && (
+							<p class="text-sm text-muted-foreground" data-apps-idle>
+								Asked only while a page needs them: {home.data.apps.idle.join(', ')}.
+							</p>
+						)}
 						{home.data.apps.unreachable.length > 0 && (
 							<p class="text-sm text-destructive">
 								No answer from {home.data.apps.unreachable.join(', ')}.

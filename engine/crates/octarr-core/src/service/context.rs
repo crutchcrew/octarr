@@ -6,8 +6,11 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
+use tokio::sync::watch;
+
 use crate::apps::{Apps, Kind};
 use crate::db::ServiceDatabase;
+use crate::events::Events;
 use crate::jobs::{Job, JobContext, JobError, JobSnapshot, JobsHandle, TriggerError, Triggered};
 use crate::metrics::{Counter, Gauge, Histogram, RegisterError, Registry};
 
@@ -107,6 +110,7 @@ struct Inner {
 	db: ServiceDatabase,
 	metrics: ServiceMetrics,
 	jobs: ServiceJobs,
+	events: Events,
 }
 
 impl fmt::Debug for Context {
@@ -119,6 +123,10 @@ impl fmt::Debug for Context {
 }
 
 impl Context {
+	#[expect(
+		clippy::too_many_arguments,
+		reason = "each is one handle the registrar made for the service, handed over once"
+	)]
 	pub(super) fn new(
 		id: &'static str,
 		kinds: BTreeSet<Kind>,
@@ -127,6 +135,7 @@ impl Context {
 		db: ServiceDatabase,
 		registry: Registry,
 		jobs: Arc<OnceLock<JobsHandle>>,
+		events: Events,
 	) -> Self {
 		Self {
 			inner: Arc::new(Inner {
@@ -137,6 +146,7 @@ impl Context {
 				db,
 				metrics: ServiceMetrics { id, registry },
 				jobs: ServiceJobs { id, jobs },
+				events,
 			}),
 		}
 	}
@@ -155,6 +165,14 @@ impl Context {
 	#[must_use]
 	pub fn apps(&self) -> Apps {
 		self.inner.live.now().apps.only(&self.inner.kinds)
+	}
+
+	/// The clients of the apps the service declared as the last reload left them, also inside a
+	/// request let in with an older set: for what the service keeps across requests, which must
+	/// never reach an app through a client a reload replaced.
+	#[must_use]
+	pub fn latest_apps(&self) -> Apps {
+		self.inner.live.latest().apps.only(&self.inner.kinds)
 	}
 
 	/// Whether the service is on now.
@@ -179,6 +197,53 @@ impl Context {
 	#[must_use]
 	pub fn jobs(&self) -> &ServiceJobs {
 		&self.inner.jobs
+	}
+
+	/// Tells the pages that these topics of the service changed. A topic is the service's id or
+	/// under it (`downloads`, `downloads.transfers`): one that is not is dropped with a log line,
+	/// as one that breaks the bus's rule is.
+	pub fn publish<'a>(&self, topics: impl IntoIterator<Item = &'a str>) {
+		let id = self.inner.id;
+		let own: Vec<&str> = topics
+			.into_iter()
+			.filter(|topic| {
+				let ours = topic
+					.strip_prefix(id)
+					.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+
+				if !ours {
+					crate::log::warn(format_args!(
+						"service {id}: dropped a topic that is not its own: {topic:?}"
+					));
+				}
+
+				ours
+			})
+			.collect();
+
+		if !own.is_empty() {
+			self.inner.events.publish(own);
+		}
+	}
+
+	/// How many event streams watch the service's pages now, and every change of it: a page
+	/// that opens its stream as `/api/v1/events?watch=<id>` counts while the stream is open.
+	#[must_use]
+	pub fn watchers(&self) -> watch::Receiver<usize> {
+		self.inner.events.watches().watching(self.inner.id)
+	}
+
+	/// The service's topics the open streams name, each once: what its pages show now, as finely
+	/// as they said (`downloads.transfer.<one>`).
+	#[must_use]
+	pub fn watched(&self) -> Vec<String> {
+		self.inner.events.watches().topics(self.inner.id)
+	}
+
+	/// Ends when the engine starts to stop: a task the service runs for the life of the engine
+	/// stops then, and with it whatever it was asking.
+	pub async fn closing(&self) {
+		self.inner.events.closed().await;
 	}
 
 	/// A job of this service named `name`, run every `interval` while the service is on. The

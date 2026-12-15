@@ -44,6 +44,32 @@ describe('createEngineApi', () => {
 		expect(sent[0]?.get('Cookie')).toBe('octarr_session=t')
 	})
 
+	it('asks for the downloads with the list’s query and a transfer’s path escaped', async () => {
+		const asked: string[] = []
+
+		const send = mock(async (url: string, _init: RequestInit) => {
+			const address = new URL(url)
+
+			asked.push(`${address.pathname}${address.search}`)
+
+			return Response.json({})
+		})
+
+		const api = createEngineApi(SETTINGS, send)
+
+		const reader = new Request('http://localhost/')
+
+		await api.downloadsTransfers(reader, new URLSearchParams())
+		await api.downloadsTransfers(reader, new URLSearchParams({ state: 'seeding', q: 'a b' }))
+		await api.downloadsTransfer(reader, 'my client', 'a/b')
+
+		expect(asked).toEqual([
+			'/api/v1/downloads/transfers',
+			'/api/v1/downloads/transfers?state=seeding&q=a+b',
+			'/api/v1/downloads/transfers/my%20client/a%2Fb',
+		])
+	})
+
 	it('hands the answer on as the engine sent it', async () => {
 		const status = { beats: 2, lastBeatAt: 1_765_700_000_000, apps: [] }
 

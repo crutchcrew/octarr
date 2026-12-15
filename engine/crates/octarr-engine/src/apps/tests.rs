@@ -202,3 +202,40 @@ async fn tells_the_pages_when_the_apps_change() -> Result<(), Box<dyn std::error
 	);
 	Ok(())
 }
+
+#[tokio::test]
+async fn the_health_of_an_app_probed_on_demand_is_never_laid_over_a_reload()
+-> Result<(), Box<dyn std::error::Error>> {
+	let metrics = Registry::new();
+	let registry = AppRegistry::new(&metrics)?.probed_on_demand([Kind::Sonarr]);
+	let mock =
+		octarr_mocks::sonarr::start(octarr_mocks::sonarr::SonarrState::example("key-1")).await?;
+	let _ = registry.apply(
+		config(&[
+			sonarr("one", &mock.url(), "key-1"),
+			sonarr("two", &mock.url(), "key-1"),
+		])?,
+		|_| {},
+	);
+	// Its service found the first app up
+	let deadline = Instant::now() + std::time::Duration::from_secs(10);
+	let found = client_of(&registry, "one")
+		.ok_or("no client")?
+		.probe(deadline)
+		.await;
+
+	// A health run read the apps, and before it set their gauges a reload gave the first a new
+	// key and took the second away
+	let stale = registry.snapshot();
+	let _ = registry.apply(config(&[sonarr("one", &mock.url(), "key-2")])?, |_| {});
+	registry.recall(&stale);
+	let after = metrics.render();
+
+	assert!(found.reachable);
+	assert!(
+		after.contains("octarr_app_up{app=\"one\",kind=\"sonarr\"} 0\n"),
+		"{after}"
+	);
+	assert!(!after.contains("app=\"two\""), "{after}");
+	Ok(())
+}

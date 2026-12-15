@@ -15,6 +15,8 @@ import type { ConfigAnswer } from './api/core-config'
 import type { HomeAnswer } from './api/core-home'
 import type { ServicesAnswer } from './api/core-services'
 import type { DownloadsStatus } from './api/downloads-status'
+import type { TransferAnswer } from './api/downloads-transfer'
+import type { TransfersAnswer } from './api/downloads-transfers'
 import type { HealerStatus } from './api/healer-status'
 
 /** An answer of the engine's API, or why there is none. */
@@ -46,6 +48,14 @@ export interface EngineApi {
 	config: (request: Request) => Promise<Answer<ConfigAnswer>>
 	healerStatus: (request: Request) => Promise<Answer<HealerStatus>>
 	downloadsStatus: (request: Request) => Promise<Answer<DownloadsStatus>>
+	/** One page of every download client's transfers, and every client's panel. */
+	downloadsTransfers: (request: Request, query: URLSearchParams) => Promise<Answer<TransfersAnswer>>
+	/** One transfer of one client, with its files, trackers and peers. */
+	downloadsTransfer: (
+		request: Request,
+		client: string,
+		id: string,
+	) => Promise<Answer<TransferAnswer>>
 }
 
 export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): EngineApi {
@@ -101,6 +111,13 @@ export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): 
 		config: async (request) => get(request, 'core/config'),
 		healerStatus: async (request) => get(request, 'healer/status'),
 		downloadsStatus: async (request) => get(request, 'downloads/status'),
+		downloadsTransfers: async (request, query) => {
+			const search = query.toString()
+
+			return get(request, search === '' ? 'downloads/transfers' : `downloads/transfers?${search}`)
+		},
+		downloadsTransfer: async (request, client, id) =>
+			get(request, `downloads/transfers/${encodeURIComponent(client)}/${encodeURIComponent(id)}`),
 	}
 }
 

@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use tokio::time::timeout_at;
 
 use super::audit::{Audit, Class, Outcome};
-use super::{Error, Secret, decode, secret};
+use super::{Error, Secret, decode, gate, secret};
 use crate::Instant;
 use crate::breaker::{Breaker, BreakerConfig, Signal};
 use crate::health::{Kind, LastError, TentacleId};
@@ -655,6 +655,15 @@ impl Client {
 				return Err(Error::BreakerOpen { retry_at });
 			}
 		};
+
+		// Last, so a send the gate takes is one that goes out. A refusal gives the breaker's
+		// leave back as the admission drops, and says nothing about the app
+		if let Some(gate) = gate::current()
+			&& let Err(retry_at) = gate.admit()
+		{
+			flight.outcome = Outcome::Blocked;
+			return Err(Error::Throttled { retry_at });
+		}
 
 		let result = match timeout_at(deadline, self.exchange(request)).await {
 			Ok(result) => result.and_then(finish),

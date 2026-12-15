@@ -80,9 +80,19 @@ export interface HealthView {
 	 */
 	lastErrorAt: number | null
 	/**
-	 * When the app was last probed, in Unix milliseconds. `null` until the first probe.
+	 * When the app was last probed, in Unix milliseconds, or for an app asked on demand when it
+	 * last answered or failed. `null` until then.
 	 */
 	checkedAt: number | null
+	/**
+	 * Whether octarr asks the app anything only while a page needs it.
+	 */
+	onDemand: boolean
+	/**
+	 * Whether nothing asked it anything yet, because nothing needed it: an app asked on demand,
+	 * before its first answer or failure.
+	 */
+	idle: boolean
 }
 
 /**

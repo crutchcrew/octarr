@@ -43,6 +43,8 @@ fn write_the_api_types() -> Result<(), Box<dyn std::error::Error>> {
 	octarr_core::service::ServiceError::export_all(&config)?;
 	octarr_healer::HealerStatus::export_all(&config)?;
 	octarr_downloads::DownloadsStatus::export_all(&config)?;
+	octarr_downloads::model::TransfersAnswer::export_all(&config)?;
+	octarr_downloads::model::TransferAnswer::export_all(&config)?;
 
 	Ok(())
 }

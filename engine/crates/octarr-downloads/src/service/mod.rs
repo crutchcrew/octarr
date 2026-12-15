@@ -1,18 +1,21 @@
-//! The downloads list as a service of the head: what it needs, its table, its route, its job, its
-//! page and what it says on Home. It reads every download client through the one
-//! [`DownloadClient`] trait, so a new client needs nothing here.
+//! The downloads list as a service of the head: what it needs, its table, its routes, its job,
+//! its page and what it says on Home. It reads every download client through the one
+//! [`DownloadClient`](octarr_tentacles::download::DownloadClient) trait, so a new client needs
+//! nothing here, and it only reads: no route or job of it changes anything in a client.
 
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::fmt;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::Router;
-use axum::http::StatusCode;
+use axum::extract::{Path, Request};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
-use octarr_core::apps::{Apps, Kind};
+use octarr_core::apps::Kind;
 use octarr_core::db::rusqlite::OptionalExtension as _;
 use octarr_core::db::{DbError, MigrationSet, ServiceDatabase};
 use octarr_core::jobs::{Job, JobError};
@@ -22,12 +25,16 @@ use octarr_core::service::{
 	json,
 };
 use octarr_tentacles::Instant;
-use octarr_tentacles::download::{DownloadClient, TransferState};
-use octarr_tentacles::qbittorrent::QBittorrent;
-use octarr_tentacles::transmission::Transmission;
 use serde::Serialize;
 
-const ID: &str = "downloads";
+use crate::model::{self, ClientHealth, DownloadState, ListQuery, RawQuery, TransferAnswer};
+use crate::poll::{Missing, POLL_DEADLINE, Poller, TICK, transfer_topic};
+
+/// The service's id: its routes, its tables, its topics and what a page watches.
+pub const ID: &str = "downloads";
+
+/// The kinds of app the service reads: the download clients.
+pub const KINDS: [Kind; 2] = [Kind::QBittorrent, Kind::Transmission];
 
 /// How often the heartbeat job runs.
 const HEARTBEAT_EVERY: Duration = Duration::from_mins(5);
@@ -38,8 +45,43 @@ const MIGRATIONS: MigrationSet = MigrationSet::new(
 );
 
 /// The downloads service.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Downloads;
+#[derive(Clone)]
+pub struct Downloads {
+	tick: Duration,
+	/// Set as the routes are, at boot: the summary shares its looks.
+	poller: Arc<OnceLock<Arc<Poller>>>,
+}
+
+impl Default for Downloads {
+	fn default() -> Self {
+		Self::polling_every(TICK)
+	}
+}
+
+impl Downloads {
+	/// The service, whose loop wakes every `tick` while a page watches.
+	#[must_use]
+	pub fn polling_every(tick: Duration) -> Self {
+		Self {
+			tick,
+			poller: Arc::default(),
+		}
+	}
+
+	/// The poller, once the service was mounted.
+	#[must_use]
+	pub fn poller(&self) -> Option<Arc<Poller>> {
+		self.poller.get().cloned()
+	}
+}
+
+impl fmt::Debug for Downloads {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.debug_struct("Downloads")
+			.field("tick", &self.tick)
+			.finish_non_exhaustive()
+	}
+}
 
 /// What `GET /api/v1/downloads/status` answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -66,29 +108,6 @@ pub struct StatusClient {
 	pub name: String,
 }
 
-/// What the status route answers when the database does not.
-#[derive(Serialize)]
-struct Unanswered {
-	error: &'static str,
-	message: String,
-}
-
-/// Every download client configured, whatever its kind, by name.
-fn clients(apps: &Apps) -> Vec<(Arc<str>, Arc<dyn DownloadClient>)> {
-	let mut clients: Vec<(Arc<str>, Arc<dyn DownloadClient>)> = Vec::new();
-
-	for one in apps.all::<QBittorrent>() {
-		clients.push((one.name, one.client));
-	}
-
-	for one in apps.all::<Transmission>() {
-		clients.push((one.name, one.client));
-	}
-
-	clients.sort_by(|a, b| a.0.cmp(&b.0));
-	clients
-}
-
 /// The heartbeat as the table holds it: the runs and the last one.
 async fn heartbeat(db: &ServiceDatabase) -> Result<(i64, Option<i64>), DbError> {
 	db.read(|connection| {
@@ -103,6 +122,23 @@ async fn heartbeat(db: &ServiceDatabase) -> Result<(i64, Option<i64>), DbError> 
 		Ok::<_, DbError>(row.map_or((0, None), |(beats, at)| (beats, Some(at))))
 	})
 	.await
+}
+
+/// What a route answers when it has no answer.
+#[derive(Serialize)]
+struct Unanswered {
+	error: &'static str,
+	message: String,
+}
+
+fn refusal(status: StatusCode, error: &'static str, message: impl Into<String>) -> Response {
+	json(
+		status,
+		&Unanswered {
+			error,
+			message: message.into(),
+		},
+	)
 }
 
 async fn status(context: Context) -> Response {
@@ -123,75 +159,186 @@ async fn status(context: Context) -> Response {
 					.collect(),
 			},
 		),
-		Err(error) => json(
+		Err(error) => refusal(
 			StatusCode::SERVICE_UNAVAILABLE,
-			&Unanswered {
-				error: "unavailable",
-				message: error.to_string(),
-			},
+			"unavailable",
+			error.to_string(),
 		),
 	}
 }
 
-/// Counts the transfers of every client by what they are doing. A client that does not answer
-/// makes the summary ask for attention, and the others still count.
-async fn summarize(context: &Context, deadline: Instant) -> Result<Summary, SummaryError> {
-	let clients = clients(&context.apps());
-	let mut active = 0;
-	let mut seeding = 0;
-	let mut troubled = 0;
-	let mut total = 0;
-	let mut silent = Vec::new();
+/// The list's query, from the request's.
+fn raw_query(query: Option<&str>) -> RawQuery {
+	let mut raw = RawQuery::default();
 
-	for (name, client) in &clients {
-		let Ok(transfers) = client.list(deadline).await else {
-			silent.push(name.to_string());
-			continue;
-		};
+	for (key, value) in url::form_urlencoded::parse(query.unwrap_or("").as_bytes()) {
+		let value = Some(value.into_owned());
 
-		total += transfers.len();
-
-		for transfer in transfers {
-			match transfer.state {
-				TransferState::Downloading | TransferState::Metadata | TransferState::Queued => {
-					active += 1;
-				}
-				TransferState::Seeding => seeding += 1,
-				TransferState::Stalled | TransferState::Error | TransferState::MissingFiles => {
-					troubled += 1;
-				}
-				_ => {}
-			}
+		match &*key {
+			"state" => raw.state = value,
+			"client" => raw.client = value,
+			"q" => raw.q = value,
+			"sort" => raw.sort = value,
+			"dir" => raw.dir = value,
+			"page" => raw.page = value,
+			"per" => raw.per = value,
+			_ => {}
 		}
 	}
+
+	raw
+}
+
+/// `GET /transfers`: one page of every client's transfers, and every client's panel.
+async fn transfers(context: Context, poller: Arc<Poller>, request: Request) -> Response {
+	let query = ListQuery::from(raw_query(request.uri().query()));
+	let look = poller.view(&context, Instant::now() + POLL_DEADLINE).await;
+
+	json(
+		StatusCode::OK,
+		&model::page(query, &look.rows(), look.panels(), look.at()),
+	)
+}
+
+/// `GET /transfers/{client}/{id}`: one transfer with its files, trackers and peers.
+async fn transfer(
+	context: Context,
+	poller: Arc<Poller>,
+	Path((name, id)): Path<(String, String)>,
+) -> Response {
+	let deadline = Instant::now() + POLL_DEADLINE;
+
+	match poller.transfer(&context, &name, &id, deadline).await {
+		Ok(look) => json(
+			StatusCode::OK,
+			&TransferAnswer::new(
+				&look.client.name,
+				look.client.kind,
+				&look.detail,
+				Some(look.panel),
+				look.at,
+				transfer_topic(&name, &id),
+			),
+		),
+		Err(Missing::NoClient) => refusal(
+			StatusCode::NOT_FOUND,
+			"not_found",
+			format!("No download client is called {name}."),
+		),
+		// An id the client cannot have is a transfer it does not have
+		Err(Missing::Gone) => refusal(
+			StatusCode::NOT_FOUND,
+			"gone",
+			format!("{name} has no such transfer."),
+		),
+		Err(Missing::Busy(wait)) => {
+			let seconds = wait.as_secs().max(1);
+			let mut response = refusal(
+				StatusCode::SERVICE_UNAVAILABLE,
+				"busy",
+				format!(
+					"{name} was asked as much as it may be just now. Try again in {seconds} s."
+				),
+			);
+
+			if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
+				response.headers_mut().insert(header::RETRY_AFTER, value);
+			}
+
+			response
+		}
+		Err(Missing::Failed(error)) => refusal(
+			StatusCode::BAD_GATEWAY,
+			"client_failed",
+			format!("{name} did not tell: {}", model::problem_of(&error)),
+		),
+	}
+}
+
+/// "1.5 MB/s": a rate for a headline.
+fn rate(bytes_per_second: u64) -> String {
+	const UNITS: [&str; 5] = ["B/s", "kB/s", "MB/s", "GB/s", "TB/s"];
+	let mut value = bytes_per_second;
+	let mut tenths = 0;
+	let mut unit = 0;
+
+	while value >= 1000 && unit + 1 < UNITS.len() {
+		tenths = (value % 1000) / 100;
+		value /= 1000;
+		unit += 1;
+	}
+
+	let unit = UNITS.get(unit).copied().unwrap_or("B/s");
+
+	if unit == "B/s" || value >= 10 {
+		format!("{value} {unit}")
+	} else {
+		format!("{value}.{tenths} {unit}")
+	}
+}
+
+/// Counts the transfers of every client by what they are doing, from what each said last: Home
+/// asks no client anything. A client that did not answer makes the summary ask for attention,
+/// and the others still count. Before any page asked, it says so.
+fn summarize(context: &Context, poller: &Poller) -> Summary {
+	let look = poller.cached(context);
+
+	if look.is_unasked() {
+		return Summary::new(
+			SummaryStatus::Ok,
+			"Not asked yet: the clients are asked while a Downloads page is open",
+		);
+	}
+
+	let panels = look.panels();
+	let rows = look.rows();
+	let active = rows.iter().filter(|row| row.state.is_active()).count();
+	let seeding = rows
+		.iter()
+		.filter(|row| row.state == DownloadState::Seeding)
+		.count();
+	let troubled = rows.iter().filter(|row| row.state.is_troubled()).count();
+	let silent: Vec<&str> = panels
+		.iter()
+		.filter(|panel| !matches!(panel.health, ClientHealth::Ok | ClientHealth::Unknown))
+		.map(|panel| panel.name.as_str())
+		.collect();
+	let answering = panels
+		.iter()
+		.filter(|panel| panel.health == ClientHealth::Ok)
+		.count();
+	let down: u64 = panels.iter().filter_map(|panel| panel.download_speed).sum();
+	let up: u64 = panels.iter().filter_map(|panel| panel.upload_speed).sum();
 
 	let summary = if !silent.is_empty() {
 		Summary::new(
 			SummaryStatus::Attention,
-			format!("No answer from {}", silent.join(", ")),
+			format!("No good answer from {}", silent.join(", ")),
 		)
 	} else if troubled > 0 {
 		Summary::new(
 			SummaryStatus::Attention,
-			format!("{troubled} of {total} transfers need a look"),
+			format!("{troubled} of {} transfers need a look", rows.len()),
 		)
 	} else {
-		let noun = if clients.len() == 1 {
-			"client"
-		} else {
-			"clients"
-		};
+		let noun = if answering == 1 { "client" } else { "clients" };
 
 		Summary::new(
 			SummaryStatus::Ok,
-			format!("{total} transfers in {} {noun}", clients.len()),
+			format!(
+				"{} transfers in {answering} {noun}, down {}, up {}",
+				rows.len(),
+				rate(down),
+				rate(up)
+			),
 		)
 	};
 
-	Ok(summary
-		.fact("Downloading", active)
+	summary
+		.fact("Active", active)
 		.fact("Seeding", seeding)
-		.fact("Need a look", troubled))
+		.fact("Need a look", troubled)
+		.fact("Clients answering", answering)
 }
 
 /// One beat: the row says when, and how many there were.
@@ -220,7 +367,7 @@ impl Service for Downloads {
 	}
 
 	fn needs(&self) -> Needs {
-		Needs::new().one_of([Kind::QBittorrent, Kind::Transmission])
+		Needs::new().one_of(KINDS)
 	}
 
 	fn migrations(&self) -> MigrationSet {
@@ -232,9 +379,40 @@ impl Service for Downloads {
 	}
 
 	fn routes(&self, context: &Context) -> Result<Router, MountError> {
-		let context = context.clone();
+		let polls = context.metrics().counter(
+			"polls_total",
+			"Asks of a download client that read something, by why: a page watched, or one was drawn",
+			["why"],
+		)?;
+		let poller = Arc::clone(
+			self.poller
+				.get_or_init(|| Arc::new(Poller::new(self.tick, polls))),
+		);
 
-		Ok(Router::new().route("/status", get(move || status(context.clone()))))
+		// The loop that asks the clients while a page watches starts with the routes, once, at
+		// boot, and ends as the engine stops. Outside a runtime there is no page to watch
+		if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+			runtime.spawn(Arc::clone(&poller).watch(context.clone()));
+		}
+
+		let on_status = context.clone();
+		let (on_list, list_poller) = (context.clone(), Arc::clone(&poller));
+		let (on_one, one_poller) = (context.clone(), poller);
+
+		Ok(Router::new()
+			.route("/status", get(move || status(on_status.clone())))
+			.route(
+				"/transfers",
+				get(move |request: Request| {
+					transfers(on_list.clone(), Arc::clone(&list_poller), request)
+				}),
+			)
+			.route(
+				"/transfers/{client}/{id}",
+				get(move |path: Path<(String, String)>| {
+					transfer(on_one.clone(), Arc::clone(&one_poller), path)
+				}),
+			))
 	}
 
 	fn jobs(&self, context: &Context) -> Result<Vec<Job>, MountError> {
@@ -255,8 +433,14 @@ impl Service for Downloads {
 	fn summary<'a>(
 		&'a self,
 		context: &'a Context,
-		deadline: Instant,
+		_deadline: Instant,
 	) -> BoxFuture<'a, Result<Summary, SummaryError>> {
-		Box::pin(summarize(context, deadline))
+		Box::pin(async move {
+			let Some(poller) = self.poller.get() else {
+				return Err(SummaryError::new("not mounted"));
+			};
+
+			Ok(summarize(context, poller))
+		})
 	}
 }

@@ -35,10 +35,17 @@
 //! `GET /api/v1/events` ([`Streams`]) is server-sent events: a `hello` with the version when it
 //! opens, a `change` per [`Change`], and a `: ping` comment as the heartbeat. Its rules are in
 //! [`Streams`]'s documentation.
+//!
+//! # Watching
+//!
+//! A stream opened as `/api/v1/events?watch=<topic>` counts as a watcher of the service that owns
+//! the topic for as long as it is open ([`Watches`]). A service that asks an app for news only
+//! while someone looks reads that count, and the count drops the moment the stream ends.
 
 mod stream;
 #[cfg(test)]
 mod tests;
+mod watching;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -55,6 +62,7 @@ pub use self::stream::{
 	DEFAULT_MAX_STREAMS, HEARTBEAT, PER_PRINCIPAL, QUEUE, RETRY_AFTER_SECONDS, STREAM_PATH,
 	StreamMetrics, Streams,
 };
+pub use self::watching::{WATCHES_PER_STREAM, Watch, Watches, watched_topics};
 
 /// How long the bus gathers publishes into one change, from the first of them. Long enough that
 /// a burst of writes (a sync that touches a hundred rows) reaches the pages as one fetch, short
@@ -135,6 +143,7 @@ struct Shared {
 	pending: Mutex<Pending>,
 	changes: broadcast::Sender<Change>,
 	closed: watch::Sender<bool>,
+	watches: Watches,
 }
 
 impl Shared {
@@ -216,6 +225,7 @@ impl Events {
 				pending: Mutex::new(Pending::default()),
 				changes,
 				closed,
+				watches: Watches::default(),
 			}),
 		}
 	}
@@ -274,6 +284,13 @@ impl Events {
 				shared.flush();
 			}
 		});
+	}
+
+	/// Who watches what: the streams that named the topics their page shows
+	/// ([`Watches`]).
+	#[must_use]
+	pub fn watches(&self) -> &Watches {
+		&self.shared.watches
 	}
 
 	/// Listens from now on.

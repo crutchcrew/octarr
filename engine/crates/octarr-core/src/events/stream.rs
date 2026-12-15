@@ -22,7 +22,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::time::MissedTickBehavior;
 
-use super::{Events, SESSIONS, Subscription, TEST, TOKENS};
+use super::{Events, SESSIONS, Subscription, TEST, TOKENS, Watch, watched_topics};
 use crate::auth::routes::{admin_of, done};
 use crate::auth::{Auth, Principal, Session};
 use crate::log;
@@ -149,6 +149,10 @@ struct Inner {
 /// - **Limits.** [`PER_PRINCIPAL`] streams per session or token and a total, beyond which a new one is
 ///   answered 429 with `Retry-After`.
 /// - **Shutdown.** [`Events::close`] ends every stream at once and refuses new ones (503).
+/// - **Watching.** The `watch=<topic>` pairs of the query, up to
+///   [`WATCHES_PER_STREAM`](super::WATCHES_PER_STREAM), count once per admitted owner in
+///   [`Events::watches`] from the moment the stream is let in, and no longer from the moment it
+///   ends, however it ends. A name no service answers to is dropped without a word.
 #[derive(Clone)]
 pub struct Streams {
 	inner: Arc<Inner>,
@@ -214,6 +218,7 @@ impl Streams {
 		Some(Slot {
 			streams: self.clone(),
 			holder: holder.to_owned(),
+			watches: Vec::new(),
 		})
 	}
 
@@ -261,10 +266,14 @@ impl Streams {
 struct Slot {
 	streams: Streams,
 	holder: String,
+	/// What the stream's page watches, counted for as long as the place is held, from the moment
+	/// the stream is let in.
+	watches: Vec<Watch>,
 }
 
 impl Drop for Slot {
 	fn drop(&mut self) {
+		self.watches.clear();
 		let mut counts = self.streams.counts();
 		counts.total = counts.total.saturating_sub(1);
 
@@ -391,10 +400,12 @@ fn retry_after(mut response: Response<Body>, seconds: &'static str) -> Response<
 /// `GET /api/v1/events`.
 async fn stream(State(streams): State<Streams>, request: Request) -> Response<Body> {
 	let principal = Principal::of(request.extensions());
-	// The request is let go of before the wait: only who asked is needed
+	let watched = watched_topics(request.uri().query());
+	// The request is let go of before the wait: only who asked, and what the page watches, is
+	// needed
 	drop(request);
 
-	RouteClass::API.on(open_stream(&streams, principal).await)
+	RouteClass::API.on(open_stream(&streams, principal, &watched).await)
 }
 
 fn shutting_down() -> Response<Body> {
@@ -408,7 +419,11 @@ fn shutting_down() -> Response<Body> {
 	)
 }
 
-async fn open_stream(streams: &Streams, principal: Option<Principal>) -> Response<Body> {
+async fn open_stream(
+	streams: &Streams,
+	principal: Option<Principal>,
+	watched: &[String],
+) -> Response<Body> {
 	// The gate let nobody signed out this far, and a token only with `read`; one that got around
 	// it is told the same
 	let Some(principal) = principal else {
@@ -423,7 +438,7 @@ async fn open_stream(streams: &Streams, principal: Option<Principal>) -> Respons
 		return shutting_down();
 	}
 
-	let Some(slot) = streams.take(principal.key()) else {
+	let Some(mut slot) = streams.take(principal.key()) else {
 		return retry_after(
 			json_answer(
 				StatusCode::TOO_MANY_REQUESTS,
@@ -458,6 +473,10 @@ async fn open_stream(streams: &Streams, principal: Option<Principal>) -> Respons
 	if streams.events().is_closed() {
 		return shutting_down();
 	}
+
+	// Counted only now that the stream is let in: one turned away never made a service ask an
+	// app anything
+	slot.watches = streams.events().watches().hold(watched);
 
 	let (sender, frames) = mpsc::channel(QUEUE);
 	let hello = event(

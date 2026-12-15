@@ -73,6 +73,8 @@ pub struct Recorded {
 	pub notification: bool,
 	/// Whether it carried the right credential.
 	pub authorized: bool,
+	/// When it came, on tokio's clock: a test with the clock paused reads it on that clock.
+	pub at: Instant,
 }
 
 impl Recorded {
@@ -349,6 +351,7 @@ impl axum::serve::Listener for Door {
 						query: query.to_owned(),
 						body: Vec::new(),
 						authorized: false,
+						at: Instant::now(),
 					});
 					// The request is still unread, and closing a socket with unread bytes sends a
 					// reset instead of a clean close
@@ -392,6 +395,7 @@ async fn pass(State(gate): State<Arc<Gate>>, request: Request, next: Next) -> Re
 		write: asked == Asked::Write,
 		notification: asked == Asked::Notification,
 		authorized,
+		at: Instant::now(),
 	});
 
 	let fault = gate.shared.take(&path, |fault| fault != Fault::Reset);

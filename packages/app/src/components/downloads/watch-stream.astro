@@ -1,0 +1,18 @@
+---
+import { watchStream } from './format'
+
+// The page's live regions open their event stream here rather than at the default address. Named
+// with `watch=downloads`, the stream counts as a page that watches the downloads for as long as it
+// is open: the engine asks the download clients only then. A transfer's page names that
+// transfer's topic too, so the engine keeps its files, trackers and peers fresh. The meta stands
+// before the regions, so the first of them finds it when it reads the page's stream once.
+
+interface Props {
+	/* The topics of the downloads the page shows, beside the downloads as a whole. */
+	topics?: string[]
+}
+
+const { topics = [] } = Astro.props
+---
+
+<meta name="oc-live-stream" content={watchStream(topics)} />

@@ -66,9 +66,12 @@ impl Outcome {
 			Err(ErrorClass::Auth) => Self::Auth,
 			Err(ErrorClass::Status) => Self::Status,
 			Err(ErrorClass::Decode) => Self::Decode,
-			Err(ErrorClass::BreakerOpen | ErrorClass::Unsupported | ErrorClass::Invalid) => {
-				Self::Blocked
-			}
+			Err(
+				ErrorClass::BreakerOpen
+				| ErrorClass::Throttled
+				| ErrorClass::Unsupported
+				| ErrorClass::Invalid,
+			) => Self::Blocked,
 		}
 	}
 

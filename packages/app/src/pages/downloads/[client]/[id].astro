@@ -1,0 +1,83 @@
+---
+import { Live } from '@octarr/ui/live'
+
+import App from '#/layouts/app.astro'
+import { isFragment, signedOut } from '#/lib/fragment'
+import { engineApi } from '#/server/engine/client'
+
+import { transferHref, transferRoute, transferTopic } from '#/components/downloads/format'
+import TransferView from '#/components/downloads/transfer-view.astro'
+import WatchStream from '#/components/downloads/watch-stream.astro'
+
+// Read from the address as it came, each segment decoded once: an id may hold `/`, `#` or `%`,
+// which the router's own decoding leaves half done
+const route = transferRoute(Astro.url)
+
+if (route === null) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return new Response(null, { status: 404 })
+}
+
+const { client, id } = route
+
+const answer = await engineApi().downloadsTransfer(Astro.request, client, id)
+
+if (!answer.ok && answer.status === 401) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return signedOut(Astro.request)
+}
+
+// The service went off in between: the Apps page says why
+if (!answer.ok && answer.status === 404 && answer.message.includes('is off')) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return Astro.redirect('/apps?service=downloads', 303)
+}
+
+const gone = !answer.ok && answer.status === 404
+
+const busy = !answer.ok && answer.status === 503
+
+if (!answer.ok) {
+	Astro.response.status = gone || busy ? answer.status : 502
+}
+
+// A transfer that went while its page was open is a region that says so: the region takes only a
+// good answer. The page itself, asked for anew, is not found
+if (gone && isFragment(Astro.request)) {
+	Astro.response.status = 200
+}
+
+// The engine asks the client for this transfer while the page names its topic, and says when it
+// changed; a change to the client shows in the panel
+const topic = transferTopic(client, id)
+
+// The engine asks a client once every ten seconds at most
+const BUSY_REFRESH_SECONDS = 10
+
+const title = answer.ok ? answer.data.transfer.name : 'Transfer'
+---
+
+<App title={title}>
+	<WatchStream topics={[topic]} />
+	{
+		/* With scripts off nothing fills the page in once the client may be asked again, so the
+		browser asks for it anew after the engine's poll interval */
+		busy && (
+			<noscript>
+				<meta http-equiv="refresh" content={String(BUSY_REFRESH_SECONDS)} />
+			</noscript>
+		)
+	}
+	<div class="flex flex-col gap-1">
+		<a href="/downloads" class="text-sm text-muted-foreground hover:underline">
+			← Downloads
+		</a>
+		<h1 class="text-2xl font-semibold tracking-tight break-words" data-transfer-name>
+			{title}
+		</h1>
+	</div>
+	<Live topic={[topic, 'downloads.clients']} src={transferHref(client, id)}>
+		<TransferView answer={answer} gone={gone} busy={busy} />
+	</Live>
+	<TransferView slot="fragment" answer={answer} gone={gone} busy={busy} />
+</App>
