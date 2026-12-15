@@ -26,7 +26,7 @@ const SUMMARY_THREADS: usize = 2;
 pub fn registrar() -> Result<Registrar, RegisterError> {
 	let mut registrar = Registrar::new();
 
-	registrar.register(octarr_healer::Healer)?;
+	registrar.register(octarr_healer::Healer::from_process())?;
 	registrar.register(octarr_downloads::Downloads::default())?;
 
 	Ok(registrar)
@@ -73,6 +73,11 @@ impl Mounted {
 				registry: Arc::clone(&self.apps),
 				services: self.services.clone(),
 			})))
+	}
+
+	/// The routes the services open to callers without a session or a token, for the gate.
+	pub fn open_routes(&self) -> Vec<octarr_core::service::OpenPattern> {
+		self.services.open_routes()
 	}
 
 	/// Where a page of a service that is off leads.

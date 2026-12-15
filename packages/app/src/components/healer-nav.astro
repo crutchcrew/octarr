@@ -1,0 +1,26 @@
+---
+interface Props {
+	/* The page it is on. */
+	here: 'overview' | 'library' | 'queue'
+}
+
+const { here } = Astro.props
+
+const pages = [
+	{ id: 'overview', label: 'Overview', path: '/healer/' },
+	{ id: 'library', label: 'Library', path: '/healer/library' },
+	{ id: 'queue', label: 'Queue', path: '/healer/queue' },
+] as const
+---
+
+<nav aria-label="Healer" class="flex gap-1 border-b border-border text-sm">
+	{pages.map((page) => (
+		<a
+			href={page.path}
+			aria-current={page.id === here ? 'page' : undefined}
+			class="-mb-px border-b-2 border-transparent px-3 py-2 text-muted-foreground hover:text-foreground aria-[current=page]:border-accent aria-[current=page]:text-foreground"
+		>
+			{page.label}
+		</a>
+	))}
+</nav>

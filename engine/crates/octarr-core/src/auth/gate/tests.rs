@@ -585,6 +585,45 @@ async fn a_body_that_says_it_is_too_large_is_refused_first() {
 	assert_eq!(fits.status, StatusCode::OK);
 }
 
+// ── Routes a service opened ──
+
+#[tokio::test(start_paused = true)]
+async fn an_open_route_passes_its_one_method_to_its_exact_path_and_nothing_else() {
+	let (site, token) = set_up().await;
+	let pattern =
+		crate::service::OpenPattern::new(http::Method::POST, "/api/v1/healer/webhooks/{app}");
+	assert!(site.bench.auth.open_routes(pattern.into_iter().collect()));
+
+	// No session, no token and a foreign origin: the route checks its own credential, and is
+	// told of no user even when a session cookie came along
+	for request in [
+		Request::post("/api/v1/healer/webhooks/sonarr").header("host", HOST),
+		Request::post("/api/v1/healer/webhooks/sonarr")
+			.header("host", HOST)
+			.header("origin", "https://evil.example")
+			.header("cookie", session_cookie(&token)),
+	] {
+		let answer = site.send(request).await;
+		assert_eq!(answer.status, StatusCode::OK, "{answer:?}");
+		assert_eq!(user(&answer), None);
+	}
+
+	// Any other method, a path below it, an empty or escaped segment: the gate's usual rules
+	for request in [
+		get("/api/v1/healer/webhooks/sonarr"),
+		Request::put("/api/v1/healer/webhooks/sonarr").header("host", HOST),
+		Request::post("/api/v1/healer/webhooks/sonarr/extra").header("host", HOST),
+		Request::post("/api/v1/healer/webhooks/sonarr/").header("host", HOST),
+		Request::post("/api/v1/healer/webhooks/").header("host", HOST),
+		Request::post("/api/v1/healer/webhooks/a%2Fb").header("host", HOST),
+		Request::post("/api/v1/healer/overview").header("host", HOST),
+	] {
+		let answer = site.send(request).await;
+		assert_ne!(answer.status, StatusCode::OK, "{answer:?}");
+		assert_eq!(answer.seen(), None, "{answer:?}");
+	}
+}
+
 // ── What a cache may keep ──
 
 #[tokio::test(start_paused = true)]

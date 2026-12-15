@@ -13,7 +13,9 @@ use crate::state::{
 };
 
 /// An app or a part of the platform an item depends on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+	Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Service {
 	/// The media manager for series.
 	Sonarr,
@@ -135,6 +137,9 @@ pub struct IndexerStatus {
 	/// Since when healer has seen it backed off by the indexer manager, in the spell that still
 	/// lasts.
 	pub backed_off_since: Option<Timestamp>,
+	/// Whether its status stands in from an older read because its own indexer manager's read
+	/// failed. Such a row says nothing of a recovery, whoever else answered.
+	pub stale: bool,
 }
 
 /// A season of a tracked series, for coverage.
@@ -199,6 +204,9 @@ pub struct SystemSnapshot {
 	pub slots: Option<Slots>,
 	/// The indexers.
 	pub indexers: Vec<IndexerStatus>,
+	/// Whether some indexer manager's indexers or statuses did not come in full with this pass,
+	/// so the rows are not the whole set and nothing can be said of all of them.
+	pub indexers_unread: bool,
 	/// Whether the challenge proxy reports itself healthy.
 	pub challenge_proxy_healthy: Fact<bool>,
 	/// Whether each media manager has a recycle bin set.

@@ -496,6 +496,7 @@ async fn the_services_follow_the_config_directory_without_a_restart() {
 			("SONARR_API_KEY", "sonarr-key-1"),
 			("QBITTORRENT_API_KEY", "qbittorrent-key-1"),
 			("LATER_API_KEY", "later-key-1"),
+			("OCTARR_HEALER_WEBHOOK_SECRET", WEBHOOK_SECRET),
 		],
 	);
 	engine.until_ready().await;
@@ -536,7 +537,7 @@ async fn the_services_follow_the_config_directory_without_a_restart() {
 	assert_eq!(apps["apps"][0]["name"], "sonarr");
 	assert_eq!(apps["apps"][0]["health"]["reachable"], true, "{apps}");
 	assert_eq!(apps["apps"][0]["usedBy"], json!(["Healer"]));
-	assert_eq!(apps["apps"][1]["usedBy"], json!(["Downloads"]));
+	assert_eq!(apps["apps"][1]["usedBy"], json!(["Healer", "Downloads"]));
 	assert_eq!(apps["missing"], json!([]));
 	let metrics = engine.metrics().await;
 	assert!(
@@ -546,6 +547,7 @@ async fn the_services_follow_the_config_directory_without_a_restart() {
 	assert!(metrics.contains("octarr_service_enabled{service=\"downloads\"} 1\n"));
 
 	the_web_process_got_no_key(&engine).await;
+	a_webhook_needs_its_secret_and_nothing_else(&engine).await;
 	the_download_client_goes(&engine).await;
 	a_version_with_a_problem_is_turned_down(&engine).await;
 
@@ -563,6 +565,96 @@ async fn the_services_follow_the_config_directory_without_a_restart() {
 	let (status, _, _) = engine.get("/api/v1/downloads/status").await;
 	assert_eq!(status, StatusCode::OK);
 	assert_eq!(engine.output().matches("[engine] listening on").count(), 1);
+}
+
+/// The secret an app's webhook carries in these tests.
+const WEBHOOK_SECRET: &str = "an-invented-webhook-secret-for-the-front-door";
+
+/// A webhook through the public front door, as an app sends it: its secret in its header, and
+/// no session or token.
+async fn a_webhook_needs_its_secret_and_nothing_else(engine: &Engine) {
+	let post =
+		|path: &str| Request::post(engine.url(path)).header("content-type", "application/json");
+	let grab = r#"{"eventType":"Grab"}"#.to_owned();
+
+	let (taken, _, answer) = send(
+		post("/api/v1/healer/webhooks/sonarr").header("x-octarr-webhook-secret", WEBHOOK_SECRET),
+		grab.clone(),
+	)
+	.await;
+	assert_eq!(taken, StatusCode::ACCEPTED, "{answer}");
+	assert_eq!(answer, r#"{"refresh":true}"#);
+
+	// A token the gate would refuse is not looked at: the webhook's secret is what counts
+	let (with_token, _, _) = send(
+		post("/api/v1/healer/webhooks/sonarr")
+			.header("x-octarr-webhook-secret", WEBHOOK_SECRET)
+			.header("authorization", "Bearer act:a1.not-a-token")
+			.header("origin", "https://elsewhere.invalid"),
+		grab.clone(),
+	)
+	.await;
+	assert_eq!(with_token, StatusCode::ACCEPTED);
+
+	let (wrong, _, _) = send(
+		post("/api/v1/healer/webhooks/sonarr").header("x-octarr-webhook-secret", "not-it"),
+		grab.clone(),
+	)
+	.await;
+	let (none, _, _) = send(post("/api/v1/healer/webhooks/sonarr"), grab.clone()).await;
+	let (unknown, _, _) = send(
+		post("/api/v1/healer/webhooks/nobody").header("x-octarr-webhook-secret", WEBHOOK_SECRET),
+		grab.clone(),
+	)
+	.await;
+	let (large, _, _) = send(
+		post("/api/v1/healer/webhooks/sonarr").header("x-octarr-webhook-secret", WEBHOOK_SECRET),
+		" ".repeat(64 * 1024 + 1),
+	)
+	.await;
+	assert_eq!(
+		(wrong, none, unknown, large),
+		(
+			StatusCode::UNAUTHORIZED,
+			StatusCode::UNAUTHORIZED,
+			StatusCode::NOT_FOUND,
+			StatusCode::PAYLOAD_TOO_LARGE,
+		)
+	);
+
+	// The gate opens a post to one app's webhook and nothing else: another method, a path
+	// below it or another route of the healer meets the gate's usual rules. A read wants a
+	// session; a post from no page of the site is refused before that
+	for (request, refused, said) in [
+		(
+			Request::get(engine.url("/api/v1/healer/overview")),
+			StatusCode::UNAUTHORIZED,
+			"signed out",
+		),
+		(
+			Request::get(engine.url("/api/v1/healer/webhooks/sonarr")),
+			StatusCode::UNAUTHORIZED,
+			"signed out",
+		),
+		(
+			post("/api/v1/healer/webhooks/sonarr/extra"),
+			StatusCode::FORBIDDEN,
+			"Cross-site request refused",
+		),
+		(
+			post("/api/v1/healer/webhooks/sonarr/"),
+			StatusCode::FORBIDDEN,
+			"Cross-site request refused",
+		),
+	] {
+		let (status, _, body) = send(
+			request.header("x-octarr-webhook-secret", WEBHOOK_SECRET),
+			grab.clone(),
+		)
+		.await;
+		assert_eq!(status, refused, "{body}");
+		assert!(body.contains(said), "{body}");
+	}
 }
 
 /// The web process got neither key, nor one no file names yet, and what a runtime needs.

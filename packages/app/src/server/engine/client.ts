@@ -17,6 +17,9 @@ import type { ServicesAnswer } from './api/core-services'
 import type { DownloadsStatus } from './api/downloads-status'
 import type { TransferAnswer } from './api/downloads-transfer'
 import type { TransfersAnswer } from './api/downloads-transfers'
+import type { LibraryAnswer } from './api/healer-library'
+import type { OverviewAnswer } from './api/healer-overview'
+import type { QueueAnswer } from './api/healer-queue'
 import type { HealerStatus } from './api/healer-status'
 
 /** An answer of the engine's API, or why there is none. */
@@ -47,6 +50,12 @@ export interface EngineApi {
 	/** The configuration that runs, and the last version that was turned down. */
 	config: (request: Request) => Promise<Answer<ConfigAnswer>>
 	healerStatus: (request: Request) => Promise<Answer<HealerStatus>>
+	/** What the healer's last pass found: its numbers, the open incidents, the apps it read. */
+	healerOverview: (request: Request) => Promise<Answer<OverviewAnswer>>
+	/** Every series with its seasons, and every movie, as the last pass left them. */
+	healerLibrary: (request: Request) => Promise<Answer<LibraryAnswer>>
+	/** Every queue row with the transfer it is joined to, or why it has none. */
+	healerQueue: (request: Request) => Promise<Answer<QueueAnswer>>
 	downloadsStatus: (request: Request) => Promise<Answer<DownloadsStatus>>
 	/** One page of every download client's transfers, and every client's panel. */
 	downloadsTransfers: (request: Request, query: URLSearchParams) => Promise<Answer<TransfersAnswer>>
@@ -110,6 +119,9 @@ export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): 
 		apps: async (request) => get(request, 'core/apps'),
 		config: async (request) => get(request, 'core/config'),
 		healerStatus: async (request) => get(request, 'healer/status'),
+		healerOverview: async (request) => get(request, 'healer/overview'),
+		healerLibrary: async (request) => get(request, 'healer/library'),
+		healerQueue: async (request) => get(request, 'healer/queue'),
 		downloadsStatus: async (request) => get(request, 'downloads/status'),
 		downloadsTransfers: async (request, query) => {
 			const search = query.toString()

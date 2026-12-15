@@ -80,7 +80,9 @@ pub enum ItemKind {
 /// Which item an observation is about, by the ids its own app gives it.
 ///
 /// The order groups the episodes of a series together, which a per-series report can lean on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+	Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum ItemKey {
 	/// An episode, by the series id and the episode id.
 	Episode {

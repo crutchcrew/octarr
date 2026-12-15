@@ -20,6 +20,8 @@ use tower::ServiceExt as _;
 
 use super::*;
 
+mod replay;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const KEY: &str = "healer-test-key";
@@ -64,7 +66,7 @@ impl Rig {
 		let dir = Scratch::new(name)?;
 		let db = Database::open(dir.0.join("octarr.db"), DbOptions::default()).await?;
 		let mut registrar = Registrar::new();
-		registrar.register(Healer)?;
+		registrar.register(Healer::default())?;
 		db.migrate(&registrar.migrations()).await?;
 		let registry = Registry::new();
 		let (services, jobs) = registrar.mount(&Head {

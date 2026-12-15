@@ -10,6 +10,10 @@
 //! - `/internal/…` exists only for a request that carries the per-boot secret: anything else gets
 //!   404. With the secret, what the web process passes along is believed (the client's address,
 //!   its user agent, the scheme, its cookies), because the engine is who told it.
+//! - A route a service opened ([`crate::service::Service::open_routes`]), its one method to its
+//!   exact path, is passed on without a
+//!   session, a token or an origin check, and with its cookies and `Authorization` header taken
+//!   off: the route checks its own credential.
 //! - Under `/api/v1/` a request with an `Authorization` header is judged by its API token alone
 //!   ([`super::bearer`]). Anywhere else that header opens nothing.
 //! - A request that changes something and did not come from octarr's own pages is refused (403).
@@ -372,6 +376,16 @@ fn declared_length(headers: &HeaderMap) -> Option<u64> {
 		.ok()
 }
 
+/// A request to a path a service opened, passed on without the credentials it brought.
+async fn open(auth: &Auth, peer: Peer, mut request: Request, next: Next) -> Response<Body> {
+	request.headers_mut().remove(header::AUTHORIZATION);
+	request.headers_mut().remove(header::COOKIE);
+	let client = auth.client_of(peer, request.headers());
+	request.extensions_mut().insert(client);
+
+	next.run(request).await
+}
+
 /// The gate itself, for `axum::middleware::from_fn_with_state` over the routes behind it.
 pub async fn gate(State(auth): State<Auth>, mut request: Request, next: Next) -> Response<Body> {
 	// 1. How the path is written. Every rule below goes by it, and the web process routes by what
@@ -390,6 +404,12 @@ pub async fn gate(State(auth): State<Auth>, mut request: Request, next: Next) ->
 
 	if is_internal(&path) {
 		return private(RouteClass::AUTH.on(internal(&auth, peer, request, next).await));
+	}
+
+	// A path a service opened checks its own credential: no session, token or origin is asked
+	// for, and none is passed on. A cookie or a token sent along opens nothing there
+	if auth.is_open(request.method(), &path) {
+		return private(RouteClass::API.on(open(&auth, peer, request, next).await));
 	}
 
 	// A script with an API token, judged by the token alone ([`super::bearer`])

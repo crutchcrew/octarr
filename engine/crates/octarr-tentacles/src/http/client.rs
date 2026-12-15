@@ -13,7 +13,7 @@ use reqwest::{Method, StatusCode, Url, multipart};
 use serde::de::DeserializeOwned;
 use tokio::time::timeout_at;
 
-use super::audit::{Audit, Class, Outcome};
+use super::audit::{Audit, Class, Outcome, Traffic};
 use super::{Error, Secret, decode, gate, secret};
 use crate::Instant;
 use crate::breaker::{Breaker, BreakerConfig, Signal};
@@ -580,6 +580,12 @@ impl Client {
 		&self.inner.id
 	}
 
+	/// What this tentacle has sent so far, by the connector's audit.
+	#[must_use]
+	pub fn traffic(&self) -> Traffic {
+		self.inner.audit.snapshot().traffic_of(&self.inner.id)
+	}
+
 	/// The tentacle's breaker.
 	#[must_use]
 	pub fn breaker(&self) -> &Breaker {
@@ -647,6 +653,14 @@ impl Client {
 				"only a notification channel sends a notification",
 			));
 		}
+
+		// A paced caller's request waits its turn; one whose turn would come too late is not
+		// sent, and says nothing about the app
+		let Some(per_request) = super::pace::admit(&inner.id).await else {
+			flight.outcome = Outcome::Expired;
+			return Err(Error::Timeout);
+		};
+		let deadline = per_request.map_or(deadline, |most| deadline.min(Instant::now() + most));
 
 		let admission = match inner.breaker.admit() {
 			Ok(admission) => admission,

@@ -3362,7 +3362,24 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 		[
 			"api_tokens",
 			"downloads_heartbeat",
+			"healer_apps",
+			"healer_download_files",
+			"healer_episodes",
+			"healer_files",
 			"healer_heartbeat",
+			"healer_incidents",
+			"healer_items",
+			"healer_movies",
+			"healer_passes",
+			"healer_queue",
+			"healer_seasons",
+			"healer_series",
+			"healer_settings_snapshots",
+			"healer_transfers",
+			"healer_unknown_messages",
+			"healer_wanted",
+			"healer_wanted_lists",
+			"healer_webhooks",
 			"job_leases",
 			"job_runs",
 			"passkey_challenges",
@@ -3378,11 +3395,12 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 		&[
 			&format!(
 				"[engine] database {} open, migrations applied: core 0001_init, core 0002_auth, \
-				 core 0003_api_tokens, healer 0001_heartbeat, downloads 0001_heartbeat\n",
+				 core 0003_api_tokens, healer 0001_heartbeat, healer 0002_observe, downloads \
+				 0001_heartbeat\n",
 				database.display()
 			),
 			"[engine] jobs scheduled: core/apps-health, core/db-maintenance, core/job-runs-prune, \
-			 core/sessions-sweep, downloads/heartbeat, healer/heartbeat\n",
+			 core/sessions-sweep, downloads/heartbeat, healer/heartbeat, healer/reconcile\n",
 			"fake-child: listening on ",
 		],
 	);

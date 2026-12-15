@@ -1355,6 +1355,10 @@ impl Tentacle for Broken {
 		self.inner.id()
 	}
 
+	fn traffic(&self) -> crate::http::Traffic {
+		Tentacle::traffic(&self.inner)
+	}
+
 	fn health(&self) -> Health {
 		self.inner.health()
 	}
@@ -1488,5 +1492,29 @@ async fn the_conformance_suite_fails_an_adapter_that_sends_what_it_refuses() -> 
 	let failed = failed_by(Flaw::SendsWhatItRefuses).await?;
 
 	assert_eq!(failed, ["add by NZB follows the capability"]);
+	Ok(())
+}
+
+#[tokio::test]
+async fn the_traffic_counts_each_read_and_each_write_it_sent() -> TestResult {
+	let rig = Rig::start().await?;
+	let client = rig.client(Options {
+		transfers_ttl: Duration::ZERO,
+		..Options::default()
+	})?;
+	let before = client.traffic();
+
+	client.list(far()).await?;
+	client.pause(&rig.permit, &id(1), far()).await?;
+	let after = client.traffic();
+
+	let sent = rig.mock.requests();
+	let writes = u64::try_from(rig.mock.writes().len())?;
+	assert_eq!(writes, 1);
+	assert_eq!(after.writes - before.writes, writes);
+	assert_eq!(
+		after.reads - before.reads + after.writes - before.writes,
+		u64::try_from(sent.len())?
+	);
 	Ok(())
 }

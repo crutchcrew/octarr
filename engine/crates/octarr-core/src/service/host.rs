@@ -19,6 +19,7 @@ use tokio::time::Instant;
 
 use super::context::{Context, Live, Runtime, pinned};
 use super::isolate::{Failure, isolated};
+use super::open::OpenPattern;
 use super::{
 	API_PREFIX, APPS_PAGE, MountError, NavEntry, Needs, Off, Service, ServiceError,
 	ServiceErrorCode, State, Summary, SummaryError,
@@ -625,6 +626,25 @@ impl Services {
 		slot.state()
 			.off()
 			.map(|off| format!("{APPS_PAGE}?{}", off.query(first)))
+	}
+
+	/// The routes the services open to callers without a session or a token
+	/// ([`Service::open_routes`]), whole: `POST /api/v1/<id>/webhooks/{app}`. One whose path is
+	/// not a pattern ([`OpenPattern::new`]) is left out.
+	#[must_use]
+	pub fn open_routes(&self) -> Vec<OpenPattern> {
+		self.shared
+			.slots
+			.iter()
+			.flat_map(|slot| {
+				slot.service.open_routes().iter().filter_map(|route| {
+					OpenPattern::new(
+						route.method.clone(),
+						&format!("{API_PREFIX}/{}{}", slot.id(), route.path),
+					)
+				})
+			})
+			.collect()
 	}
 
 	/// Every service's API, each under `/api/v1/<id>`: its own routes behind a guard that

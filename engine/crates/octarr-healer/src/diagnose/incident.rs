@@ -21,7 +21,9 @@ use super::shadow::{ActionClass, Adjust, Context, ShadowProposal, propose};
 ///
 /// Every key but the first five is tied to one cause, so two causes on the same scope are two
 /// incidents.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+	Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum IncidentKey {
 	/// The storage behind the library looks wrong: safe mode (`F-L1`).
 	SafeMode,
@@ -164,7 +166,9 @@ impl fmt::Display for IncidentKey {
 }
 
 /// Where an incident stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+	Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum IncidentState {
 	/// Seen, and nothing is under way about it.
 	Open,
@@ -209,7 +213,9 @@ impl fmt::Display for IncidentState {
 }
 
 /// When the owner hears about an incident.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+	Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Priority {
 	/// At once: a decision, anything a human must do, safe mode, an unexplained item.
 	Immediate,
@@ -272,7 +278,7 @@ impl IncidentDraft {
 }
 
 /// An incident on record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Incident {
 	/// What groups it.
 	pub key: IncidentKey,

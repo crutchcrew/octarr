@@ -10,9 +10,12 @@ use std::fmt;
 use crate::state::Timestamp;
 
 /// One field a diagnosis rests on, as it was read.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+	Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct Evidence {
-	field: &'static str,
+	#[serde(deserialize_with = "super::interned::name")]
+	field: super::interned::Name,
 	value: String,
 }
 

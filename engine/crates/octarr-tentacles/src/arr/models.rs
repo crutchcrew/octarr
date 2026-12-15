@@ -325,3 +325,31 @@ pub(super) struct PageEnvelope<T> {
 	#[serde(default = "Vec::new", deserialize_with = "or_default")]
 	pub records: Vec<T>,
 }
+
+/// A folder the app files its library under. `RootFolderResource` in the API.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RootFolder {
+	/// The app's id of the folder.
+	pub id: i64,
+	/// Its path, as the app sees it.
+	#[serde(default)]
+	pub path: Option<String>,
+	/// Whether the app can reach it.
+	#[serde(default)]
+	pub accessible: bool,
+	/// The free space on it, in bytes.
+	#[serde(default)]
+	pub free_space: Option<i64>,
+}
+
+/// A label the app attaches to records. `TagResource` in the API.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tag {
+	/// The app's id of the tag.
+	pub id: i64,
+	/// Its label.
+	#[serde(default)]
+	pub label: Option<String>,
+}

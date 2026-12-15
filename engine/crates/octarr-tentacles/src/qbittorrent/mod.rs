@@ -218,6 +218,10 @@ impl Tentacle for QBittorrent {
 		self.base.id()
 	}
 
+	fn traffic(&self) -> crate::http::Traffic {
+		self.base.traffic()
+	}
+
 	fn health(&self) -> Health {
 		self.base.health()
 	}

@@ -116,6 +116,7 @@
 mod context;
 mod host;
 mod isolate;
+mod open;
 #[cfg(test)]
 mod tests;
 
@@ -138,6 +139,7 @@ pub use self::host::{
 	Head, RegisterError, Registrar, ServiceInfo, ServiceSummary, Services, SummaryOutcome,
 	SummaryThreads, Unavailable, json,
 };
+pub use self::open::{OpenPattern, OpenRoute};
 
 /// A boxed future, so [`Service`] can be used as a `dyn` object.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -180,6 +182,15 @@ pub trait Service: Send + Sync + 'static {
 	/// When the service cannot be set up, such as a metric that cannot be registered. The engine
 	/// does not start then.
 	fn routes(&self, context: &Context) -> Result<Router, MountError>;
+
+	/// Routes under `/api/v1/<id>` that the gate lets through without a session or an API
+	/// token, each one method and one exact path: `POST /webhooks/{app}` opens
+	/// `POST /api/v1/<id>/webhooks/<app>` and nothing else, no other method and no path below
+	/// it. The gate still holds them to its path and body rules, and to nothing else: a route
+	/// there must check its own credential, such as a shared secret. None by default.
+	fn open_routes(&self) -> &'static [OpenRoute] {
+		&[]
+	}
 
 	/// The service's jobs, each with the service's id as its owner ([`Context::job`]). Called
 	/// once, at boot. The runner runs them only while the service is on.

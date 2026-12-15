@@ -235,6 +235,8 @@ struct Inner {
 	token_touches: tokens::Touches,
 	/// Once an account exists it stays that way, so the answer is only looked up until then.
 	account_exists: AtomicBool,
+	/// The paths services open to callers without a session or a token, set once at boot.
+	open: std::sync::OnceLock<Vec<crate::service::OpenPattern>>,
 }
 
 /// Accounts, sessions and passkeys over the engine's database. Clone it freely.
@@ -274,12 +276,29 @@ impl Auth {
 				token_attempts: Attempts::default(),
 				token_touches: tokens::Touches::default(),
 				account_exists: AtomicBool::new(false),
+				open: std::sync::OnceLock::new(),
 			}),
 		})
 	}
 
 	fn now(&self) -> i64 {
 		(self.inner.clock)()
+	}
+
+	/// Opens `routes` to callers without a session or a token ([`gate`]), as
+	/// [`crate::service::Services::open_routes`] gives them. Set once, at boot; a second call
+	/// changes nothing and says so.
+	#[must_use]
+	pub fn open_routes(&self, routes: Vec<crate::service::OpenPattern>) -> bool {
+		self.inner.open.set(routes).is_ok()
+	}
+
+	/// Whether a request of `method` to `path` is exactly one of the open routes.
+	pub(crate) fn is_open(&self, method: &http::Method, path: &str) -> bool {
+		self.inner
+			.open
+			.get()
+			.is_some_and(|open| open.iter().any(|route| route.matches(method, path)))
 	}
 
 	fn db(&self) -> &Database {

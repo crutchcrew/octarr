@@ -176,6 +176,14 @@ pub struct AuditRow {
 	pub slowest: Duration,
 }
 
+/// The requests one tentacle sent: its reads and its writes, whatever came back. A page of a
+/// list is a request, and so is a list read again because it moved while it was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct Traffic {
+	pub reads: u64,
+	pub writes: u64,
+}
+
 /// The counters at one moment.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct AuditSnapshot {
@@ -184,6 +192,19 @@ pub struct AuditSnapshot {
 }
 
 impl AuditSnapshot {
+	/// What the tentacle `id` sent.
+	#[must_use]
+	pub fn traffic_of(&self, id: &TentacleId) -> Traffic {
+		let sent = |class: Class| {
+			self.count(|row| row.tentacle == *id && row.class == class && row.outcome.sent())
+		};
+
+		Traffic {
+			reads: sent(Class::Read),
+			writes: sent(Class::Write),
+		}
+	}
+
 	/// How many writes left octarr, whatever came back. A write the breaker blocked is not one.
 	#[must_use]
 	pub fn writes_sent(&self) -> u64 {

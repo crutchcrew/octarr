@@ -1,10 +1,12 @@
-//! The healer as a service of the head: what it needs, its table, its route, its job, its page
-//! and what it says on Home. The work of healing grows on this; for now the service proves the
-//! contract end to end with reads alone.
+//! The healer as a service of the head: what it needs, its tables, its routes, its jobs, its page
+//! and what it says on Home. It observes and explains; it sends no write to any app.
 
+mod reconcile;
 #[cfg(test)]
 mod tests;
 
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
@@ -17,27 +19,224 @@ use octarr_core::db::{DbError, MigrationSet, ServiceDatabase};
 use octarr_core::jobs::{Job, JobError};
 use octarr_core::metrics::Counter;
 use octarr_core::service::{
-	BoxFuture, Context, MountError, NavEntry, Needs, Service, Summary, SummaryError, SummaryStatus,
-	json,
+	BoxFuture, Context, MountError, NavEntry, Needs, OpenRoute, Service, Summary, SummaryError,
+	SummaryStatus, json,
 };
 use octarr_tentacles::Instant;
 use octarr_tentacles::radarr::Radarr;
 use octarr_tentacles::sonarr::Sonarr;
 use serde::Serialize;
 
+use crate::metrics::Metrics;
+use crate::observe::inspect::DownloadFacts;
+use crate::observe::model::{Library, QueueRead};
+use crate::observe::pass::Memory;
+use crate::observe::read::ReadBudgets;
+use crate::settings::Settings;
+use crate::store;
+
+use self::reconcile::RECONCILE_EVERY;
+
 const ID: &str = "healer";
+
+/// The job that reads the apps and explains what it finds.
+pub const RECONCILE_JOB: &str = "reconcile";
 
 /// How often the heartbeat job runs.
 const HEARTBEAT_EVERY: Duration = Duration::from_mins(5);
 
 const MIGRATIONS: MigrationSet = MigrationSet::new(
 	ID,
-	&[octarr_core::migration!("migrations/0001_heartbeat.sql")],
+	&[
+		octarr_core::migration!("migrations/0001_heartbeat.sql"),
+		octarr_core::migration!("migrations/0002_observe.sql"),
+	],
 );
 
 /// The healer service.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Healer;
+#[derive(Debug, Clone, Default)]
+pub struct Healer {
+	shared: Arc<Shared>,
+}
+
+impl Healer {
+	/// The healer with `settings`.
+	#[must_use]
+	pub fn new(settings: Settings) -> Self {
+		Self {
+			shared: Arc::new(Shared {
+				settings,
+				..Shared::default()
+			}),
+		}
+	}
+
+	/// The healer with `settings` that gives each app `budgets` to answer, for a test that waits
+	/// out a timeout on the real clock: the mocks answer over real sockets, which a paused
+	/// clock would not wait for.
+	#[cfg(test)]
+	pub(crate) fn with_read_budgets(
+		settings: Settings,
+		budgets: ReadBudgets,
+		pacer: octarr_tentacles::http::pace::Pacer,
+	) -> Self {
+		Self {
+			shared: Arc::new(Shared {
+				settings,
+				read_budgets: budgets,
+				pacer: QueuePacer(pacer),
+				..Shared::default()
+			}),
+		}
+	}
+
+	/// The healer with the settings of the process's environment.
+	#[must_use]
+	pub fn from_process() -> Self {
+		Self::new(Settings::from_process())
+	}
+}
+
+/// What the passes hand on to each other, and what a webhook tells them.
+#[derive(Debug, Default)]
+pub struct Shared {
+	settings: Settings,
+	observed: Mutex<Observed>,
+	/// The apps a webhook named since their library was last read.
+	hints: Mutex<Hints>,
+	/// The webhook calls taken per app in the current window.
+	calls: Mutex<HashMap<String, (i64, u32)>>,
+	metrics: Mutex<Option<Arc<Metrics>>>,
+	read_budgets: ReadBudgets,
+	/// The windows every queue and client read is paced by, for the service's life.
+	pub(crate) pacer: QueuePacer,
+}
+
+/// The pacer of the queue and client reads: [`crate::service::reconcile::QUEUE_REQUESTS_PER_MINUTE`]
+/// to each source in any minute.
+#[derive(Debug, Clone)]
+pub(crate) struct QueuePacer(pub(crate) octarr_tentacles::http::pace::Pacer);
+
+impl Default for QueuePacer {
+	fn default() -> Self {
+		Self(octarr_tentacles::http::pace::Pacer::new(
+			usize::try_from(reconcile::QUEUE_REQUESTS_PER_MINUTE).unwrap_or(1),
+			reconcile::RECONCILE_EVERY,
+		))
+	}
+}
+
+/// What the last pass left for the next.
+#[derive(Debug, Default)]
+pub(crate) struct Observed {
+	/// The last full read of the libraries.
+	pub library: Option<Library>,
+	/// The clocks; `None` until read back from the database.
+	pub memory: Option<Memory>,
+	/// What each finished download held when it was looked at.
+	pub downloads: std::collections::HashMap<(String, String), DownloadFacts>,
+	/// The last read of the queues and the download clients.
+	pub queue: Option<QueueRead>,
+	/// How many requests that read sent, which sets when the next may run.
+	pub queue_cost: u64,
+}
+
+/// The webhooks' asks for a library read.
+#[derive(Debug, Default)]
+struct Hints {
+	/// The apps named and not read since.
+	pending: BTreeSet<String>,
+	/// When each app's library was last read on a webhook's ask.
+	read_at: HashMap<String, i64>,
+}
+
+/// How many webhook calls one app may make in [`WEBHOOK_WINDOW_MS`]. An app sends one per event;
+/// a flood is not one.
+pub const WEBHOOK_CALLS_PER_WINDOW: u32 = 20;
+
+/// The window [`WEBHOOK_CALLS_PER_WINDOW`] counts over: a minute.
+pub const WEBHOOK_WINDOW_MS: i64 = 60_000;
+
+/// The one route open without a session or a token: an app's webhook, posted.
+static OPEN_ROUTES: [OpenRoute; 1] = [OpenRoute {
+	method: axum::http::Method::POST,
+	path: "/webhooks/{app}",
+}];
+
+impl Shared {
+	pub(crate) const fn settings(&self) -> &Settings {
+		&self.settings
+	}
+
+	/// Asks a coming pass to read `app`'s library again.
+	pub(crate) fn hint(&self, app: &str) {
+		self.hints
+			.lock()
+			.unwrap_or_else(PoisonError::into_inner)
+			.pending
+			.insert(app.to_owned());
+	}
+
+	/// The apps whose library this pass reads on a webhook's ask: every app named whose last such
+	/// read is `cooldown` old. The others stay asked for. With `all`, a full read answers every
+	/// ask.
+	pub(crate) fn take_hints(&self, now: i64, cooldown: i64, all: bool) -> BTreeSet<String> {
+		let mut hints = self.hints.lock().unwrap_or_else(PoisonError::into_inner);
+		let hints = &mut *hints;
+		let due: BTreeSet<String> = hints
+			.pending
+			.iter()
+			.filter(|app| {
+				all || hints
+					.read_at
+					.get(*app)
+					.is_none_or(|last| now - last >= cooldown)
+			})
+			.cloned()
+			.collect();
+		for app in &due {
+			hints.pending.remove(app);
+			hints.read_at.insert(app.clone(), now);
+		}
+		due
+	}
+
+	/// Counts a webhook call of `app` at `now`; `false` once the app has used its window.
+	pub(crate) fn admit(&self, app: &str, now: i64) -> bool {
+		let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+		let (start, count) = calls.entry(app.to_owned()).or_insert((now, 0));
+		if now - *start >= WEBHOOK_WINDOW_MS {
+			*start = now;
+			*count = 0;
+		}
+		if *count >= WEBHOOK_CALLS_PER_WINDOW {
+			return false;
+		}
+		*count += 1;
+		true
+	}
+
+	/// What the last pass left; the next pass gives it back with [`Shared::keep`]. A pass that
+	/// never does (it timed out) leaves the next to start from the database.
+	pub(crate) fn take(&self) -> Observed {
+		std::mem::take(&mut *self.observed.lock().unwrap_or_else(PoisonError::into_inner))
+	}
+
+	pub(crate) fn keep(&self, observed: Observed) {
+		*self.observed.lock().unwrap_or_else(PoisonError::into_inner) = observed;
+	}
+
+	fn metrics(&self, context: &Context) -> Result<Arc<Metrics>, MountError> {
+		let mut slot = self.metrics.lock().unwrap_or_else(PoisonError::into_inner);
+		if let Some(metrics) = slot.as_ref() {
+			return Ok(Arc::clone(metrics));
+		}
+		let metrics = Arc::new(Metrics::register(context.metrics())?);
+		*slot = Some(Arc::clone(&metrics));
+
+		Ok(metrics)
+	}
+}
 
 /// What `GET /api/v1/healer/status` answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -116,9 +315,33 @@ async fn status(context: Context) -> Response {
 	}
 }
 
+/// What the last pass found; before the first, what each Sonarr and Radarr holds.
+async fn summarize(context: &Context, deadline: Instant) -> Result<Summary, SummaryError> {
+	let Some((pass, counts, series, movies)) = store::summary(context.db()).await? else {
+		return counted(context, deadline).await;
+	};
+	let attention = counts.overdue > 0 || counts.incidents_open > 0 || !pass.complete;
+	let status = if attention {
+		SummaryStatus::Attention
+	} else {
+		SummaryStatus::Ok
+	};
+	let headline = format!(
+		"Watching {series} series and {movies} movies: {} missing, {} overdue",
+		counts.missing, counts.overdue
+	);
+	let fact = |value: i64| usize::try_from(value).unwrap_or(0);
+
+	Ok(Summary::new(status, headline)
+		.fact("Missing", fact(counts.missing))
+		.fact("Overdue", fact(counts.overdue))
+		.fact("Not covered", fact(counts.not_covered))
+		.fact("Open incidents", fact(counts.incidents_open)))
+}
+
 /// Counts what each Sonarr and Radarr holds. One that does not answer makes the summary ask for
 /// attention, and the others still count.
-async fn summarize(context: &Context, deadline: Instant) -> Result<Summary, SummaryError> {
+async fn counted(context: &Context, deadline: Instant) -> Result<Summary, SummaryError> {
 	let apps = context.apps();
 	let mut series = 0;
 	let mut movies = 0;
@@ -185,9 +408,15 @@ impl Service for Healer {
 	fn needs(&self) -> Needs {
 		Needs::new().one_of([Kind::Sonarr, Kind::Radarr]).uses([
 			Kind::Prowlarr,
+			Kind::QBittorrent,
+			Kind::Transmission,
 			Kind::Seerr,
 			Kind::Jellyfin,
 			Kind::Bazarr,
+			// Watched for their health and counted in the request metrics
+			Kind::FlareSolverr,
+			Kind::Gluetun,
+			Kind::Ntfy,
 		])
 	}
 
@@ -199,9 +428,15 @@ impl Service for Healer {
 		vec![NavEntry::new("Healer", "/healer/", 10)]
 	}
 
+	fn open_routes(&self) -> &'static [OpenRoute] {
+		// The apps call their webhooks with the webhook's own secret, never a session or a token
+		&OPEN_ROUTES
+	}
+
 	fn routes(&self, context: &Context) -> Result<Router, MountError> {
+		let router = crate::web::routes(context, &self.shared);
 		let context = context.clone();
-		let router = Router::new().route("/status", get(move || status(context.clone())));
+		let router = router.route("/status", get(move || status(context.clone())));
 
 		// A route that panics, for the end-to-end suite to show that a panic stays with the
 		// service. A release build has no such route.
@@ -219,11 +454,37 @@ impl Service for Healer {
 			[],
 		)?;
 
-		Ok(vec![context.job(
-			"heartbeat",
-			HEARTBEAT_EVERY,
-			move |job| beat(db.clone(), beats.clone(), job.now_ms()),
-		)])
+		let metrics = self.shared.metrics(context)?;
+		{
+			// The request counts are the tentacles' audit's, read at every scrape
+			let metrics = Arc::clone(&metrics);
+			let context = context.clone();
+			context
+				.metrics()
+				.clone()
+				.collect_with(move || metrics.sent(|| crate::traffic::of(&context.apps())));
+		}
+		let reconcile = {
+			let context = context.clone();
+			let shared = Arc::clone(&self.shared);
+			move |job| {
+				reconcile::run(
+					context.clone(),
+					Arc::clone(&shared),
+					Arc::clone(&metrics),
+					job,
+				)
+			}
+		};
+
+		Ok(vec![
+			context.job("heartbeat", HEARTBEAT_EVERY, move |job| {
+				beat(db.clone(), beats.clone(), job.now_ms())
+			}),
+			context
+				.job(RECONCILE_JOB, RECONCILE_EVERY, reconcile)
+				.timeout(reconcile::TIMEOUT),
+		])
 	}
 
 	fn summary<'a>(

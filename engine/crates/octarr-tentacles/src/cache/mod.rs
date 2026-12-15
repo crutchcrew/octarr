@@ -480,13 +480,15 @@ where
 		// The load runs on its own task, under the gate of the caller that started it: what it
 		// sends counts against that caller's limit as a send of its own would
 		let gate = crate::http::gate::current();
+		// A load started for a paced caller sends its requests paced too
+		let pace = crate::http::pace::current();
 
 		tokio::spawn(crate::http::gate::within(gate, async move {
 			// The loader is called here, with `landing` in place and the slot unlocked: if it
 			// breaks, in the call or in its future, the load still ends with an error
 			let load = (inner.loader)(&key, deadline);
 			// The loader is asked to keep the deadline, and is held to it here
-			let result = timeout_at(deadline, load)
+			let result = crate::http::pace::carried(pace, timeout_at(deadline, load))
 				.await
 				.unwrap_or(Err(Error::Timeout));
 

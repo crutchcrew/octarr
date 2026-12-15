@@ -312,6 +312,11 @@ impl ServiceMetrics {
 		self.registry
 			.histogram(self.name(name), help, labels, buckets)
 	}
+
+	/// [`Registry::collect_with`]: `collector` runs before every render.
+	pub fn collect_with(&self, collector: impl Fn() + Send + Sync + 'static) {
+		self.registry.collect_with(collector);
+	}
 }
 
 /// A service's view of the job runner: its own jobs, by name.

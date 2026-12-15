@@ -36,10 +36,17 @@ pub struct SonarrState {
 	pub episodes: Vec<Value>,
 	/// The episode files of every series, as `EpisodeFileResource` values.
 	pub episode_files: Vec<Value>,
+	/// Episodes only `wanted/missing` lists, after the ones it finds among `episodes`: what a
+	/// library that changed between two reads shows.
+	pub wanted_only: Vec<Value>,
 	/// The queue, as `QueueResource` values.
 	pub queue: Vec<Value>,
 	/// The quality profiles, as `QualityProfileResource` values.
 	pub quality_profiles: Vec<Value>,
+	/// The root folders, as `RootFolderResource` values.
+	pub root_folders: Vec<Value>,
+	/// The tags, as `TagResource` values.
+	pub tags: Vec<Value>,
 	/// The commands, as `CommandResource` values.
 	pub commands: Vec<Value>,
 	/// How Sonarr handles files, as a `MediaManagementConfigResource` value.
@@ -75,7 +82,9 @@ impl SonarrState {
 			"title": "Another Example Show S01E02",
 			"messages": ["No files found are eligible for import"],
 		}]);
-		let mut failed = queue_item(4, None, None, "Unknown Example Release");
+		// A release title is whatever an indexer named it, markup included, so a page that shows
+		// one has to escape it
+		let mut failed = queue_item(4, None, None, "Unknown <i>Example</i> Release & Co");
 		failed["status"] = json!("failed");
 		failed["trackedDownloadStatus"] = json!("error");
 		failed["trackedDownloadState"] = json!("failedPending");
@@ -375,6 +384,8 @@ pub async fn start_on(listen: SocketAddr, state: SonarrState) -> io::Result<Mock
 		.route("/api/v3/queue", get(queue))
 		.route("/api/v3/wanted/missing", get(wanted_missing))
 		.route("/api/v3/qualityprofile", get(quality_profiles))
+		.route("/api/v3/rootfolder", get(root_folders))
+		.route("/api/v3/tag", get(tags))
 		.route("/api/v3/command", get(commands).post(start_command_route))
 		.route("/api/v3/command/{id}", get(one_command))
 		.route(
@@ -513,6 +524,7 @@ async fn wanted_missing(
 		.filter(|episode| {
 			(episode["monitored"] == json!(true) && series_monitored(episode)) == monitored
 		})
+		.chain(state.wanted_only.iter().filter(|_| monitored))
 		.cloned()
 		.collect();
 	let moved = moved(&mut state.moved, fault);
@@ -522,6 +534,14 @@ async fn wanted_missing(
 
 async fn quality_profiles(State(state): Shared) -> Json<Value> {
 	Json(Value::Array(lock(&state).quality_profiles.clone()))
+}
+
+async fn root_folders(State(state): Shared) -> Json<Value> {
+	Json(Value::Array(lock(&state).root_folders.clone()))
+}
+
+async fn tags(State(state): Shared) -> Json<Value> {
+	Json(Value::Array(lock(&state).tags.clone()))
 }
 
 async fn commands(State(state): Shared) -> Json<Value> {

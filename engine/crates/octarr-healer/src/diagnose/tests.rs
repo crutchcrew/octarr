@@ -266,6 +266,7 @@ fn system() -> SystemSnapshot {
 				disabled_until: None,
 				failing_since: None,
 				backed_off_since: None,
+				stale: false,
 			},
 			IndexerStatus {
 				id: 2,
@@ -273,8 +274,10 @@ fn system() -> SystemSnapshot {
 				disabled_until: None,
 				failing_since: None,
 				backed_off_since: None,
+				stale: false,
 			},
 		],
+		indexers_unread: false,
 		challenge_proxy_healthy: Known(true),
 		recycle_bins: vec![
 			(Service::Sonarr, Known(true)),
@@ -997,6 +1000,7 @@ fn indexers_are_one_incident_each_until_none_is_left() {
 			disabled_until: None,
 			failing_since: Some(ago(days(1))),
 			backed_off_since: None,
+			stale: false,
 		});
 		run_with(Vec::new(), system)
 	};
@@ -2854,6 +2858,55 @@ fn an_indexer_or_series_whose_row_is_gone_has_not_recovered() {
 			"{key}"
 		);
 	}
+}
+
+#[test]
+fn an_indexer_whose_own_manager_did_not_answer_has_not_recovered() {
+	// The first indexer manager answers and its indexer is well; the second backed its indexer
+	// off, then went down, so that row stands in from its last read
+	let mut backed_off = system();
+	backed_off.indexers[1].disabled_until = Some(later(hours(1)));
+	let opened = reconcile(&[], &run_with(Vec::new(), backed_off), T0);
+	assert!(state_of(&opened, &IncidentKey::Indexer { id: 2 }).is_some());
+	// The back-off the old row told of has run out by the next pass
+	let after = |stale: bool| {
+		let mut system = system();
+		system.indexers[1].disabled_until = Some(ago(minutes(1)));
+		system.indexers[1].stale = stale;
+		system.indexers_unread = stale;
+		reconcile(
+			&opened.incidents,
+			&run_with(Vec::new(), system),
+			later(minutes(5)),
+		)
+	};
+
+	let unread = after(true);
+	let read = after(false);
+
+	assert!(
+		state_of(&unread, &IncidentKey::Indexer { id: 2 })
+			.is_some_and(|state| state != IncidentState::Resolved)
+	);
+	assert_eq!(
+		state_of(&read, &IncidentKey::Indexer { id: 2 }),
+		Some(IncidentState::Resolved)
+	);
+}
+
+#[test]
+fn every_indexer_down_is_said_only_of_the_whole_set() {
+	let with = |unread: bool| {
+		let mut system = system();
+		system.indexers[0].failing_since = Some(ago(hours(1)));
+		system.indexers[1].failing_since = Some(ago(hours(1)));
+		system.indexers[1].stale = unread;
+		system.indexers_unread = unread;
+		keys(&run_with(Vec::new(), system))
+	};
+
+	assert_eq!(with(false), [IncidentKey::AllIndexers]);
+	assert!(!with(true).contains(&IncidentKey::AllIndexers));
 }
 
 // A stopgap acts for a group only once every item in it may.

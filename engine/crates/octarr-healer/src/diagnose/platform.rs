@@ -256,22 +256,25 @@ impl Platform {
 				cause: Cause::PermanentDelete,
 			} => up(*service) && self.recycle_bin(*service).is(true),
 			IncidentKey::Service { service, .. } => up(*service),
+			// One indexer read fresh and usable again is a recovery; a row from an older read
+			// is not, whichever indexer manager answered
 			IncidentKey::AllIndexers => {
 				up(Service::Prowlarr)
-					&& snapshot
-						.indexers
-						.iter()
-						.any(|indexer| indexer.enabled && !unavailable(indexer, self.now))
+					&& snapshot.indexers.iter().any(|indexer| {
+						!indexer.stale && indexer.enabled && !unavailable(indexer, self.now)
+					})
 			}
-			// The indexer's own row must say so: usable again, or turned off by the owner. A row
-			// that is missing says nothing.
+			// The indexer's own row must say so, read fresh from its own indexer manager: usable
+			// again, or turned off by the owner. A row that is missing or stale says nothing.
 			IncidentKey::Indexer { id } => {
 				up(Service::Prowlarr)
 					&& snapshot
 						.indexers
 						.iter()
 						.find(|indexer| indexer.id == *id)
-						.is_some_and(|indexer| !indexer.enabled || !unavailable(indexer, self.now))
+						.is_some_and(|indexer| {
+							!indexer.stale && (!indexer.enabled || !unavailable(indexer, self.now))
+						})
 			}
 			IncidentKey::Platform {
 				cause: Cause::DiskPressure,
@@ -542,7 +545,12 @@ fn indexers(
 		.iter()
 		.filter(|indexer| unavailable(indexer, now))
 		.collect();
-	if snapshot.complete && !down.is_empty() && down.len() == enabled.len() {
+	// All of them down is said only of the whole set, every indexer manager's read in full
+	if snapshot.complete
+		&& !snapshot.indexers_unread
+		&& !down.is_empty()
+		&& down.len() == enabled.len()
+	{
 		// The whole set has been down since the last of them went.
 		let all_down_since = down
 			.iter()

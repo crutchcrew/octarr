@@ -285,6 +285,12 @@ async fn run(config: Config) -> ExitCode {
 		),
 		config.web.port
 	));
+	// The gate passes what the services opened, such as a webhook, to the route that checks it
+	if !auth.open_routes(mounted.open_routes()) {
+		log::warn(format_args!(
+			"the open routes were already set; the first ones stand"
+		));
+	}
 	let mut serving = boot::serve(
 		listener,
 		Arc::clone(&config),

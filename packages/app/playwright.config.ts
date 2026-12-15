@@ -42,6 +42,15 @@ export const SERVICES = {
 	ports: { sonarr: Number(port) + 50, radarr: Number(port) + 51, qbittorrent: Number(port) + 52 },
 }
 
+/**
+ * What the healer spec's engine reads its apps from: the same mocks, in a config directory of
+ * its own, and the secret its webhook takes. The secret is made up for the suite.
+ */
+export const HEALER = {
+	dir: env.E2E_HEALER_DIR ?? '',
+	webhookSecret: 'e2e-healer-webhook-secret-7c3a9e',
+}
+
 /** One `[[apps]]` table of a config file, its key named by `variable`. */
 function declared(kind: string, url: string, variable: string): string {
 	return `[[apps]]\nkind = "${kind}"\nname = "${kind}"\nurl = "${url}"\nkey_env = "${variable}"\n`
@@ -73,6 +82,24 @@ if (SERVICES.dir === '') {
 	writeFileSync(
 		join(SERVICES.dir, 'config', 'torrents.toml'),
 		declared('qbittorrent', `http://127.0.0.1:${ports.qbittorrent}`, 'QBITTORRENT_API_KEY'),
+	)
+}
+
+// The healer reads every app the mocks serve, from a directory no other spec changes
+if (HEALER.dir === '') {
+	HEALER.dir = mkdtempSync(join(tmpdir(), 'octarr-e2e-healer-'))
+	env.E2E_HEALER_DIR = HEALER.dir
+
+	const { ports } = SERVICES
+
+	mkdirSync(join(HEALER.dir, 'config'))
+	writeFileSync(
+		join(HEALER.dir, 'config', 'apps.toml'),
+		[
+			declared('sonarr', `http://127.0.0.1:${ports.sonarr}`, 'SONARR_API_KEY'),
+			declared('radarr', `http://127.0.0.1:${ports.radarr}`, 'RADARR_API_KEY'),
+			declared('qbittorrent', `http://127.0.0.1:${ports.qbittorrent}`, 'QBITTORRENT_API_KEY'),
+		].join('\n'),
 	)
 }
 
@@ -226,7 +253,13 @@ const downloadMocks = {
 	port: DOWNLOADS.ports.transmission,
 } as const
 
-/** The mock apps, up before the engine that reads them. */
+const healer = server(8, {
+	OCTARR_CONFIG_DIR: join(HEALER.dir, 'config'),
+	OCTARR_HEALER_WEBHOOK_SECRET: HEALER.webhookSecret,
+	...SERVICES.keys,
+})
+
+/** The mock apps, up before the engines that read them. */
 const mocks = {
 	reuseExistingServer: false,
 	stdout: 'pipe',
@@ -284,6 +317,11 @@ export default defineConfig({
 			testMatch: 'downloads.spec.ts',
 			use: { ...devices['Desktop Chrome'], baseURL: downloads.origin },
 		},
+		{
+			name: 'healer',
+			testMatch: 'healer.spec.ts',
+			use: { ...devices['Desktop Chrome'], baseURL: healer.origin },
+		},
 	],
 	webServer: [
 		accounts.webServer,
@@ -296,5 +334,6 @@ export default defineConfig({
 		services.webServer,
 		downloadMocks,
 		downloads.webServer,
+		healer.webServer,
 	],
 })

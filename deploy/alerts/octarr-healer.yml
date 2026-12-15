@@ -1,0 +1,111 @@
+# Prometheus alert rules for octarr's healer. Load them with `rule_files` next to the scrape job
+# that reads octarr's /metrics. The rules expect that job to be named `octarr`; rename it here if
+# yours is not. Every rule speaks of one scrape target, by its `instance` and `job`.
+#
+# `promtool test rules octarr-healer.test.yml`, in this folder, checks them.
+groups:
+  - name: octarr-healer
+    rules:
+      # The healer reconciles every minute. Silence for a quarter of an hour means it stopped:
+      # ten minutes without a pass, held for five more.
+      - alert: OctarrHealerNotReconciling
+        expr: >-
+          time() - max by (instance, job) (octarr_healer_last_reconcile_timestamp_seconds{job="octarr"})
+          > 600
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: The healer has not finished a pass in {{ $value | humanizeDuration }}
+          description: >-
+            No reconcile pass finished recently. Check that the octarr engine runs, that the
+            healer is on, and the engine's log for why its job fails.
+
+      # The dead-man's other half, per target: a target that answers its scrape without the
+      # healer's series lost the healer, or it never finished a pass. A quarter of an hour, as
+      # above.
+      - alert: OctarrHealerMetricsMissing
+        expr: >-
+          max by (instance, job) (up{job="octarr"}) == 1
+          unless on (instance, job)
+          max by (instance, job) (octarr_healer_last_reconcile_timestamp_seconds{job="octarr"})
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: The healer's metrics are missing
+          description: >-
+            The target {{ $labels.instance }} answers its scrape without
+            octarr_healer_last_reconcile_timestamp_seconds. The healer is off, or has never
+            finished a pass.
+
+      # And when no target of the job is scraped at all, neither rule above can fire.
+      - alert: OctarrHealerTargetMissing
+        expr: absent_over_time(up{job="octarr"}[15m])
+        labels:
+          severity: critical
+        annotations:
+          summary: Prometheus scrapes no octarr target
+          description: >-
+            No scrape of the job octarr in a quarter of an hour. The engine is down, or the scrape
+            job is gone or renamed.
+
+      - alert: OctarrHealerUnexplainedItems
+        expr: octarr_healer_items_unexplained > 0
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $value }} overdue items have no known cause'
+          description: >-
+            Items have been past their time budget for hours and no detector explains them. The
+            healer's Overview lists them with what it saw.
+
+      - alert: OctarrHealerUnknownMessages
+        expr: increase(octarr_healer_unknown_messages_total[1h]) > 0
+        for: 1h
+        labels:
+          severity: info
+        annotations:
+          summary: The apps say things the healer does not know ({{ $labels.source }})
+          description: >-
+            Messages the dictionary does not know kept arriving for an hour. An app update may
+            have changed its wording; the healer's Overview names them.
+
+      - alert: OctarrHealerReconcileFailing
+        expr: increase(octarr_healer_reconcile_runs_total{result="failed"}[30m]) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: The healer's passes are failing ({{ $labels.pass }})
+          description: >-
+            Passes ran but could not be saved. The engine's log says why; the database may be
+            full or locked.
+
+      # Full and queue passes together: a pass of either kind that ran on a partial read counts.
+      - alert: OctarrHealerAppsNotAnswering
+        expr: >-
+          sum by (instance, job) (
+            increase(octarr_healer_reconcile_runs_total{job="octarr", result="partial"}[30m])
+          ) >= 25
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Some app has not answered the healer for half an hour
+          description: >-
+            Most passes ran on a partial read. The healer's Overview shows which app and how it
+            failed, and opens an incident for it.
+
+      # The healer observes and never writes, and nothing else in octarr writes yet. The series
+      # is the tentacles' own audit of writes sent to each app: any increase is a defect.
+      - alert: OctarrHealerWrote
+        expr: increase(octarr_healer_tentacle_writes_total{job="octarr"}[1h]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: A write reached {{ $labels.app }} through octarr's tentacles
+          description: >-
+            The tentacles' audit counted a write to the app. The healer is read-only and should
+            never write. Stop the engine and report this.

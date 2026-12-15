@@ -7,7 +7,7 @@ use serde::{Serialize, Serializer};
 
 use crate::breaker::BreakerSnapshot;
 use crate::contract::{Contract, ContractProbe, ContractStatus};
-use crate::http::{Client, Connector, ErrorClass, Settings};
+use crate::http::{Client, Connector, ErrorClass, Settings, Traffic};
 use crate::{BoxFuture, Instant};
 
 /// The app a tentacle reaches into. The head defines it, because the configuration and the
@@ -87,6 +87,9 @@ pub trait Tentacle: Send + Sync {
 	/// The health as it stands, without a request.
 	fn health(&self) -> Health;
 
+	/// The requests it has sent so far, reads and writes, by the connector's audit.
+	fn traffic(&self) -> Traffic;
+
 	/// Reads the app's version, checks the contract again if the version changed, and returns the
 	/// health after that. The head calls this at start and on a timer. It never fails: a probe
 	/// that cannot reach the app shows in the snapshot.
@@ -121,6 +124,12 @@ impl Base {
 	#[must_use]
 	pub fn id(&self) -> &TentacleId {
 		self.client.id()
+	}
+
+	/// What the tentacle has sent so far.
+	#[must_use]
+	pub fn traffic(&self) -> Traffic {
+		self.client.traffic()
 	}
 
 	/// The health as it stands.

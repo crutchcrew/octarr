@@ -201,6 +201,21 @@ macro_rules! catalogue {
 	};
 }
 
+// A cause is kept by its catalogue id, which stays the same when the catalogue is reordered
+impl serde::Serialize for Cause {
+	fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		serializer.serialize_str(self.id())
+	}
+}
+
+impl<'de> serde::Deserialize<'de> for Cause {
+	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		let id = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
+
+		Self::from_id(&id).map_err(serde::de::Error::custom)
+	}
+}
+
 catalogue! {
 	count: 93;
 

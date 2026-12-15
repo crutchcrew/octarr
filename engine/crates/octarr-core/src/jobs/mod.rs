@@ -263,6 +263,16 @@ impl JobContext {
 		}
 	}
 
+	/// A context outside any runner that reads `clock`, in Unix milliseconds: for a test that
+	/// steps a job through time without waiting it out.
+	#[must_use]
+	pub fn detached_at(clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
+		Self {
+			stopping: Stopping::never(),
+			clock: Arc::new(clock),
+		}
+	}
+
 	/// The runner's shutdown signal.
 	#[must_use]
 	pub fn stopping(&self) -> &Stopping {

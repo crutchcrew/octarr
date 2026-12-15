@@ -16,6 +16,8 @@
 //!   channel such as ntfy. It changes nothing in the media stack, so it needs no permit and the
 //!   audit counts it apart from the writes. A client sends one only for a tentacle whose kind is
 //!   a channel.
+//! - **Pacing.** A caller with a request budget runs its reads in [`pace::paced`]: each request
+//!   then waits for a place in its tentacle's window before it is sent.
 //! - Every request reports to the [`Audit`]: tentacle, class, method, outcome and duration, and
 //!   nothing of what was sent.
 //! - A caller may limit what it sends with a [`gate`]: each send asks it at the moment it would
@@ -26,11 +28,12 @@ mod client;
 mod decode;
 mod error;
 pub mod gate;
+pub mod pace;
 mod secret;
 #[cfg(test)]
 mod tests;
 
-pub use audit::{Audit, AuditRow, AuditSnapshot, Class, Outcome};
+pub use audit::{Audit, AuditRow, AuditSnapshot, Class, Outcome, Traffic};
 pub use client::{Client, Connector, Credential, Request, Response, Settings};
 pub(crate) use decode::{or_default, tolerant_enum};
 pub use error::{Error, ErrorClass};

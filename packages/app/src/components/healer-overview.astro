@@ -1,0 +1,223 @@
+---
+import { Alert } from '@octarr/ui/alert'
+import { Badge } from '@octarr/ui/badge'
+import { Card } from '@octarr/ui/card'
+import { EmptyState } from '@octarr/ui/empty-state'
+import {
+	Table,
+	TableBody,
+	TableCaption,
+	TableCell,
+	TableHead,
+	TableHeader,
+	TableRow,
+} from '@octarr/ui/table'
+import { Time } from '@octarr/ui/time'
+
+import { reach, spoken } from '#/lib/healer'
+import type { AppRow, OverviewAnswer } from '#/server/engine/api/healer-overview'
+import type { Answer } from '#/server/engine/client'
+
+interface Props {
+	/* What the healer's last pass found. */
+	overview: Answer<OverviewAnswer>
+}
+
+const { overview } = Astro.props
+
+/* The oldest of an app's reads that failed, so its row says what stands in for it. */
+function stale(app: AppRow): { what: string; since: number } | null {
+	const sources = [
+		{ what: 'Library', since: app.libraryStaleSince },
+		{ what: 'Queue', since: app.queueStaleSince },
+		{ what: 'Wanted list', since: app.wantedStaleSince },
+	].filter((source): source is { what: string; since: number } => source.since !== null)
+
+	return sources.reduce<{ what: string; since: number } | null>(
+		(oldest, source) => (oldest === null || source.since < oldest.since ? source : oldest),
+		null,
+	)
+}
+
+const kept = new Map(overview.ok ? overview.data.apps.map((app) => [app.name, stale(app)]) : [])
+
+const numbers = overview.ok
+	? [
+			{ id: 'missing', label: 'Missing', value: overview.data.counts.missing },
+			{ id: 'overdue', label: 'Overdue', value: overview.data.counts.overdue },
+			{ id: 'unexplained', label: 'Unexplained', value: overview.data.counts.unexplained },
+			{ id: 'not-covered', label: 'Not covered', value: overview.data.counts.notCovered },
+			{ id: 'incidents', label: 'Open incidents', value: overview.data.counts.incidentsOpen },
+			{ id: 'ghosts', label: 'Ghost rows', value: overview.data.counts.ghosts },
+			{ id: 'stale', label: 'Stale sources', value: overview.data.counts.staleSources },
+			{
+				id: 'requests-unmatched',
+				label: 'Requests not in a library',
+				value: overview.data.counts.requestsUnmatched,
+			},
+		]
+	: []
+---
+
+<div class="flex flex-col gap-6" data-healer-overview>
+	{!overview.ok && (
+		<Alert variant="destructive" title="The healer didn't answer">
+			{overview.message}
+		</Alert>
+	)}
+	{overview.ok && overview.data.lastPass === null && (
+		<EmptyState
+			title="No pass yet"
+			description="The healer reads the apps a minute or so after octarr starts, then every minute. This page fills in by itself."
+			class="rounded-2xl border border-dashed border-border"
+		/>
+	)}
+	{overview.ok && overview.data.lastPass !== null && (
+		<>
+			<Card class="flex flex-col gap-4" data-last-pass>
+				<p class="text-sm">
+					Last pass <Time datetime={overview.data.lastPass.finishedAt} />, reading{' '}
+					{overview.data.lastPass.kind === 'full' ? 'the libraries and the queues' : 'the queues'}{' '}
+					with <span class="tabular-nums">{overview.data.lastPass.requests}</span> requests, none of
+					them a write.
+					{!overview.data.lastPass.complete && (
+						<span class="text-warning"> Some app did not answer; see below.</span>
+					)}
+				</p>
+				<dl class="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
+					{numbers.map((number) => (
+						<div class="flex flex-col" data-count={number.id}>
+							<dt class="text-muted-foreground">{number.label}</dt>
+							<dd class="text-2xl font-semibold tabular-nums">{number.value}</dd>
+						</div>
+					))}
+				</dl>
+				<p class="text-xs text-muted-foreground">
+					<span data-passes class="tabular-nums">
+						{overview.data.passes}
+					</span>{' '}
+					passes on record.
+					{overview.data.lastFullAt !== null && (
+						<>
+							{' '}
+							Libraries last read <Time datetime={overview.data.lastFullAt} />.
+						</>
+					)}
+				</p>
+			</Card>
+
+			<section aria-labelledby="incidents" class="flex flex-col gap-3">
+				<h2 id="incidents" class="text-lg font-semibold">
+					Open incidents
+				</h2>
+				{overview.data.incidents.length === 0 ? (
+					<p class="text-sm text-muted-foreground">None. Nothing the healer watches is stuck.</p>
+				) : (
+					<Table label="Open incidents">
+						<TableCaption>
+							What the healer would do is a proposal only: it observes and changes nothing.
+						</TableCaption>
+						<TableHeader>
+							<TableRow>
+								<TableHead>Cause</TableHead>
+								<TableHead>About</TableHead>
+								<TableHead class="text-end">Items</TableHead>
+								<TableHead>Since</TableHead>
+								<TableHead>Proposal</TableHead>
+							</TableRow>
+						</TableHeader>
+						<TableBody>
+							{overview.data.incidents.map((incident) => (
+								<TableRow data-incident={incident.cause}>
+									<TableHead scope="row">
+										<span class="font-mono text-xs text-muted-foreground">{incident.cause}</span>{' '}
+										{incident.causeTitle}
+									</TableHead>
+									<TableCell class="text-muted-foreground">{incident.scope}</TableCell>
+									<TableCell class="text-end tabular-nums">{incident.items}</TableCell>
+									<TableCell class="whitespace-nowrap">
+										<Time datetime={incident.since} />
+									</TableCell>
+									<TableCell class="text-muted-foreground">{incident.proposal}</TableCell>
+								</TableRow>
+							))}
+						</TableBody>
+					</Table>
+				)}
+			</section>
+
+			<section aria-labelledby="overdue" class="flex flex-col gap-3">
+				<h2 id="overdue" class="text-lg font-semibold">
+					Overdue
+				</h2>
+				{overview.data.overdue.length === 0 ? (
+					<p class="text-sm text-muted-foreground">Nothing is past its time budget.</p>
+				) : (
+					<Table label="Overdue items">
+						<TableCaption>
+							The longest overdue first, at most fifty of{' '}
+							<span class="tabular-nums">{overview.data.counts.overdue}</span>.
+						</TableCaption>
+						<TableHeader>
+							<TableRow>
+								<TableHead>Item</TableHead>
+								<TableHead>State</TableHead>
+								<TableHead>Why</TableHead>
+							</TableRow>
+						</TableHeader>
+						<TableBody>
+							{overview.data.overdue.map((item) => (
+								<TableRow>
+									<TableHead scope="row">{item.title}</TableHead>
+									<TableCell>
+										<Badge>{spoken(item.state)}</Badge>
+									</TableCell>
+									<TableCell class="text-muted-foreground">{item.explanation}</TableCell>
+								</TableRow>
+							))}
+						</TableBody>
+					</Table>
+				)}
+			</section>
+
+			<section aria-labelledby="apps-read" class="flex flex-col gap-3">
+				<h2 id="apps-read" class="text-lg font-semibold">
+					Apps it reads
+				</h2>
+				<Table label="Apps the healer reads">
+					<TableHeader>
+						<TableRow>
+							<TableHead>App</TableHead>
+							<TableHead>Kind</TableHead>
+							<TableHead>Last pass</TableHead>
+							<TableHead>Last answered</TableHead>
+						</TableRow>
+					</TableHeader>
+					<TableBody>
+						{overview.data.apps.map((app) => (
+							<TableRow data-app-read={app.name}>
+								<TableHead scope="row">
+									{app.name}
+									{app.vpn && <span class="text-xs text-muted-foreground"> (behind the VPN)</span>}
+								</TableHead>
+								<TableCell class="text-muted-foreground">{app.kind}</TableCell>
+								<TableCell>
+									<Badge variant={reach(app.reach).variant}>{reach(app.reach).label}</Badge>
+									{kept.get(app.name) && (
+										<span class="block text-xs text-warning" data-app-stale>
+											{kept.get(app.name)?.what} could not be read since{' '}
+											<Time datetime={kept.get(app.name)?.since ?? 0} />
+										</span>
+									)}
+								</TableCell>
+								<TableCell class="whitespace-nowrap">
+									{app.lastOkAt === null ? 'Never' : <Time datetime={app.lastOkAt} />}
+								</TableCell>
+							</TableRow>
+						))}
+					</TableBody>
+				</Table>
+			</section>
+		</>
+	)}
+</div>

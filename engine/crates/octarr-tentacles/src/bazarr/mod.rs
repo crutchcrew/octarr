@@ -398,6 +398,10 @@ impl Tentacle for Bazarr {
 		self.base.id()
 	}
 
+	fn traffic(&self) -> crate::http::Traffic {
+		self.base.traffic()
+	}
+
 	fn health(&self) -> Health {
 		self.base.health()
 	}

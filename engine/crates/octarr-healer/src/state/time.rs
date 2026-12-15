@@ -9,7 +9,9 @@ use std::time::Duration;
 ///
 /// Budgets are counted in minutes and longer, so a second is fine enough. Arithmetic saturates
 /// instead of overflowing: a timestamp at either end of the range stays there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+	Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct Timestamp(i64);
 
 impl Timestamp {

@@ -4,7 +4,10 @@
 //! for Home. The public modules beside it are pure: they read no clock, database or network, and
 //! take what they need from the caller.
 
+mod metrics;
 mod service;
+mod store;
+mod traffic;
 
 pub mod cause;
 pub mod classify;
@@ -12,11 +15,14 @@ pub mod desired;
 pub mod diagnose;
 pub mod import;
 pub mod media;
+pub mod observe;
 pub mod outcomes;
 pub mod release;
 pub mod search;
+pub mod settings;
 pub mod sniff;
 pub mod state;
 pub mod titles;
+pub mod web;
 
-pub use self::service::{Healer, HealerStatus};
+pub use self::service::{Healer, HealerStatus, RECONCILE_JOB};

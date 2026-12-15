@@ -125,6 +125,21 @@ fn valid_name(name: &str, colons: bool) -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct Registry {
 	families: Arc<Mutex<BTreeMap<&'static str, Arc<Family>>>>,
+	collectors: Arc<Collectors>,
+}
+
+/// What runs before each render, to bring a few series up to date from where they are kept.
+type Collector = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct Collectors(Mutex<Vec<Collector>>);
+
+impl fmt::Debug for Collectors {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.debug_struct("Collectors")
+			.field("count", &locked(&self.0).len())
+			.finish()
+	}
 }
 
 impl Registry {
@@ -223,9 +238,20 @@ impl Registry {
 			.map(Histogram)
 	}
 
+	/// Runs `collector` before every [`Registry::render`], for series that copy a count kept
+	/// elsewhere: they are then as current as the scrape. A collector only updates series.
+	pub fn collect_with(&self, collector: impl Fn() + Send + Sync + 'static) {
+		locked(&self.collectors.0).push(Arc::new(collector));
+	}
+
 	/// Every family in the Prometheus text exposition format 0.0.4, sorted by name.
 	#[must_use]
 	pub fn render(&self) -> String {
+		// Out of the lock: a collector takes the families' locks itself
+		let collectors: Vec<Collector> = locked(&self.collectors.0).clone();
+		for collect in collectors {
+			collect();
+		}
 		let families: Vec<Arc<Family>> = locked(&self.families).values().cloned().collect();
 		let mut text = String::new();
 
@@ -317,6 +343,14 @@ impl<const N: usize> Counter<N> {
 			self.0.update(&labels, |series| series.value += amount);
 		}
 	}
+
+	/// Drops the series of `labels`, for a thing that is gone, as [`Gauge::remove`] does. A
+	/// scraper reads a series that comes back as one that started again from zero.
+	pub fn remove(&self, labels: [&str; N]) {
+		let key: Vec<String> = labels.iter().map(|value| (*value).to_owned()).collect();
+
+		locked(&self.0.series).remove(&key);
+	}
 }
 
 /// A gauge family with `N` labels.
@@ -390,6 +424,48 @@ mod tests {
 			rendered.contains("octarr_app_up{app=\"movies\"} 0\n"),
 			"{rendered}"
 		);
+		Ok(())
+	}
+
+	#[test]
+	fn a_counter_series_that_is_removed_is_gone() -> Result<(), super::RegisterError> {
+		let registry = super::Registry::new();
+		let sent = registry.counter("octarr_sent_total", "Requests sent", ["app"])?;
+		sent.add(["tv"], 3.0);
+		sent.add(["movies"], 2.0);
+
+		sent.remove(["tv"]);
+		let rendered = registry.render();
+
+		assert!(!rendered.contains("app=\"tv\""), "{rendered}");
+		assert!(
+			rendered.contains("octarr_sent_total{app=\"movies\"} 2\n"),
+			"{rendered}"
+		);
+		Ok(())
+	}
+
+	#[test]
+	fn a_collector_brings_its_series_up_to_date_at_every_render() -> Result<(), super::RegisterError>
+	{
+		let registry = super::Registry::new();
+		let kept = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+		let gauge = registry.gauge("octarr_kept", "A count kept elsewhere", [])?;
+		let source = std::sync::Arc::clone(&kept);
+		registry.collect_with(move || {
+			gauge.set(
+				[],
+				f64::from(source.load(std::sync::atomic::Ordering::Relaxed)),
+			);
+		});
+
+		kept.store(4, std::sync::atomic::Ordering::Relaxed);
+		let first = registry.render();
+		kept.store(9, std::sync::atomic::Ordering::Relaxed);
+		let second = registry.render();
+
+		assert!(first.contains("octarr_kept 4\n"), "{first}");
+		assert!(second.contains("octarr_kept 9\n"), "{second}");
 		Ok(())
 	}
 

@@ -122,6 +122,10 @@ pub struct Series {
 	/// Its seasons, with their monitored flags.
 	#[serde(default, deserialize_with = "or_default")]
 	pub seasons: Vec<Season>,
+	/// The length of an episode in minutes, zero when Sonarr has none. Sonarr counts an episode
+	/// as missing only once this long has passed since its air date.
+	#[serde(default)]
+	pub runtime: i64,
 	/// The quality profile it uses.
 	#[serde(default)]
 	pub quality_profile_id: i64,
@@ -174,6 +178,9 @@ pub struct Episode {
 	/// Its number counted across seasons, where the series has one.
 	#[serde(default)]
 	pub absolute_episode_number: Option<i64>,
+	/// Its id at the TV database the apps share.
+	#[serde(default)]
+	pub tvdb_id: Option<i64>,
 	/// The title.
 	#[serde(default)]
 	pub title: Option<String>,

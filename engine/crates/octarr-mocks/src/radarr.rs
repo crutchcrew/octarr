@@ -38,6 +38,10 @@ pub struct RadarrState {
 	pub queue: Vec<Value>,
 	/// The quality profiles, as `QualityProfileResource` values.
 	pub quality_profiles: Vec<Value>,
+	/// The root folders, as `RootFolderResource` values.
+	pub root_folders: Vec<Value>,
+	/// The tags, as `TagResource` values.
+	pub tags: Vec<Value>,
 	/// The collections, as `CollectionResource` values.
 	pub collections: Vec<Value>,
 	/// The commands, as `CommandResource` values.
@@ -413,6 +417,8 @@ pub async fn start_on(listen: SocketAddr, state: RadarrState) -> io::Result<Mock
 		.route("/api/v3/queue", get(queue))
 		.route("/api/v3/wanted/missing", get(wanted_missing))
 		.route("/api/v3/qualityprofile", get(quality_profiles))
+		.route("/api/v3/rootfolder", get(root_folders))
+		.route("/api/v3/tag", get(tags))
 		.route("/api/v3/collection", get(collections))
 		.route("/api/v3/command", get(commands).post(start_command_route))
 		.route("/api/v3/command/{id}", get(one_command))
@@ -546,6 +552,14 @@ async fn wanted_missing(
 
 async fn quality_profiles(State(state): Shared) -> Json<Value> {
 	Json(Value::Array(lock(&state).quality_profiles.clone()))
+}
+
+async fn root_folders(State(state): Shared) -> Json<Value> {
+	Json(Value::Array(lock(&state).root_folders.clone()))
+}
+
+async fn tags(State(state): Shared) -> Json<Value> {
+	Json(Value::Array(lock(&state).tags.clone()))
 }
 
 async fn collections(State(state): Shared) -> Json<Value> {

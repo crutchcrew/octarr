@@ -22,8 +22,8 @@ use crate::paging::{self, Page, Paged, Walk};
 
 pub use models::{
 	Command, CommandResult, CommandStatus, CommandTrigger, DownloadProtocol, MediaInfo, Quality,
-	QualityModel, QualityProfile, QualityProfileItem, QueueStatus, StatusMessage, SystemStatus,
-	TrackedDownloadState, TrackedDownloadStatus,
+	QualityModel, QualityProfile, QualityProfileItem, QueueStatus, RootFolder, StatusMessage,
+	SystemStatus, Tag, TrackedDownloadState, TrackedDownloadStatus,
 };
 
 use models::PageEnvelope;

@@ -26,8 +26,8 @@ use crate::{BoxFuture, Instant};
 
 pub use crate::arr::{
 	Command, CommandResult, CommandStatus, CommandTrigger, DownloadProtocol, MediaInfo, Quality,
-	QualityModel, QualityProfile, QualityProfileItem, QueueStatus, StatusMessage, SystemStatus,
-	TrackedDownloadState, TrackedDownloadStatus,
+	QualityModel, QualityProfile, QualityProfileItem, QueueStatus, RootFolder, StatusMessage,
+	SystemStatus, Tag, TrackedDownloadState, TrackedDownloadStatus,
 };
 pub use models::{
 	Collection, CollectionMovie, MediaManagementConfig, Movie, MovieCollection, MovieFile,
@@ -94,6 +94,8 @@ pub struct Radarr {
 	queue: Cache<(), Arc<Paged<QueueItem>>>,
 	missing: Cache<(), Arc<Paged<Movie>>>,
 	quality_profiles: Cache<(), Arc<Vec<QualityProfile>>>,
+	root_folders: Cache<(), Arc<Vec<RootFolder>>>,
+	tags: Cache<(), Arc<Vec<Tag>>>,
 	collections: Cache<(), Arc<Vec<Collection>>>,
 }
 
@@ -139,6 +141,8 @@ impl Radarr {
 				|movie: &Movie| movie.id,
 			),
 			quality_profiles: arr::list(client, library, "/api/v3/qualityprofile"),
+			root_folders: arr::list(client, library, "/api/v3/rootfolder"),
+			tags: arr::list(client, library, "/api/v3/tag"),
 			collections: arr::list(client, library, "/api/v3/collection"),
 			base,
 		}
@@ -223,6 +227,24 @@ impl Radarr {
 		self.quality_profiles.get(&(), deadline).await
 	}
 
+	/// The folders the library is filed under.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn root_folders(&self, deadline: Instant) -> Result<Arc<Vec<RootFolder>>, Error> {
+		self.root_folders.get(&(), deadline).await
+	}
+
+	/// The tags records can carry.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn tags(&self, deadline: Instant) -> Result<Arc<Vec<Tag>>, Error> {
+		self.tags.get(&(), deadline).await
+	}
+
 	/// Every collection. A movie Radarr adds from a collection gets the collection's quality
 	/// profile, which need not be the one its other movies have.
 	///
@@ -278,6 +300,10 @@ impl Radarr {
 impl Tentacle for Radarr {
 	fn id(&self) -> &TentacleId {
 		self.base.id()
+	}
+
+	fn traffic(&self) -> crate::http::Traffic {
+		self.base.traffic()
 	}
 
 	fn health(&self) -> Health {

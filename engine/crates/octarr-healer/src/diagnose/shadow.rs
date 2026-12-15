@@ -13,7 +13,9 @@ use crate::cause::Cause;
 use super::incident::IncidentKey;
 
 /// How much say the owner has over an action.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+	Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum ActionClass {
 	/// Read and report.
 	A0,
@@ -85,7 +87,7 @@ impl Previews {
 }
 
 /// What a proposal would do to the files in the library.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Destination {
 	/// Its playbook writes no file into the library.
 	NoLibraryFiles,
@@ -149,12 +151,13 @@ pub struct Context {
 }
 
 /// What healer would do about one incident.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ShadowProposal {
 	/// The cause the incident is about.
 	pub cause: Cause,
 	/// The playbook that would run, by its stored name.
-	pub playbook: &'static str,
+	#[serde(deserialize_with = "super::interned::name")]
+	pub playbook: super::interned::Name,
 	/// The class of its most powerful action.
 	pub class: ActionClass,
 	/// What it would do, in one sentence.

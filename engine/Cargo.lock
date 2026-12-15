@@ -1699,6 +1699,7 @@ name = "octarr-healer"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "nix",
  "octarr-core",
  "octarr-mocks",
  "octarr-tentacles",
@@ -1706,6 +1707,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "tokio",
  "toml",
  "tower",

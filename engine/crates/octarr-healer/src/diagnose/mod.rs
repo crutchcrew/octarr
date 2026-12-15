@@ -50,6 +50,7 @@ mod detect;
 mod evidence;
 mod explain;
 mod incident;
+mod interned;
 mod model;
 mod platform;
 mod shadow;
