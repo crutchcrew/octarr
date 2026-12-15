@@ -213,7 +213,10 @@ impl Stopping {
 		}
 	}
 
-	pub(crate) fn watching(receiver: watch::Receiver<bool>) -> Self {
+	/// A signal that fires once `receiver` reads `true`: the runner's, or a test's that shuts down
+	/// on cue.
+	#[must_use]
+	pub fn watching(receiver: watch::Receiver<bool>) -> Self {
 		Self {
 			receiver,
 			_sender: None,

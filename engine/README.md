@@ -675,10 +675,14 @@ never gets them.
 The `core/notify` job hands the outbox to the notifier every 30 seconds, and the notifier to the
 first ntfy app by name, on `OCTARR_NOTIFY_TOPIC`, with links under `OCTARR_PUBLIC_ORIGIN`. A new
 decision and its first two reminders go out at once; the weekly reminders and the defaults wait for
-the daily digest at `OCTARR_NOTIFY_DIGEST_HOUR` in `OCTARR_NOTIFY_TIMEZONE`. A message shows none
-of the apps' credentials nor the topic, and its buttons only open pages: the decision inbox, and
-the one-tap page of each answer that has a link. Without a topic, a public origin or an ntfy app,
-nothing is sent and the outbox keeps what it holds; one ntfy could not take waits for the next pass.
+the daily digest at `OCTARR_NOTIFY_DIGEST_HOUR` in `OCTARR_NOTIFY_TIMEZONE`. A notification is
+marked sent once ntfy took it; a line of the digest only once ntfy took the digest, so a restart or
+a reload before the digest's hour keeps it for that digest. A message shows none of the apps'
+credentials, the user names they sign in with nor the topic, and its buttons only open pages: the
+decision inbox, and the one-tap page of each answer that has a link. Without a topic, a public
+origin or an ntfy app, nothing is sent and the outbox keeps what it holds. One ntfy could not take
+is tried again after a minute, then after twice as long each time up to an hour, while the ones
+after it go out. Once the engine begins to stop, the job starts no new message.
 
 Changes publish `core.actions` and `core.decisions` on the event stream. `/metrics` counts
 `octarr_actions_total` by service, class, playbook and result, and `octarr_action_permits_total`,

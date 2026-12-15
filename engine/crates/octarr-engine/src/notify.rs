@@ -4,8 +4,13 @@
 //! The kernel keeps every notification it owes in its outbox until a channel takes it. Each pass
 //! of [`NOTIFY_JOB`] hands the due ones to the notifier, which decides whether one goes out now,
 //! waits for the digest or was told already, scrubs it and checks it once more; the ntfy tentacle
-//! publishes what goes out. A notification is marked sent once the notifier has it. One it could
-//! not deliver, or held back under the flood cap, stays in the outbox for a later pass.
+//! publishes what goes out. A notification is marked sent once ntfy took it, or once it was told
+//! already. A line for the digest is marked as queued, and sent only once ntfy took the digest:
+//! the digest lives in the notifier's memory, so a notifier that starts afresh, after a restart or
+//! when the apps' secrets change, is handed the queued lines again first. One ntfy refused waits
+//! longer after each try and leaves room for the rest; one held back under the flood cap stays for
+//! a later pass. Once the engine begins to stop, a pass starts nothing more: a send already on its
+//! way may finish and be recorded.
 //!
 //! A decision's answers keep the kernel's own links: each opens the page where the owner, signed
 //! in, confirms the answer, and only the answers that destroy nothing get one.
@@ -14,6 +19,8 @@
 //! permit. With no topic, no public origin or no ntfy app, nothing is sent and the outbox keeps
 //! what it holds until they are there.
 
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -24,12 +31,12 @@ use octarr_core::actions::{
 };
 use octarr_core::config::{Config, Notify, PublicOrigin};
 use octarr_core::db::unix_ms;
-use octarr_core::jobs::{CORE_OWNER, Job, JobError};
+use octarr_core::jobs::{CORE_OWNER, Job, JobError, Stopping};
 use octarr_core::log;
 use octarr_core::notify::{
 	ANSWER_PAGE, ActionClass, AnswerPage, BaseUrl, ButtonKind, Category, Choice, Decision,
 	DigestSchedule, Effect, Event, IncidentKey, LocalOffset, Notification, Notifier,
-	NotifyTransport, Outcome, Priority, Redactor, Reminder, Settings, Signal, TapKey,
+	NotifyTransport, Outcome, Priority, Redactor, Reminder, Route, Settings, Signal, TapKey,
 	TransportError,
 };
 use octarr_core::service::BoxFuture;
@@ -90,6 +97,8 @@ impl LocalOffset for Zone {
 pub struct NtfyTransport {
 	apps: Arc<AppRegistry>,
 	topic: ntfy::Topic,
+	/// Set once the engine begins to stop: no try starts after it.
+	halt: Arc<AtomicBool>,
 }
 
 impl NotifyTransport for NtfyTransport {
@@ -98,6 +107,11 @@ impl NotifyTransport for NtfyTransport {
 		notification: &'a Notification,
 	) -> BoxFuture<'a, Result<(), TransportError>> {
 		Box::pin(async move {
+			// Stopping: not tried, and not tried again. The outbox keeps the notification
+			if self.halt.load(Ordering::Acquire) {
+				return Err(TransportError::Permanent);
+			}
+
 			// The app went away since the pass began: the outbox keeps the notification
 			let client = self.apps.ntfy().ok_or(TransportError::Retryable)?;
 
@@ -268,20 +282,28 @@ const fn effect(choice: &KernelChoice) -> Effect {
 /// What one pass did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Pass {
-	/// Handed to the notifier: sent, told before, or a line for the digest.
+	/// Taken by ntfy, or told before: marked sent.
 	pub handed: usize,
+	/// Lines put in the digest, again or for the first time: marked sent with the digest.
+	pub queued: usize,
 	/// About a decision no longer open: marked sent, and nothing sent.
 	pub settled: usize,
 	/// Not delivered, or held back by the flood cap: left for a later pass.
 	pub waiting: usize,
 	/// What became of the digest, when it was due.
 	pub digest: Option<Outcome>,
+	/// Marked sent because the digest that held them went out.
+	pub digested: usize,
 }
 
-/// The notifier, and the secrets its redactor was built with.
+/// The notifier, the secrets its redactor was built with, and what waits in its digest.
 struct Built {
 	secrets: Vec<String>,
 	notifier: Arc<Notifier<NtfyTransport>>,
+	/// Whether the lines the outbox holds as queued were put in this notifier's digest.
+	replayed: bool,
+	/// The notifications whose lines wait in this notifier's digest, with their incidents.
+	queued: Vec<(String, String)>,
 }
 
 /// What a pass needs that the configuration gives: where to publish and how.
@@ -298,6 +320,8 @@ pub struct Outbox {
 	/// `None` while notifications are off: no topic or no public origin.
 	channel: Option<Channel>,
 	built: Mutex<Option<Built>>,
+	/// Set once the engine begins to stop.
+	halt: Arc<AtomicBool>,
 }
 
 impl Outbox {
@@ -356,6 +380,7 @@ impl Outbox {
 			apps,
 			channel,
 			built: Mutex::new(None),
+			halt: Arc::new(AtomicBool::new(false)),
 		})
 	}
 
@@ -363,12 +388,12 @@ impl Outbox {
 	pub fn job(outbox: &Arc<Self>) -> Job {
 		let outbox = Arc::clone(outbox);
 
-		Job::new(CORE_OWNER, NOTIFY_JOB, NOTIFY_EVERY, move |_| {
+		Job::new(CORE_OWNER, NOTIFY_JOB, NOTIFY_EVERY, move |context| {
 			let outbox = Arc::clone(&outbox);
 
 			async move {
 				outbox
-					.pass(unix_ms() / 1000)
+					.pass(unix_ms() / 1000, context.stopping())
 					.await
 					.map(|_| ())
 					.map_err(JobError::failed)
@@ -385,7 +410,7 @@ impl Outbox {
 		secrets.sort();
 		secrets.dedup();
 
-		let mut built = self.built.lock().unwrap_or_else(PoisonError::into_inner);
+		let mut built = self.lock();
 
 		if let Some(built) = built.as_ref().filter(|built| built.secrets == secrets) {
 			return Ok(Arc::clone(&built.notifier));
@@ -398,6 +423,7 @@ impl Outbox {
 				NtfyTransport {
 					apps: Arc::clone(&self.apps),
 					topic: channel.topic.clone(),
+					halt: Arc::clone(&self.halt),
 				},
 				channel.settings.clone(),
 				key,
@@ -405,50 +431,183 @@ impl Outbox {
 			)
 			.map_err(|problem| problem.to_string())?,
 		);
+		// Its digest starts empty: the lines the outbox holds as queued are put back in it first
 		*built = Some(Built {
 			secrets,
 			notifier: Arc::clone(&notifier),
+			replayed: false,
+			queued: Vec::new(),
 		});
 
 		Ok(notifier)
 	}
 
-	/// Hands every due notification of the outbox to the notifier at `now` (Unix seconds), then
-	/// sends the digest if it is due. Does nothing while notifications are off or no ntfy app is
-	/// configured.
-	///
-	/// # Errors
-	///
-	/// When the outbox can't be read or written.
-	pub async fn pass(&self, now: i64) -> Result<Pass, ActionError> {
-		let mut pass = Pass::default();
+	fn lock(&self) -> std::sync::MutexGuard<'_, Option<Built>> {
+		self.built.lock().unwrap_or_else(PoisonError::into_inner)
+	}
 
-		let Some(channel) = &self.channel else {
-			return Ok(pass);
-		};
+	/// Whether a line of `incident` waits in the digest now.
+	fn holds(&self, incident: &str) -> bool {
+		self.lock()
+			.as_ref()
+			.is_some_and(|built| built.queued.iter().any(|(_, queued)| queued == incident))
+	}
 
-		if self.apps.ntfy().is_none() {
-			return Ok(pass);
+	/// Notes that notification `id`'s line, of `incident`, waits in the digest.
+	fn hold(&self, id: &str, incident: &str) {
+		if let Some(built) = self.lock().as_mut() {
+			built.queued.push((id.to_owned(), incident.to_owned()));
+		}
+	}
+
+	/// Runs `work` until it ends or the engine begins to stop. Once it does, no try starts any
+	/// more, and a send already on its way has until its deadline to end; `None` when it did not.
+	async fn unless_stopping<F: Future>(&self, work: F, stopping: &Stopping) -> Option<F::Output> {
+		tokio::pin!(work);
+
+		tokio::select! {
+			biased;
+			done = &mut work => Some(done),
+			() = stopping.stopped() => {
+				self.halt.store(true, Ordering::Release);
+				tokio::time::timeout(SEND_DEADLINE, work).await.ok()
+			}
+		}
+	}
+
+	/// Puts the lines the outbox holds as queued in the digest of a notifier that starts afresh,
+	/// once.
+	async fn replay(
+		&self,
+		notifier: &Notifier<NtfyTransport>,
+		now: i64,
+		pass: &mut Pass,
+	) -> Result<(), ActionError> {
+		if self.lock().as_ref().is_none_or(|built| built.replayed) {
+			return Ok(());
 		}
 
-		let notifier = self.notifier(channel).map_err(ActionError::Invalid)?;
-		let mut failures = 0;
-
-		for unsent in self.kernel.unsent_notifications(PASS_MAX).await? {
+		for unsent in self.kernel.queued_notifications().await? {
 			let Some(event) = event(&unsent) else {
 				self.kernel.mark_notification_sent(&unsent.id).await?;
 				pass.settled += 1;
 				continue;
 			};
 
-			match notifier.notify(&event, now).await {
+			// A line for the digest is never sent on its own. It keeps the digest it was meant for
+			let queued = unsent.queued_at.map_or(now, |at| (at / 1000).min(now));
+
+			if matches!(
+				notifier.notify(&event, queued).await,
+				Outcome::QueuedForDigest | Outcome::Deduplicated
+			) {
+				self.hold(&unsent.id, event.incident.as_str());
+				pass.queued += 1;
+			}
+		}
+
+		if let Some(built) = self.lock().as_mut() {
+			built.replayed = true;
+		}
+
+		Ok(())
+	}
+
+	/// Sends the digest if it is due, and marks sent what it held once ntfy took it.
+	async fn digest(
+		&self,
+		notifier: &Notifier<NtfyTransport>,
+		now: i64,
+		stopping: &Stopping,
+		pass: &mut Pass,
+	) -> Result<(), ActionError> {
+		let Some(digest) = self
+			.unless_stopping(notifier.flush_digest(now), stopping)
+			.await
+		else {
+			return Ok(());
+		};
+		pass.digest = digest;
+
+		if digest == Some(Outcome::Sent) {
+			let sent = self
+				.lock()
+				.as_mut()
+				.map_or_default(|built| std::mem::take(&mut built.queued));
+
+			for (id, _) in sent {
+				self.kernel.mark_notification_sent(&id).await?;
+				pass.digested += 1;
+			}
+		}
+
+		Ok(())
+	}
+
+	/// Hands every due notification of the outbox to the notifier at `now` (Unix seconds), then
+	/// sends the digest if it is due. Does nothing while notifications are off or no ntfy app is
+	/// configured, and starts nothing more once `stopping` fires.
+	///
+	/// # Errors
+	///
+	/// When the outbox can't be read or written.
+	pub async fn pass(&self, now: i64, stopping: &Stopping) -> Result<Pass, ActionError> {
+		let mut pass = Pass::default();
+
+		let Some(channel) = &self.channel else {
+			return Ok(pass);
+		};
+
+		if self.apps.ntfy().is_none() || stopping.is_stopping() {
+			return Ok(pass);
+		}
+
+		let notifier = self.notifier(channel).map_err(ActionError::Invalid)?;
+		self.replay(&notifier, now, &mut pass).await?;
+		let mut failures = 0;
+
+		for unsent in self.kernel.unsent_notifications(PASS_MAX).await? {
+			if stopping.is_stopping() {
+				return Ok(pass);
+			}
+
+			let Some(event) = event(&unsent) else {
+				self.kernel.mark_notification_sent(&unsent.id).await?;
+				pass.settled += 1;
+				continue;
+			};
+			let incident = event.incident.as_str();
+			let digested = event.route() == Route::Digest;
+			let Some(outcome) = self
+				.unless_stopping(notifier.notify(&event, now), stopping)
+				.await
+			else {
+				return Ok(pass);
+			};
+
+			match outcome {
+				// Its line waits in the digest, or joins one of the same incident that does
+				Outcome::QueuedForDigest | Outcome::Deduplicated
+					if digested
+						&& (outcome == Outcome::QueuedForDigest || self.holds(incident)) =>
+				{
+					self.kernel.mark_notification_queued(&unsent.id).await?;
+					self.hold(&unsent.id, incident);
+					pass.queued += 1;
+				}
 				Outcome::Sent | Outcome::Deduplicated | Outcome::QueuedForDigest => {
 					self.kernel.mark_notification_sent(&unsent.id).await?;
 					pass.handed += 1;
 					failures = 0;
 				}
 				Outcome::RateLimited => pass.waiting += 1,
+				// Cut short by the stop, it was not refused: it is tried again as it was
+				Outcome::Failed if stopping.is_stopping() => {
+					pass.waiting += 1;
+					return Ok(pass);
+				}
 				Outcome::Failed => {
+					self.kernel.defer_notification(&unsent.id).await?;
 					pass.waiting += 1;
 					failures += 1;
 
@@ -459,7 +618,10 @@ impl Outbox {
 			}
 		}
 
-		pass.digest = notifier.flush_digest(now).await;
+		if !stopping.is_stopping() {
+			self.digest(&notifier, now, stopping, &mut pass).await?;
+		}
+
 		Ok(pass)
 	}
 }

@@ -2,7 +2,7 @@
 //! lead, and what waits for the digest, for an ntfy app or for a topic.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32};
 
 use octarr_core::actions::{
 	self, Actor, CORE_SERVICE, DecisionDraft, Limits, Mode, Playbook, Proposal, Target,
@@ -12,6 +12,7 @@ use octarr_core::db::{Database, DbOptions};
 use octarr_core::events::Events;
 use octarr_core::metrics::Registry;
 use octarr_core::service::BoxFuture as CoreFuture;
+use octarr_mocks::Fault;
 use octarr_mocks::ntfy::{self as mock, MockNtfy, NtfyState};
 use serde_json::Value;
 
@@ -84,7 +85,7 @@ impl actions::Handler for Waits {
 /// A kernel whose clock the test moves, with a playbook of every class that asks, and the
 /// registry of the apps it reads.
 struct Rig {
-	_scratch: Scratch,
+	scratch: Scratch,
 	kernel: Kernel,
 	apps: Arc<AppRegistry>,
 	clock: Arc<AtomicI64>,
@@ -113,31 +114,53 @@ impl Rig {
 		kernel.register(CORE_SERVICE, "ask", Playbook::new("Ask", Class::A3, Waits))?;
 		kernel.set_mode(Mode::Assist, &Actor::user("owner")).await?;
 		let apps = Arc::new(AppRegistry::new(&Registry::new())?);
-
-		if let Some(ntfy) = ntfy {
-			let dir = scratch.0.join("config");
-			std::fs::write(
-				dir.join("apps.toml"),
-				format!(
-					"[[apps]]\nkind = \"ntfy\"\nname = \"phone\"\nurl = \"{}\"\nkey_env = \
-					 \"NTFY_TOKEN\"\n",
-					ntfy.url()
-				),
-			)?;
-			let env = [("NTFY_TOKEN".to_owned(), TOKEN.to_owned())]
-				.into_iter()
-				.collect();
-			let config = AppsConfig::load(Some(&dir), &env, &[])?;
-			apps.apply(config, |_| {})
-				.map_err(|problems| problems.join("; "))?;
-		}
-
-		Ok(Self {
-			_scratch: scratch,
+		let rig = Self {
+			scratch,
 			kernel,
 			apps,
 			clock,
-		})
+		};
+
+		if let Some(ntfy) = ntfy {
+			rig.configure(ntfy, None)?;
+		}
+
+		Ok(rig)
+	}
+
+	/// Configures `ntfy` as the phone, and with it a Transmission that signs in as `login` when
+	/// there is one: what a reload does.
+	fn configure(
+		&self,
+		ntfy: &MockNtfy,
+		login: Option<&str>,
+	) -> Result<(), Box<dyn std::error::Error>> {
+		let dir = self.scratch.0.join("config");
+		let phone = format!(
+			"[[apps]]\nkind = \"ntfy\"\nname = \"phone\"\nurl = \"{}\"\nkey_env = \"NTFY_TOKEN\"\n",
+			ntfy.url()
+		);
+		let daemon = login.map_or_default(|login| {
+			format!(
+				"[[apps]]\nkind = \"transmission\"\nname = \"daemon\"\nurl = \
+				 \"http://127.0.0.1:9\"\nusername = \"{login}\"\npassword_env = \"DAEMON_PASSWORD\"\n"
+			)
+		});
+		std::fs::write(dir.join("apps.toml"), phone + &daemon)?;
+		let env = [
+			("NTFY_TOKEN".to_owned(), TOKEN.to_owned()),
+			(
+				"DAEMON_PASSWORD".to_owned(),
+				"daemon-password-for-the-notify-tests".to_owned(),
+			),
+		]
+		.into_iter()
+		.collect();
+		let config = AppsConfig::load(Some(&dir), &env, &[])?;
+		self.apps
+			.apply(config, |_| {})
+			.map_err(|problems| problems.join("; "))?;
+		Ok(())
 	}
 
 	/// The outbox of the rig's kernel, sent to `topic` with links under the test origin, the
@@ -156,16 +179,47 @@ impl Rig {
 	}
 
 	async fn propose(&self, playbook: &str, description: &str) -> Result<String, ActionError> {
+		self.propose_at(playbook, "abc", description).await
+	}
+
+	/// Proposes `playbook` at the download `target`, which no other proposal shares.
+	async fn propose_at(
+		&self,
+		playbook: &str,
+		target: &str,
+		description: &str,
+	) -> Result<String, ActionError> {
 		let outcome = self
 			.kernel
 			.propose(
 				CORE_SERVICE,
-				Proposal::new(playbook, Target::new("download", "abc"), description),
+				Proposal::new(playbook, Target::new("download", target), description),
 				Actor::playbook(),
 			)
 			.await?;
 
 		Ok(outcome.decision_id.unwrap_or_default())
+	}
+
+	/// A decision with a day to answer, told at `NOW`, whose default applies two days later: the
+	/// line it leaves waits for the digest. Unix seconds two days after `NOW`.
+	async fn default_one(&self, outbox: &Outbox) -> Result<i64, Box<dyn std::error::Error>> {
+		let draft = DecisionDraft {
+			deadline_seconds: Some(u64::try_from(DAY)?),
+			..DecisionDraft::default()
+		};
+		self.kernel
+			.propose(
+				CORE_SERVICE,
+				Proposal::new("ask", Target::new("download", "abc"), "Replace a file").ask(draft),
+				Actor::playbook(),
+			)
+			.await?;
+		outbox.pass(NOW, &Stopping::never()).await?;
+		self.advance(2 * DAY);
+		self.kernel.settle().await?;
+
+		Ok(NOW + 2 * DAY)
 	}
 
 	fn advance(&self, seconds: i64) {
@@ -175,6 +229,22 @@ impl Rig {
 
 async fn ntfy() -> std::io::Result<MockNtfy> {
 	mock::start(NtfyState::example(TOKEN)).await
+}
+
+/// One try a send, so a pass waits on no backoff.
+fn once(outbox: &mut Outbox) {
+	if let Some(channel) = outbox.channel.as_mut() {
+		channel.settings.retries = 0;
+	}
+}
+
+/// The text of a message as a phone shows it.
+fn text(message: &Value) -> String {
+	format!(
+		"{} {}",
+		message["title"].as_str().unwrap_or_default(),
+		message["message"].as_str().unwrap_or_default()
+	)
 }
 
 /// The messages the mock took, as ntfy stores them.
@@ -207,8 +277,8 @@ async fn a_decision_in_the_outbox_reaches_ntfy_scrubbed_with_pages_that_answer_i
 		.propose("tidy", &format!("Tidy what {TOKEN} left in {TOPIC}"))
 		.await?;
 
-	let first = outbox.pass(NOW).await?;
-	let again = outbox.pass(NOW + 60).await?;
+	let first = outbox.pass(NOW, &Stopping::never()).await?;
+	let again = outbox.pass(NOW + 60, &Stopping::never()).await?;
 	let sent = messages(&ntfy);
 	let message = sent.first().cloned().unwrap_or_default();
 	let buttons = buttons(&message);
@@ -268,7 +338,7 @@ async fn a_decision_that_needs_the_owner_gets_its_page_and_no_answer() -> TestRe
 	let outbox = rig.outbox(Some(TOPIC))?;
 	rig.propose("ask", "Replace a file").await?;
 
-	outbox.pass(NOW).await?;
+	outbox.pass(NOW, &Stopping::never()).await?;
 	let sent = messages(&ntfy);
 
 	assert_eq!(
@@ -290,8 +360,11 @@ async fn without_an_ntfy_app_or_a_topic_the_outbox_keeps_what_it_holds() -> Test
 	unconfigured.propose("tidy", "Tidy").await?;
 	untitled.propose("tidy", "Tidy").await?;
 
-	let no_app = unconfigured.outbox(Some(TOPIC))?.pass(NOW).await?;
-	let no_topic = untitled.outbox(None)?.pass(NOW).await?;
+	let no_app = unconfigured
+		.outbox(Some(TOPIC))?
+		.pass(NOW, &Stopping::never())
+		.await?;
+	let no_topic = untitled.outbox(None)?.pass(NOW, &Stopping::never()).await?;
 
 	assert_eq!(no_app, Pass::default());
 	assert_eq!(no_topic, Pass::default());
@@ -313,11 +386,15 @@ async fn an_unreachable_ntfy_leaves_the_notification_for_a_later_pass() -> TestR
 	rig.propose("ask", "Replace a file").await?;
 	ntfy.state().healthy = false;
 
-	let down = outbox.pass(NOW).await?;
+	let down = outbox.pass(NOW, &Stopping::never()).await?;
 	ntfy.state().healthy = true;
-	let back = outbox.pass(NOW + 60).await?;
+	// It waits out a minute before it is tried again
+	let waits = outbox.pass(NOW + 30, &Stopping::never()).await?;
+	rig.advance(60);
+	let back = outbox.pass(NOW + 60, &Stopping::never()).await?;
 
 	assert_eq!((down.handed, down.waiting), (0, 1));
+	assert_eq!(waits, Pass::default());
 	assert_eq!((back.handed, back.waiting), (1, 0));
 	assert_eq!(messages(&ntfy).len(), 1);
 	Ok(())
@@ -339,20 +416,22 @@ async fn a_default_that_applied_waits_for_the_digest_at_the_local_hour() -> Test
 			Actor::playbook(),
 		)
 		.await?;
-	outbox.pass(NOW).await?;
+	outbox.pass(NOW, &Stopping::never()).await?;
 
 	// Past the deadline, the default applies and the owner hears of it in the digest
 	rig.advance(2 * DAY);
 	rig.kernel.settle().await?;
 	let later = NOW + 2 * DAY;
-	let queued = outbox.pass(later).await?;
+	let queued = outbox.pass(later, &Stopping::never()).await?;
 	// 07:59 UTC is 08:59 an hour east of UTC: not the digest's hour yet
-	let early = outbox.pass(later + 6 * 3600 - 60).await?;
-	let due = outbox.pass(later + 6 * 3600).await?;
+	let early = outbox
+		.pass(later + 6 * 3600 - 60, &Stopping::never())
+		.await?;
+	let due = outbox.pass(later + 6 * 3600, &Stopping::never()).await?;
 	let sent = messages(&ntfy);
 	let digest = sent.last().cloned().unwrap_or_default();
 
-	assert_eq!(queued.handed, 1);
+	assert_eq!(queued.queued, 1);
 	assert_eq!(queued.digest, None);
 	assert_eq!(early.digest, None);
 	assert_eq!(due.digest, Some(Outcome::Sent));
@@ -365,6 +444,152 @@ async fn a_default_that_applied_waits_for_the_digest_at_the_local_hour() -> Test
 		"{digest}"
 	);
 	assert_eq!(rig.kernel.unsent_notifications(10).await?.len(), 0);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_line_for_the_digest_outlives_a_restart_and_is_sent_once_ntfy_takes_it() -> TestResult {
+	let ntfy = ntfy().await?;
+	let rig = Rig::new(Some(&ntfy)).await?;
+	let before = rig.outbox(Some(TOPIC))?;
+	let later = rig.default_one(&before).await?;
+	let queued = before.pass(later, &Stopping::never()).await?;
+	let waiting = rig.kernel.queued_notifications().await?.len();
+	drop(before);
+
+	// The engine starts again before the digest's hour, and ntfy is down when the hour comes
+	let mut after = rig.outbox(Some(TOPIC))?;
+	once(&mut after);
+	let hour = later + 6 * 3600;
+	ntfy.state().healthy = false;
+	let down = after.pass(hour, &Stopping::never()).await?;
+	let still = rig.kernel.queued_notifications().await?.len();
+	ntfy.state().healthy = true;
+	let up = after.pass(hour + 30, &Stopping::never()).await?;
+	let sent = messages(&ntfy);
+
+	assert_eq!(queued.queued, 1);
+	assert_eq!(waiting, 1);
+	assert_eq!(rig.kernel.unsent_notifications(10).await?.len(), 0);
+	assert_eq!((down.queued, down.digest), (1, Some(Outcome::Failed)));
+	assert_eq!(still, 1);
+	assert_eq!((up.digest, up.digested), (Some(Outcome::Sent), 1));
+	assert_eq!(rig.kernel.queued_notifications().await?.len(), 0);
+	assert_eq!(sent.len(), 2);
+	assert!(
+		text(sent.last().unwrap_or(&Value::Null))
+			.contains("No answer by the deadline, so nothing ran: Replace a file")
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_line_for_the_digest_outlives_a_reload_that_changes_a_secret() -> TestResult {
+	let ntfy = ntfy().await?;
+	let rig = Rig::new(Some(&ntfy)).await?;
+	let outbox = rig.outbox(Some(TOPIC))?;
+	let later = rig.default_one(&outbox).await?;
+	outbox.pass(later, &Stopping::never()).await?;
+
+	// A new app's secret makes a new notifier, whose digest starts empty
+	rig.configure(&ntfy, Some("daemon-user"))?;
+	let due = outbox.pass(later + 6 * 3600, &Stopping::never()).await?;
+	let sent = messages(&ntfy);
+
+	assert_eq!(
+		(due.queued, due.digest, due.digested),
+		(1, Some(Outcome::Sent), 1)
+	);
+	assert_eq!(rig.kernel.queued_notifications().await?.len(), 0);
+	assert!(
+		text(sent.last().unwrap_or(&Value::Null))
+			.contains("No answer by the deadline, so nothing ran: Replace a file")
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn messages_ntfy_refuses_step_aside_for_the_ones_after_them() -> TestResult {
+	let ntfy = ntfy().await?;
+	let rig = Rig::new(Some(&ntfy)).await?;
+	let mut outbox = rig.outbox(Some(TOPIC))?;
+	once(&mut outbox);
+	for (target, what) in [
+		("a1", "First"),
+		("a2", "Second"),
+		("a3", "Third"),
+		("a4", "Fourth"),
+	] {
+		rig.propose_at("ask", target, &format!("{what} file"))
+			.await?;
+		rig.advance(1);
+	}
+	ntfy.inject_times("/", Fault::ServerError(400), 3);
+
+	let refused = outbox.pass(NOW, &Stopping::never()).await?;
+	let next = outbox.pass(NOW + 30, &Stopping::never()).await?;
+	let fourth = messages(&ntfy);
+	rig.advance(60);
+	let rest = outbox.pass(NOW + 90, &Stopping::never()).await?;
+
+	assert_eq!((refused.handed, refused.waiting), (0, 3));
+	assert_eq!((next.handed, next.waiting), (1, 0));
+	assert_eq!(fourth.len(), 1);
+	assert!(text(&fourth[0]).contains("Fourth file"), "{}", fourth[0]);
+	assert_eq!((rest.handed, rest.waiting), (3, 0));
+	assert_eq!(messages(&ntfy).len(), 4);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_login_s_user_name_never_reaches_the_phone() -> TestResult {
+	const LOGIN: &str = "zq-daemon-login-name";
+	let ntfy = ntfy().await?;
+	let rig = Rig::new(Some(&ntfy)).await?;
+	rig.configure(&ntfy, Some(LOGIN))?;
+	let outbox = rig.outbox(Some(TOPIC))?;
+	rig.propose("ask", &format!("Sign {LOGIN} in again"))
+		.await?;
+
+	let pass = outbox.pass(NOW, &Stopping::never()).await?;
+	let sent = messages(&ntfy);
+
+	assert_eq!(pass.handed, 1);
+	assert_eq!(sent.len(), 1);
+	assert!(!sent[0].to_string().contains(LOGIN), "{}", sent[0]);
+	Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn once_the_engine_stops_no_further_notification_is_started() -> TestResult {
+	let ntfy = ntfy().await?;
+	let rig = Rig::new(Some(&ntfy)).await?;
+	let outbox = rig.outbox(Some(TOPIC))?;
+	for target in ["s1", "s2", "s3"] {
+		rig.propose_at("ask", target, "Replace a file").await?;
+		rig.advance(1);
+	}
+	// The first message is never answered
+	ntfy.inject_times("/", Fault::Timeout, 1);
+	let (stop, stopped) = tokio::sync::watch::channel(false);
+	let stopping = Stopping::watching(stopped);
+
+	// The stop comes while the first message is on its way
+	let cue = async {
+		while ntfy.notifications().is_empty() {
+			tokio::task::yield_now().await;
+		}
+		let _ = stop.send(true);
+	};
+	let (pass, ()) = tokio::join!(outbox.pass(NOW, &stopping), cue);
+	let after = outbox.pass(NOW + 30, &stopping).await?;
+
+	assert_eq!(pass?, Pass::default());
+	assert_eq!(after, Pass::default());
+	assert_eq!(ntfy.notifications().len(), 1);
+	assert_eq!(messages(&ntfy), Vec::<Value>::new());
+	// Nothing was refused: each is tried as it was once the engine runs again
+	assert_eq!(rig.kernel.unsent_notifications(10).await?.len(), 3);
 	Ok(())
 }
 

@@ -367,6 +367,16 @@ where
 		slot.map_or_else(Entry::default, |slot| lock(&slot.state).entry.clone())
 	}
 
+	/// The value of `key` while it is fresh: loaded within its time to live and not invalidated
+	/// since. `None` otherwise. Sends nothing.
+	#[must_use]
+	pub fn fresh(&self, key: &K) -> Option<V> {
+		let slot = lock(&self.inner.slots).get(key).cloned()?;
+		let state = lock(&slot.state);
+
+		Slot::fresh(&state)
+	}
+
 	/// Marks the value of `key` stale, so the next [`Cache::get`] loads it. A tentacle calls this
 	/// after a write that changes the value. A load that began before this call does not make the
 	/// value fresh again, and does not answer a caller that asks after it: that caller waits for

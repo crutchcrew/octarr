@@ -38,6 +38,12 @@ pub const ONE_TAP_PAGE: &str = "/decisions/one-tap";
 /// The most notifications [`Kernel::unsent_notifications`] hands over at once.
 pub const UNSENT_MAX: usize = 200;
 
+/// The wait after a notification's first refused try, doubled for each one after.
+const RETRY_FIRST_MS: i64 = 60 * 1000;
+
+/// The longest wait before a refused notification is tried again.
+const RETRY_MAX_MS: i64 = 60 * 60 * 1000;
+
 /// A notification of the outbox that is due and not sent yet, with the decision it is about as
 /// it stands now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +53,8 @@ pub struct Unsent {
 	pub kind: String,
 	/// When it was due, in Unix milliseconds.
 	pub due_at: i64,
+	/// When it became a line of the digest, in Unix milliseconds, if it did.
+	pub queued_at: Option<i64>,
 	/// The answers that destroy nothing, one page each.
 	pub links: Vec<OneTapLink>,
 	pub decision: DecisionView,
@@ -677,12 +685,38 @@ impl Kernel {
 	}
 
 	/// The notifications of the outbox due by now and not sent yet, oldest first, at most
-	/// `limit` of them and never more than [`UNSENT_MAX`]: what a notification channel sends.
+	/// `limit` of them and never more than [`UNSENT_MAX`]: what a notification channel sends. One
+	/// waiting in the digest, or waiting out its wait after a refused try, is not among them.
 	///
 	/// # Errors
 	///
 	/// When the database can't be read.
 	pub async fn unsent_notifications(&self, limit: usize) -> Result<Vec<Unsent>, ActionError> {
+		self.outbox(
+			"sent_at IS NULL AND queued_at IS NULL AND due_at <= ?1
+			AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)",
+			limit,
+		)
+		.await
+	}
+
+	/// The notifications that wait in the digest and were not sent with one yet, oldest first,
+	/// at most [`UNSENT_MAX`]: what a channel that starts afresh puts in its digest again.
+	///
+	/// # Errors
+	///
+	/// When the database can't be read.
+	pub async fn queued_notifications(&self) -> Result<Vec<Unsent>, ActionError> {
+		self.outbox(
+			"sent_at IS NULL AND queued_at IS NOT NULL AND due_at <= ?1",
+			UNSENT_MAX,
+		)
+		.await
+	}
+
+	/// The notifications `filter` keeps, oldest first, with their decisions as they stand now.
+	/// `filter` reads now as `?1`.
+	async fn outbox(&self, filter: &'static str, limit: usize) -> Result<Vec<Unsent>, ActionError> {
 		let now = self.now();
 		let limit = i64::try_from(limit.min(UNSENT_MAX)).unwrap_or(0);
 
@@ -690,10 +724,10 @@ impl Kernel {
 			.inner
 			.db
 			.read(move |connection| {
-				let mut statement = connection.prepare(
-					"SELECT id, decision_id, kind, due_at, links_json FROM decision_notifications
-					WHERE sent_at IS NULL AND due_at <= ?1 ORDER BY due_at, created_at LIMIT ?2",
-				)?;
+				let mut statement = connection.prepare(&format!(
+					"SELECT id, decision_id, kind, due_at, links_json, queued_at
+					FROM decision_notifications WHERE {filter} ORDER BY due_at, created_at LIMIT ?2"
+				))?;
 				let rows = statement
 					.query_map(params![now, limit], |row| {
 						let links: String = row.get(4)?;
@@ -704,17 +738,19 @@ impl Kernel {
 							row.get::<_, String>(2)?,
 							row.get::<_, i64>(3)?,
 							serde_json::from_str::<Vec<OneTapLink>>(&links).unwrap_or_default(),
+							row.get::<_, Option<i64>>(5)?,
 						))
 					})?
 					.collect::<Result<Vec<_>, _>>()?;
 				let mut unsent = Vec::with_capacity(rows.len());
 
-				for (id, decision, kind, due_at, links) in rows {
+				for (id, decision, kind, due_at, links, queued_at) in rows {
 					if let Some((stored, _)) = load(connection, &decision)? {
 						unsent.push(Unsent {
 							id,
 							kind,
 							due_at,
+							queued_at,
 							links,
 							decision: stored.view,
 						});
@@ -726,13 +762,44 @@ impl Kernel {
 			.await?)
 	}
 
-	/// Marks notification `id` of the outbox sent now: delivered, or handed to a channel that
-	/// keeps it from here on. False when it was already.
+	/// Marks notification `id` of the outbox as sent. `false` when there is no such notification
+	/// or it was marked before.
 	///
 	/// # Errors
 	///
 	/// When the database can't be written.
 	pub async fn mark_notification_sent(&self, id: &str) -> Result<bool, ActionError> {
+		self.mark(
+			"UPDATE decision_notifications SET sent_at = ?2 WHERE id = ?1 AND sent_at IS NULL",
+			id,
+		)
+		.await
+	}
+
+	/// Marks notification `id` as a line of the next digest: it is not sent on its own, and stays
+	/// unsent until [`Kernel::mark_notification_sent`] says the digest went out. `false` when
+	/// there is no such notification or it was sent or queued before.
+	///
+	/// # Errors
+	///
+	/// When the database can't be written.
+	pub async fn mark_notification_queued(&self, id: &str) -> Result<bool, ActionError> {
+		self.mark(
+			"UPDATE decision_notifications SET queued_at = ?2
+			WHERE id = ?1 AND sent_at IS NULL AND queued_at IS NULL",
+			id,
+		)
+		.await
+	}
+
+	/// Counts a refused try of notification `id`, which is not handed over again until its wait
+	/// is over: a minute after the first, twice as long after each one after, an hour at most.
+	/// `false` when there is no such notification or it was sent.
+	///
+	/// # Errors
+	///
+	/// When the database can't be written.
+	pub async fn defer_notification(&self, id: &str) -> Result<bool, ActionError> {
 		let id = id.to_owned();
 		let clock = std::sync::Arc::clone(&self.inner.clock);
 
@@ -740,14 +807,27 @@ impl Kernel {
 			.inner
 			.db
 			.write(move |tx| {
+				// The shift stops at a wait past the longest, which the cap then takes
 				Ok::<_, DbError>(
 					tx.execute(
-						"UPDATE decision_notifications SET sent_at = ?2
+						"UPDATE decision_notifications SET attempts = attempts + 1,
+							next_attempt_at = ?2 + min(?3 << min(attempts, 6), ?4)
 						WHERE id = ?1 AND sent_at IS NULL",
-						params![id, clock()],
+						params![id, clock(), RETRY_FIRST_MS, RETRY_MAX_MS],
 					)? == 1,
 				)
 			})
+			.await?)
+	}
+
+	async fn mark(&self, statement: &'static str, id: &str) -> Result<bool, ActionError> {
+		let id = id.to_owned();
+		let clock = std::sync::Arc::clone(&self.inner.clock);
+
+		Ok(self
+			.inner
+			.db
+			.write(move |tx| Ok::<_, DbError>(tx.execute(statement, params![id, clock()])? == 1))
 			.await?)
 	}
 

@@ -238,7 +238,14 @@ CREATE TABLE decision_notifications (
 	-- The one-tap links for the answers that destroy nothing, as `[{choice, path}]`
 	links_json TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
+	-- When a channel took it. A line for the digest is taken only once the digest went out
 	sent_at INTEGER,
+	-- When it became a line of the next digest: it waits there, and is not sent on its own
+	queued_at INTEGER,
+	-- The tries a channel refused, and when it may be tried again: one that keeps failing
+	-- waits longer each time and leaves room for the others
+	attempts INTEGER NOT NULL DEFAULT 0,
+	next_attempt_at INTEGER,
 	UNIQUE (decision_id, kind, due_at)
 ) STRICT;
 

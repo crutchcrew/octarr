@@ -1326,3 +1326,64 @@ async fn a_channel_takes_each_due_notification_once_with_its_decision_and_links(
 		Vec::<Unsent>::new()
 	);
 }
+
+#[tokio::test]
+async fn a_notification_in_the_digest_waits_there_until_the_digest_is_sent() {
+	let rig = Rig::new().await;
+	rig.propose("ask", "abc").await;
+	let id = ok(rig.kernel.unsent_notifications(10).await)
+		.first()
+		.map_or_else(String::new, |unsent| unsent.id.clone());
+
+	let queued = ok(rig.kernel.mark_notification_queued(&id).await);
+	let twice = ok(rig.kernel.mark_notification_queued(&id).await);
+	let unsent = ok(rig.kernel.unsent_notifications(10).await);
+	let waiting = ok(rig.kernel.queued_notifications().await);
+	let sent = ok(rig.kernel.mark_notification_sent(&id).await);
+
+	assert!(queued);
+	assert!(!twice);
+	assert_eq!(unsent, Vec::<Unsent>::new());
+	assert_eq!(
+		waiting
+			.iter()
+			.map(|unsent| unsent.id.as_str())
+			.collect::<Vec<_>>(),
+		[id.as_str()]
+	);
+	assert!(sent);
+	assert_eq!(
+		ok(rig.kernel.queued_notifications().await),
+		Vec::<Unsent>::new()
+	);
+}
+
+#[tokio::test]
+async fn a_refused_notification_waits_longer_each_time_and_leaves_room_for_the_rest() {
+	let rig = Rig::new().await;
+	rig.propose("ask", "abc").await;
+	rig.propose("ask", "def").await;
+	let unsent = ok(rig.kernel.unsent_notifications(10).await);
+	let first = unsent
+		.first()
+		.map_or_else(String::new, |unsent| unsent.id.clone());
+
+	let deferred = ok(rig.kernel.defer_notification(&first).await);
+	let left = ok(rig.kernel.unsent_notifications(1).await);
+	rig.advance(60 * 1000);
+	let after_a_minute = ok(rig.kernel.unsent_notifications(10).await);
+	ok(rig.kernel.defer_notification(&first).await);
+	rig.advance(60 * 1000);
+	let one_minute_into_two = ok(rig.kernel.unsent_notifications(10).await);
+	rig.advance(60 * 1000);
+	let after_two = ok(rig.kernel.unsent_notifications(10).await);
+
+	assert_eq!(unsent.len(), 2);
+	assert!(deferred);
+	// The one refused steps aside, and the next is handed over in its place
+	assert_eq!(left.len(), 1);
+	assert!(left.iter().all(|unsent| unsent.id != first));
+	assert_eq!(after_a_minute.len(), 2);
+	assert_eq!(one_minute_into_two.len(), 1);
+	assert_eq!(after_two.len(), 2);
+}

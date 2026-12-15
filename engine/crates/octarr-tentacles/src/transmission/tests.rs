@@ -624,6 +624,24 @@ async fn what_it_can_do_is_read_from_a_fresh_status_without_asking_again() -> Te
 }
 
 #[tokio::test]
+async fn a_version_check_keeps_what_it_can_do_from_a_status_read_before_it() -> TestResult {
+	let rig = Rig::start().await?;
+	let client = rig.client(Options::default())?;
+	rig.mock.state().rpc_version = 17;
+	client.status(far()).await;
+
+	// The daemon is replaced by a build with a newer RPC, which the version check finds
+	rig.mock.state().rpc_version = 18;
+	client.probe(far()).await;
+	let before = rig.asked("session_get");
+	let capabilities = client.capabilities(far()).await?;
+
+	assert!(capabilities.sequential);
+	assert_eq!(rig.asked("session_get"), before + 1);
+	Ok(())
+}
+
+#[tokio::test]
 async fn what_it_can_do_is_asked_once_the_status_is_no_longer_fresh() -> TestResult {
 	let rig = Rig::start().await?;
 	let client = rig.client(no_cache())?;

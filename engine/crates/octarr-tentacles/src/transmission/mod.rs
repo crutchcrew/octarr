@@ -163,7 +163,6 @@ impl Transmission {
 		});
 		let session = Recent {
 			overview: overview.clone(),
-			fresh_for: options.transfers_ttl,
 		};
 
 		Self {
@@ -350,8 +349,9 @@ impl Contract for Transmission {
 		deadline: Instant,
 	) -> BoxFuture<'a, Result<Vec<Drift>, Error>> {
 		Box::pin(async move {
-			// Another build can have another RPC
+			// Another build can have another RPC, which the overview's session says as well
 			self.abilities.invalidate(&());
+			self.overview.invalidate(&());
 
 			let fields = json!({ "fields": ["rpc_version", "rpc_version_semver"] });
 			let (semver, number) = match self
@@ -793,22 +793,14 @@ fn label_of(category: &str) -> Result<&str, Error> {
 #[derive(Clone)]
 struct Recent {
 	overview: Cache<(), Arc<Overview>>,
-	fresh_for: Duration,
 }
 
 impl Recent {
-	/// The RPC version of the session the last overview read, if that read succeeded and is still
-	/// fresh. Nothing is sent.
+	/// The RPC version of the session the overview read, while the cache holds that overview
+	/// fresh: an overview a write or a version check invalidated is not taken. Nothing is sent.
 	fn rpc_version(&self) -> Option<i64> {
-		let entry = self.overview.peek(&());
-		let fresh = entry.error.is_none()
-			&& entry
-				.loaded_at
-				.is_some_and(|loaded| loaded.elapsed() < self.fresh_for);
-
-		entry
-			.value
-			.filter(|_| fresh)
+		self.overview
+			.fresh(&())
 			.map(|overview| overview.session.rpc_version)
 	}
 }

@@ -321,19 +321,21 @@ impl AppRegistry {
 		})
 	}
 
-	/// Every credential the configured apps hold, as written: what no notification may show.
+	/// Every credential the configured apps hold, as written, a login's user name with its
+	/// password: what no notification may show.
 	pub fn secrets(&self) -> Vec<String> {
 		self.view(|snapshot| {
 			snapshot
 				.entries
 				.values()
-				.filter_map(|entry| match &entry.app.credential {
-					Credential::None => None,
-					Credential::Key(secret)
-					| Credential::Login {
-						password: secret, ..
-					} => Some(secret.expose().to_owned()),
+				.flat_map(|entry| match &entry.app.credential {
+					Credential::None => Vec::new(),
+					Credential::Key(secret) => vec![secret.expose().to_owned()],
+					Credential::Login { username, password } => {
+						vec![username.clone(), password.expose().to_owned()]
+					}
 				})
+				.filter(|secret| !secret.is_empty())
 				.collect()
 		})
 	}
