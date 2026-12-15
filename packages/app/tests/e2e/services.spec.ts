@@ -4,7 +4,8 @@ import { join } from 'node:path'
 
 import { expect, type Page, test } from '@playwright/test'
 
-import { SERVICES, SETUP_CODE } from '../../playwright.config'
+import { SETUP_CODE } from '../../playwright.config'
+import { SERVICES } from './apps'
 
 /** Signs in as the account the first test made. Each test has a browser of its own. */
 async function signIn(page: Page): Promise<void> {

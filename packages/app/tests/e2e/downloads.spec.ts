@@ -3,8 +3,8 @@ import { join } from 'node:path'
 
 import { expect, type Locator, type Page, test } from '@playwright/test'
 
-import { DOWNLOADS } from '../../playwright.config'
 import { setUp, signIn } from './account'
+import { DOWNLOADS } from './apps'
 
 /** Every policy violation and console error of `page`, from its first document on. */
 async function problemsOf(page: Page): Promise<string[]> {

@@ -1,7 +1,7 @@
 import { expect, type Page, test } from '@playwright/test'
 
-import { HEALER } from '../../playwright.config'
 import { setUp, signIn } from './account'
+import { HEALER } from './apps'
 
 /**
  * Collects every Content-Security-Policy violation and console error of `page` from its first
