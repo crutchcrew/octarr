@@ -33,7 +33,11 @@ uuid.workspace = true
 webauthn-rs.workspace = true
 
 [dev-dependencies]
+# The mock ntfy the notifier is tested against
+octarr-mocks.workspace = true
 p256.workspace = true
+# Generated inputs for the notifier's redactor and button rule
+proptest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [features]

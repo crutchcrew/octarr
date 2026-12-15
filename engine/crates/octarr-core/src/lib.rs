@@ -10,6 +10,7 @@
 //! - [`log`]: the engine's log lines.
 //! - [`metrics`]: a Prometheus registry any crate registers its series in.
 //! - [`net`]: the client's address behind trusted proxies.
+//! - [`notify`]: what the owner hears of, now or in the digest, and the one-tap answers.
 //! - [`proxy`]: the streaming reverse proxy to the web process.
 //! - [`server`]: the public listener, what every response gets on its way out, and the routes the
 //!   engine answers itself.
@@ -26,6 +27,7 @@ pub mod jobs;
 pub mod log;
 pub mod metrics;
 pub mod net;
+pub mod notify;
 pub mod proxy;
 pub mod server;
 pub mod service;
