@@ -45,6 +45,15 @@ test.describe('downloads', () => {
 		const nav = page.getByRole('navigation', { name: 'Main' })
 
 		await expect(nav.getByRole('link', { name: 'Downloads' })).toBeVisible()
+		// Healer is off here and no Downloads page has opened yet, so every download client stays idle
+		await expect(page.locator('[data-service="downloads"]')).toContainText('Not asked yet')
+		await expect(page.locator('[data-apps-idle]')).toContainText('torrents')
+		await expect(page.locator('[data-apps-idle]')).toContainText('daemon')
+
+		await page.goto('/apps')
+		await expect(page.locator('[data-app="torrents"]')).toContainText(
+			'Asked only while its page is open',
+		)
 	})
 
 	test('one list holds the transfers of both clients, and the one that is down says so', async ({

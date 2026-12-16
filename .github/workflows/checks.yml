@@ -405,7 +405,7 @@ jobs:
 
     services:
       qbittorrent:
-        image: qbittorrentofficial/qbittorrent-nox:5.2.4-1@sha256:92bfd78d731e254ba64f62b77b0696add6447a33642ee5feda106a26b285aa7f
+        image: ghcr.io/qbittorrent/docker-qbittorrent-nox:5.2.4-1@sha256:92bfd78d731e254ba64f62b77b0696add6447a33642ee5feda106a26b285aa7f
         env:
           # The image does not start without it
           QBT_LEGAL_NOTICE: confirm
@@ -414,7 +414,7 @@ jobs:
         volumes:
           - /tmp/octarr-conformance/qbittorrent:/downloads
       transmission:
-        image: linuxserver/transmission:4.1.5-r0-ls374@sha256:5965c4fa29bdc5f2da0be179e12724c80c4afce1a839fcec265d534bd414c180
+        image: ghcr.io/linuxserver/transmission:4.1.5-r0-ls374@sha256:5965c4fa29bdc5f2da0be179e12724c80c4afce1a839fcec265d534bd414c180
         env:
           USER: octarr
           PASS: only-for-this-job
