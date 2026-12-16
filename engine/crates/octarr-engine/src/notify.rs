@@ -343,10 +343,10 @@ pub struct Pass {
 /// it before it hands over anything, so nothing ntfy took is sent again.
 #[derive(Default)]
 struct Unacked {
-	/// Notifications ntfy took, alone or in a digest.
+	/// Notifications ntfy took on their own.
 	ids: Vec<String>,
-	/// The last digest sent, not yet kept.
-	digest: Option<LastDigest>,
+	/// Digests ntfy took, each with the notifications it held, kept and marked together.
+	digests: Vec<(LastDigest, Vec<String>)>,
 }
 
 /// The notifier, the secrets its redactor was built with, and what waits in its digest.
@@ -505,8 +505,8 @@ impl Outbox {
 		self.unacked.lock().unwrap_or_else(PoisonError::into_inner)
 	}
 
-	/// Marks sent what ntfy took, and keeps the last digest sent if `digest` is one: noted first,
-	/// so a marking that fails is tried again by the next pass.
+	/// Marks sent what ntfy took: notification `id` on its own, or with `digest` the digest that
+	/// held `ids`. Noted first, so a marking that fails is tried again by the next pass.
 	async fn ack(
 		&self,
 		ids: Vec<String>,
@@ -514,42 +514,46 @@ impl Outbox {
 	) -> Result<usize, ActionError> {
 		{
 			let mut unacked = self.unacked();
-			for id in ids {
-				if !unacked.ids.contains(&id) {
-					unacked.ids.push(id);
+			match digest {
+				Some(digest) => unacked.digests.push((digest, ids)),
+				None => {
+					for id in ids {
+						if !unacked.ids.contains(&id) {
+							unacked.ids.push(id);
+						}
+					}
 				}
 			}
-			unacked.digest = digest.or(unacked.digest);
 		}
 
 		self.settle().await
 	}
 
-	/// Marks sent every notification ntfy took that is not marked yet, and keeps the last digest
-	/// sent. How many it marked; an error leaves the rest for the next pass.
+	/// Marks sent every notification ntfy took that is not marked yet. A digest is kept as the
+	/// last one sent in the same transaction that marks its lines, so a restart finds both or
+	/// neither. How many it marked; an error leaves the rest for the next pass.
 	async fn settle(&self) -> Result<usize, ActionError> {
-		let (ids, digest) = {
+		let (ids, digests) = {
 			let unacked = self.unacked();
-			(unacked.ids.clone(), unacked.digest)
+			(unacked.ids.clone(), unacked.digests.clone())
 		};
+		let mut marked = 0;
 
-		if let Some(digest) = digest {
-			self.kernel.keep_last_digest(digest).await?;
-			let mut unacked = self.unacked();
-			if unacked.digest == Some(digest) {
-				unacked.digest = None;
-			}
+		for (digest, lines) in digests {
+			self.kernel.mark_digest_sent(digest, lines.clone()).await?;
+			marked += lines.len();
+			self.unacked().digests.retain(|(kept, _)| *kept != digest);
 		}
 
 		if ids.is_empty() {
-			return Ok(0);
+			return Ok(marked);
 		}
 
 		// All of them or none, and forgotten only then
 		self.kernel.mark_notifications_sent(ids.clone()).await?;
 		self.unacked().ids.retain(|id| !ids.contains(id));
 
-		Ok(ids.len())
+		Ok(marked + ids.len())
 	}
 
 	/// Whether a line of `incident` waits in the digest now.

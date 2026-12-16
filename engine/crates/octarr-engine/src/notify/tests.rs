@@ -907,3 +907,59 @@ async fn a_digest_sent_before_a_restart_is_neither_sent_again_nor_named_again_af
 	);
 	Ok(())
 }
+
+#[tokio::test]
+async fn a_digest_whose_marking_failed_before_a_restart_is_sent_again_as_the_same_message()
+-> TestResult {
+	let ntfy = ntfy().await?;
+	let rig = Rig::new(Some(&ntfy)).await?;
+	let mut before = rig.outbox(Some(TOPIC))?;
+	once(&mut before);
+	let later = rig.default_one(&before).await?;
+	before.pass(later, &Stopping::never()).await?;
+	let slot = later + 6 * 3600;
+	rig.break_marking().await?;
+
+	// ntfy takes the digest, the transaction that records it fails, and the engine stops
+	let failed = before.pass(slot, &Stopping::never()).await;
+	drop(before);
+	let kept = rig.kernel.last_digest().await?;
+	let queued = rig
+		.kernel
+		.queued_notifications("")
+		.await?
+		.notifications
+		.len();
+	rig.mend().await?;
+
+	let mut after = rig.outbox(Some(TOPIC))?;
+	once(&mut after);
+	let again = after.pass(slot + 60, &Stopping::never()).await?;
+	let quiet = after.pass(slot + 120, &Stopping::never()).await?;
+	let sent = sequences(&ntfy);
+
+	assert!(failed.is_err());
+	// Neither the digest nor its line was recorded: no half of it survives the restart
+	assert_eq!((kept, queued), (None, 1));
+	assert_eq!(
+		(again.queued, again.digest, again.digested),
+		(1, Some(Outcome::Sent), 1)
+	);
+	assert_eq!((quiet.queued, quiet.digest), (0, None));
+	// The decision's own message, then the one digest twice under one id, which ntfy keeps once
+	assert_eq!(sent.len(), 3);
+	assert_eq!(sent[1], sent[2]);
+	assert_eq!(
+		rig.kernel.last_digest().await?.map(|last| last.slot),
+		Some(slot)
+	);
+	assert_eq!(
+		rig.kernel
+			.queued_notifications("")
+			.await?
+			.notifications
+			.len(),
+		0
+	);
+	Ok(())
+}

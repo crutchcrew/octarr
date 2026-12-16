@@ -1468,6 +1468,44 @@ async fn the_last_digest_kept_only_moves_forward() {
 }
 
 #[tokio::test]
+async fn a_last_digest_with_a_lower_number_is_not_kept_at_the_same_slot_or_a_later_one() {
+	use crate::notify::LastDigest;
+	let rig = Rig::new().await;
+	let first = LastDigest {
+		slot: 1_000,
+		number: 3,
+	};
+
+	ok(rig.kernel.keep_last_digest(first).await);
+	ok(rig
+		.kernel
+		.keep_last_digest(LastDigest {
+			slot: 1_000,
+			number: 2,
+		})
+		.await);
+	let same_slot = ok(rig.kernel.last_digest().await);
+	ok(rig
+		.kernel
+		.keep_last_digest(LastDigest {
+			slot: 2_000,
+			number: 1,
+		})
+		.await);
+	let later_slot = ok(rig.kernel.last_digest().await);
+	let next = LastDigest {
+		slot: 2_000,
+		number: 4,
+	};
+	ok(rig.kernel.keep_last_digest(next).await);
+	let forward = ok(rig.kernel.last_digest().await);
+
+	assert_eq!(same_slot, Some(first));
+	assert_eq!(later_slot, Some(first));
+	assert_eq!(forward, Some(next));
+}
+
+#[tokio::test]
 async fn a_refused_notification_waits_longer_each_time_and_leaves_room_for_the_rest() {
 	let rig = Rig::new().await;
 	rig.propose("ask", "abc").await;

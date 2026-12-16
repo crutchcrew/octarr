@@ -933,18 +933,37 @@ impl Kernel {
 	}
 
 	/// Keeps `last` as the last digest sent, so a notifier that starts afresh takes up after
-	/// it. A later digest kept already stays: the slot only moves forward.
+	/// it. Neither its slot nor its number ever goes back: a digest behind the one kept in
+	/// either is not kept.
 	///
 	/// # Errors
 	///
 	/// When the database can't be written.
 	pub async fn keep_last_digest(&self, last: LastDigest) -> Result<(), ActionError> {
+		self.mark_digest_sent(last, Vec::new()).await.map(drop)
+	}
+
+	/// Records that the digest `last` went out holding the notifications `ids`: keeps it as the
+	/// last digest sent, as [`Kernel::keep_last_digest`] does, and marks every one of `ids`
+	/// sent, in one transaction. Both are written or neither is, so a restart never finds the
+	/// digest kept with its lines unmarked, which would send them again under the next one. How
+	/// many of `ids` were not marked before.
+	///
+	/// # Errors
+	///
+	/// When the database can't be written.
+	pub async fn mark_digest_sent(
+		&self,
+		last: LastDigest,
+		ids: Vec<String>,
+	) -> Result<usize, ActionError> {
 		let clock = std::sync::Arc::clone(&self.inner.clock);
 
 		Ok(self
 			.inner
 			.db
 			.write(move |tx| {
+				let at = clock();
 				let kept: Option<String> = tx
 					.query_row(
 						"SELECT value FROM settings WHERE key = ?1",
@@ -952,27 +971,34 @@ impl Kernel {
 						|row| row.get(0),
 					)
 					.optional()?;
-
-				if kept
+				let behind = kept
 					.as_deref()
 					.and_then(read_last_digest)
-					.is_some_and(|kept| kept.slot > last.slot)
-				{
-					return Ok::<_, DbError>(());
+					.is_some_and(|kept| last.slot < kept.slot || last.number < kept.number);
+
+				if !behind {
+					tx.execute(
+						"INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+						 ON CONFLICT (key) DO UPDATE SET value = excluded.value,
+							updated_at = excluded.updated_at",
+						params![
+							LAST_DIGEST_KEY,
+							format!("{} {}", last.slot, last.number),
+							at
+						],
+					)?;
 				}
 
-				tx.execute(
-					"INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
-					 ON CONFLICT (key) DO UPDATE SET value = excluded.value,
-						updated_at = excluded.updated_at",
-					params![
-						LAST_DIGEST_KEY,
-						format!("{} {}", last.slot, last.number),
-						clock()
-					],
+				let mut statement = tx.prepare(
+					"UPDATE decision_notifications SET sent_at = ?2 WHERE id = ?1 AND sent_at IS NULL",
 				)?;
+				let mut marked = 0;
 
-				Ok(())
+				for id in &ids {
+					marked += statement.execute(params![id, at])?;
+				}
+
+				Ok::<_, DbError>(marked)
 			})
 			.await?)
 	}
