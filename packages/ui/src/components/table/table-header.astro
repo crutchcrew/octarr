@@ -1,0 +1,11 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+type Props = HTMLAttributes<'thead'>
+
+const { props } = Astro
+---
+
+<thead data-slot="table-header" {...props}>
+	<slot />
+</thead>

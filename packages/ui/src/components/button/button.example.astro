@@ -1,0 +1,42 @@
+---
+import Plus from '@lucide/astro/icons/plus'
+
+import ButtonLink from './button-link.astro'
+import Button from './button.astro'
+import type { ButtonSize, ButtonVariant } from './button.variants'
+
+interface Props {
+	variants?: ButtonVariant[]
+	disabled?: boolean
+	icon?: boolean
+	link?: boolean
+}
+
+const { variants = ['primary'], disabled, icon, link } = Astro.props
+
+const sizes: ButtonSize[] = ['sm', 'md', 'lg']
+---
+
+<div class="flex flex-col gap-4">
+	{variants.map((variant) => (
+		<div class="flex flex-wrap items-center gap-3">
+			{icon ? (
+				<Button {variant} size="icon" aria-label="Add" {disabled}>
+					<Plus aria-hidden="true" />
+				</Button>
+			) : link ? (
+				sizes.map((size) => (
+					<ButtonLink {variant} {size} href="#">
+						Open
+					</ButtonLink>
+				))
+			) : (
+				sizes.map((size) => (
+					<Button {variant} {size} {disabled}>
+						Save
+					</Button>
+				))
+			)}
+		</div>
+	))}
+</div>

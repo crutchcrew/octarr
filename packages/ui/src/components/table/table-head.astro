@@ -1,0 +1,19 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+type Props = HTMLAttributes<'th'>
+
+const { scope = 'col', class: className, ...props } = Astro.props
+
+// A row's header reads like the cells beside it; a column's is the quiet line above them
+const classes =
+	scope === 'row'
+		? 'px-3 py-2.5 text-start align-middle font-medium'
+		: 'h-10 px-3 text-start align-middle text-xs font-medium whitespace-nowrap text-muted-foreground'
+---
+
+<th data-slot="table-head" {scope} class={cx(classes, className)} {...props}>
+	<slot />
+</th>

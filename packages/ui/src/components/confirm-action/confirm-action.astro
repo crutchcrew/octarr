@@ -1,0 +1,100 @@
+---
+import LoaderCircle from '@lucide/astro/icons/loader-circle'
+
+import {
+	AlertDialog,
+	AlertDialogClose,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogTitle,
+} from '../alert-dialog'
+import { Button, type ButtonSize } from '../button'
+import { CONFIRMED_FIELD } from './confirm-action.client'
+
+interface Props {
+	/* Where the form posts. It must be on the page's own origin. */
+	action: string
+	/* The question the dialog asks, like "Remove this download?". */
+	title: string
+	/* What agreeing does, in a sentence. */
+	description?: string
+	/* What is lost for good, one line each. */
+	consequences?: string[]
+	/* The agreeing answer, a verb like "Remove". */
+	confirmLabel: string
+	cancelLabel?: string
+	/* What the toast says when the server answers a success with no message of its own. */
+	successMessage?: string
+	/* What the toast says when the server answers a failure with no message of its own. */
+	errorMessage?: string
+	/* `danger` for an action that destroys something. */
+	variant?: 'default' | 'danger'
+	size?: ButtonSize
+}
+
+const {
+	action,
+	title,
+	description,
+	consequences = [],
+	confirmLabel,
+	cancelLabel = 'Cancel',
+	successMessage,
+	errorMessage = 'The action failed.',
+	variant = 'default',
+	size,
+} = Astro.props
+
+const danger = variant === 'danger'
+
+// The form is whole without the element: it posts with the confirmation field at `false`, and the
+// server answers with a page that asks. The default slot is the button's content, and the `fields`
+// slot takes the form's other fields, like the id of what the action is for. The dialog stays
+// outside the form, so its buttons never submit it
+---
+
+<oc-confirm-action
+	{variant}
+	success-message={successMessage}
+	error-message={errorMessage}
+	class="contents"
+>
+	<form method="post" {action} class="contents">
+		<input type="hidden" name={CONFIRMED_FIELD} value="false" />
+		<slot name="fields" />
+		<Button type="submit" variant={danger ? 'destructive' : 'outline'} {size}>
+			<LoaderCircle
+				class="animate-spin not-in-data-pending:hidden motion-reduce:animate-none"
+				aria-hidden="true"
+			/>
+			<slot />
+		</Button>
+	</form>
+	<AlertDialog>
+		<AlertDialogContent>
+			<div class="flex flex-col gap-1.5">
+				<AlertDialogTitle>{title}</AlertDialogTitle>
+				{description && <AlertDialogDescription>{description}</AlertDialogDescription>}
+				{consequences.length > 0 && (
+					<ul class="list-disc space-y-1 ps-5 text-sm text-muted-foreground">
+						{consequences.map((consequence) => (
+							<li>{consequence}</li>
+						))}
+					</ul>
+				)}
+			</div>
+			<div class="flex justify-end gap-2">
+				<AlertDialogClose>
+					<Button variant="ghost">{cancelLabel}</Button>
+				</AlertDialogClose>
+				<AlertDialogClose value="confirm">
+					<Button variant={danger ? 'destructive' : 'primary'}>{confirmLabel}</Button>
+				</AlertDialogClose>
+			</div>
+		</AlertDialogContent>
+	</AlertDialog>
+</oc-confirm-action>
+
+<script>
+	import './confirm-action.element'
+</script>

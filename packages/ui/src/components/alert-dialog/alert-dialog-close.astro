@@ -1,0 +1,12 @@
+---
+interface Props {
+	/* What the dialog reports when this answer closes it. `confirm` is the agreeing answer. */
+	value?: string
+}
+
+const { value } = Astro.props
+---
+
+<ui-alert-dialog-close {value}>
+	<slot />
+</ui-alert-dialog-close>

@@ -1,0 +1,53 @@
+[package]
+name = "octarr-core"
+description = "The head of octarr: configuration, the front door, the database, jobs and the service registry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+argon2.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+getrandom.workspace = true
+http.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+nix.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tower.workspace = true
+ts-rs = { workspace = true, optional = true }
+url.workspace = true
+uuid.workspace = true
+webauthn-rs.workspace = true
+
+[dev-dependencies]
+# The mock ntfy the notifier is tested against
+octarr-mocks.workspace = true
+p256.workspace = true
+# Generated inputs for the notifier's redactor and button rule
+proptest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[features]
+# The head's rehearsal playbooks, which the end-to-end suite drives the action kernel with. Never in
+# a release build: without it `OCTARR_ACTIONS_REHEARSAL=1` is refused.
+e2e-rehearsal = []
+# Lets tests make a `WritePermit`. Only `[dev-dependencies]` may turn this on.
+test-support = []
+# The TypeScript types of what the API sends, for `bun run types`. Never in a release build.
+ts = ["dep:ts-rs"]
+
+[lints]
+workspace = true

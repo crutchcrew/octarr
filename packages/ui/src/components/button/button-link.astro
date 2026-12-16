@@ -1,0 +1,13 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { buttonVariants, type ButtonOwnProps } from './button.variants'
+
+type Props = HTMLAttributes<'a'> & ButtonOwnProps
+
+const { variant, size, class: className, ...props } = Astro.props
+---
+
+<a data-slot="button" class={buttonVariants({ variant, size, class: className })} {...props}>
+	<slot />
+</a>

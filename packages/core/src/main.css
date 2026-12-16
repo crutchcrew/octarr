@@ -1,0 +1,10 @@
+@import '@octarr/ui/layer.css';
+@import 'tailwindcss';
+@import '@octarr/ui/theme.css';
+
+/* Scan every bounded app and shared package so Tailwind emits all utility classes in one sheet. */
+@source '../../../apps/host/src';
+@source '../../../apps/downloads/src';
+@source '../../../apps/healer/src';
+@source '../../../packages/core/src';
+@source '../../../packages/ui/src';

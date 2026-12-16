@@ -1,0 +1,18 @@
+---
+interface Props {
+	title?: string | undefined
+	description?: string | undefined
+}
+
+const { title, description } = Astro.props
+---
+
+<div class="flex flex-1 flex-col gap-6 p-6">
+	<header class="space-y-1">
+		{title && <h1 class="text-base font-medium">{title}</h1>}
+		{description && <p class="text-sm text-muted-foreground">{description}</p>}
+	</header>
+	<div class="grid flex-1 place-items-center rounded-xl p-6">
+		<slot />
+	</div>
+</div>

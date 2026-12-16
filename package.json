@@ -1,32 +1,27 @@
 {
 	"name": "octarr",
-	"version": "0.0.1",
+	"license": "AGPL-3.0-only",
 	"workspaces": [
 		"apps/*",
 		"packages/*"
 	],
 	"type": "module",
 	"scripts": {
-		"build": "turbo run build",
-		"dev": "turbo run dev",
-		"fmt": "turbo run fmt",
-		"fmt:check": "turbo run fmt:check",
-		"lint": "turbo run lint",
-		"lint:fix": "turbo run lint:fix",
-		"prepare": "lefthook install > /dev/null",
-		"syncpack:fix": "syncpack fix",
-		"syncpack:lint": "syncpack lint",
-		"test": "turbo run test",
-		"test:watch": "turbo run test:watch"
+		"build": "vp run -r build",
+		"check": "vp run -r typecheck && vp check",
+		"dev": "bun run --filter @octarr/host dev",
+		"fix": "vp check --fix",
+		"prepare": "vp config --no-agent",
+		"start": "cargo run --release --locked --manifest-path engine/Cargo.toml -p octarr-engine",
+		"stories": "bun run --filter @octarr/ui dev",
+		"test": "vp run -r test",
+		"types": "bun run --filter @octarr/core types"
 	},
 	"devDependencies": {
-		"@octarr/config": "workspace:*",
-		"lefthook": "^2.1.10",
-		"oxfmt": "^0.65.0",
-		"oxlint": "^1.80.0",
-		"oxlint-tsgolint": "^7.0.2001",
-		"syncpack": "^15.3.3",
-		"turbo": "^2.10.11"
+		"@astrojs/compiler-rs": "^0.6.0",
+		"@configg/bases": "^0.1.19",
+		"@types/bun": "^1.4.5",
+		"vite-plus": "~1.9.0"
 	},
-	"packageManager": "bun@1.4.0"
+	"packageManager": "bun@1.4.5"
 }

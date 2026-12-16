@@ -1,0 +1,514 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A pull request's newer push replaces its older run. Pushes to main each keep their own run: in a
+# shared group a waiting run is dropped when a newer one arrives, and that commit would go unchecked.
+concurrency:
+  group: checks-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: Check, test and build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+        env:
+          # No commits happen here, so the Git hook dispatcher stays out
+          VP_GIT_HOOKS: 0
+
+      - name: Restore task cache
+        id: task-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: node_modules/.vite/task-cache
+          key: vite-task-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: vite-task-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Check
+        run: bun run check
+
+      - name: Test
+        run: bun run test
+
+      - name: Build
+        run: bun run build
+
+      - name: Save task cache
+        if: success()
+        uses: actions/cache/save@v6
+        with:
+          path: node_modules/.vite/task-cache
+          key: ${{ steps.task-cache.outputs.cache-primary-key }}
+
+  engine:
+    name: Engine (cargo)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: engine
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # rustup reads the pin in engine/rust-toolchain.toml and installs it with its components
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Cache the build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Lint
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      # The type export is only built with the `ts` features, so it is linted with them too
+      - name: Lint the type export
+        run: cargo clippy --all-targets --locked --features ts -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        working-directory: .
+        run: bun install --frozen-lockfile
+        env:
+          VP_GIT_HOOKS: 0
+
+      # The app reads the API with types generated from the engine's structs: a struct that
+      # changed without `bun run types` fails here, and so does a type file nobody checked in
+      - name: Check the API types
+        working-directory: .
+        run: |
+          bun run types
+          git diff --exit-code -- packages/core/src/api
+          test -z "$(git status --porcelain -- packages/core/src/api)"
+
+  e2e:
+    name: End-to-end tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+        env:
+          VP_GIT_HOOKS: 0
+
+      - name: Install Chromium
+        working-directory: apps/host
+        run: bun --bun playwright install --with-deps chromium
+
+      # rustup reads the pin in engine/rust-toolchain.toml and installs it with its components
+      - name: Install the pinned toolchain
+        working-directory: engine
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Cache the engine build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+
+      # Builds the app and the engine, then runs the suite through the engine
+      - name: Build and run the suite
+        working-directory: apps/host
+        run: bun run e2e
+
+      - name: Upload the Playwright report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright
+          path: apps/host/playwright-report/
+          retention-days: 7
+
+  # The image as it is published: built for each platform and started the way compose.yaml starts
+  # it. The runner is amd64, so the arm64 image is built and run under emulation, which is how
+  # Release builds it too. Release requires both jobs by the names the matrix gives them here:
+  # change a suffix and its list of required checks must change with it.
+  container:
+    name: Container image${{ matrix.suffix }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            suffix: ''
+          - arch: arm64
+            suffix: ' (arm64, emulated)'
+    env:
+      PLATFORM: linux/${{ matrix.arch }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up QEMU
+        if: matrix.arch != 'amd64'
+        uses: docker/setup-qemu-action@v4
+        with:
+          image: mirror.gcr.io/tonistiigi/binfmt:latest
+          platforms: ${{ matrix.arch }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+
+      - name: Read the pinned Bun and Rust versions
+        id: pins
+        run: |
+          echo "bun=$(jq -r '.packageManager | sub("^bun@"; "")' package.json)" >> "$GITHUB_OUTPUT"
+          echo "rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' engine/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      # Every stage's layers go to the cache, one scope per platform: a run that leaves the
+      # engine's manifests alone reuses its compiled dependencies, and Release reuses all of it.
+      # A cache that can't be written doesn't fail the build.
+      - name: Build the image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ env.PLATFORM }}
+          build-args: |
+            BUN_VERSION=${{ steps.pins.outputs.bun }}
+            RUST_VERSION=${{ steps.pins.outputs.rust }}
+          load: true
+          tags: octarr:checks
+          cache-from: type=gha,scope=image-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=image-${{ matrix.arch }},ignore-error=true
+
+      # Locked down as in compose.yaml: only the /data volume is writable
+      - name: Start it hardened
+        run: |
+          docker run --detach --name octarr --platform "$PLATFORM" --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges --memory=512m --health-interval=2s \
+            --publish 127.0.0.1:7575:7575 octarr:checks
+
+      # The image's own health check: `octarr healthcheck`
+      - name: Wait for it to be healthy
+        run: |
+          for _ in $(seq 1 30); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' octarr)
+            if [ "$status" = healthy ]; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::The container is $status, not healthy"
+          exit 1
+
+      - name: Smoke test
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          origin=http://127.0.0.1:7575
+          status() {
+            curl --silent --output /dev/null --write-out '%{http_code}' "$origin$1" || true
+          }
+          # The engine is healthy before the web process has answered: ready is when both are up
+          ready() {
+            for _ in $(seq 1 60); do
+              if [ "$(status /readyz)" = 200 ]; then
+                return 0
+              fi
+              sleep 1
+            done
+            return 1
+          }
+          health=$(status /healthz)
+          [ "$health" = 200 ] || fail "/healthz answered $health, not 200"
+          ready || fail "/readyz answered $(status /readyz), not 200"
+          # A fresh install sends every page to the first-run setup
+          home=$(curl --silent --output /dev/null --write-out '%{http_code} %{redirect_url}' "$origin/")
+          [ "$home" = "303 $origin/setup" ] || fail "/ answered $home, not 303 to /setup"
+          # With no account yet, the engine logged the setup code at boot
+          docker logs octarr 2>&1 | grep -q '^\[setup\] ' || fail 'The log has no [setup] line'
+          docker exec octarr test -s /data/octarr.db || fail 'No database in /data'
+          user=$(docker exec octarr id -u)
+          [ "$user" != 0 ] || fail 'The container runs as root'
+          # /tmp takes anyone's files unless the root filesystem is read-only
+          if docker exec octarr touch /tmp/probe 2> /dev/null; then
+            fail 'The root filesystem is writable'
+          fi
+          # No token is set, so there are no metrics to read
+          metrics=$(status /metrics)
+          [ "$metrics" = 404 ] || fail "/metrics answered $metrics without a token, not 404"
+
+      # The engine restarts a web process that died; the container itself must not restart for it.
+      # The web process is found by its place, the child of tini's child, not by its name: under
+      # emulation a process can carry the emulator's.
+      - name: Kill the web process
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          origin=http://127.0.0.1:7575
+          state() {
+            docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' octarr
+          }
+          web() {
+            docker exec octarr sh -c 'pgrep -P "$(pgrep -P 1)"' || true
+          }
+          before=$(state)
+          old=$(web)
+          [ -n "$old" ] || fail 'The engine has no web process'
+          docker exec octarr kill -KILL "$old"
+          for _ in $(seq 1 60); do
+            new=$(web)
+            home=$(curl --silent --output /dev/null --write-out '%{http_code}' "$origin/" || true)
+            if [ -n "$new" ] && [ "$new" != "$old" ] && [ "$home" = 303 ]; then
+              break
+            fi
+            sleep 1
+          done
+          [ -n "$new" ] && [ "$new" != "$old" ] || fail 'The web process was not started again'
+          [ "$home" = 303 ] || fail "/ answered $home after the web process was killed, not 303"
+          [ "$(state)" = "$before" ] || fail "The container restarted: $before, then $(state)"
+
+      # The engine drains and exits 0 by itself; 137 would be the kill at the end of the grace period
+      - name: Stop it
+        run: |
+          start=$(date +%s)
+          docker stop -t 30 octarr
+          seconds=$(( $(date +%s) - start ))
+          code=$(docker inspect --format '{{.State.ExitCode}}' octarr)
+          echo "Stopped in $seconds s with exit code $code"
+          if [ "$code" != 0 ] || [ "$seconds" -ge 30 ]; then
+            echo "::error::docker stop took $seconds s and the container exited with $code, not 0 inside 30 s"
+            exit 1
+          fi
+
+      - name: Show the container's log
+        if: always()
+        run: docker logs octarr
+
+  # Numbers this push's nightly and starts the Release workflow for it. The number is worked out
+  # here, not in Release, so Release can name it in its run title. A re-run reuses the commit's tag.
+  # A commit that is no longer main's tip gets none: the newer push's nightly contains it.
+  nightly:
+    name: Start nightly release
+    needs: [checks, engine, e2e, container]
+    if: github.repository == 'crutchcrew/octarr' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      # Creates the nightly's tag
+      contents: write
+      # Starts the Release workflow
+      actions: write
+    # One at a time, so two pushes never pick the same number
+    concurrency:
+      group: nightly-release
+      cancel-in-progress: false
+    steps:
+      # Asks the API rather than checking out: the job only reads tags and one file
+      - name: Tag the nightly and start Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$tip" != "$SHA" ]; then
+            echo "::notice::$SHA is no longer the tip of main; skipping the nightly."
+            exit 0
+          fi
+          refs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" \
+            --jq '.[] | "\(.ref | sub("refs/tags/"; "")) \(.object.sha)"')
+          # A re-run for this commit reuses its nightly instead of numbering a new one
+          tag=$(printf '%s\n' "$refs" | awk -v sha="$SHA" '$2 == sha && $1 ~ /-nightly\.[0-9]+$/ { print $1 }' | sort -V | tail -1)
+          if [ -z "$tag" ]; then
+            # <next> is the app's version until that is released, then the patch after the latest release
+            app=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/apps/host/package.json?ref=$SHA" | jq -r .version)
+            latest=$(printf '%s\n' "$refs" | awk '{ print $1 }' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -1 || true)
+            if [ -z "$latest" ] || { [ "$app" != "$latest" ] && [ "$(printf '%s\n%s\n' "$latest" "$app" | sort -V | tail -1)" = "$app" ]; }; then
+              next=$app
+            else
+              IFS=. read -r major minor patch <<< "$latest"
+              next="$major.$minor.$((patch + 1))"
+            fi
+            build=$(printf '%s\n' "$refs" | awk '{ print $1 }' | grep -E "^v${next//./\\.}-nightly\.[0-9]+$" | sed 's/.*-nightly\.//' | sort -n | tail -1 || true)
+            tag="v$next-nightly.$(( ${build:-0} + 1 ))"
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$SHA" > /dev/null
+          fi
+          # The squash merge's first line: the pull request's title
+          title=${HEAD_MESSAGE%%$'\n'*}
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f version="$tag" -f sha="$SHA" -f title="$title"
+          echo "### Nightly \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Started Release for \`$SHA\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # The conformance suite of the download-client trait against a real client of each kind. Each
+  # image is pinned by its tag and by the digest the registry gives for that tag.
+  conformance:
+    name: Download clients (real)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: engine
+    env:
+      # A client that is not there fails the job instead of passing as a test that did nothing
+      OCTARR_TEST_REQUIRE_REAL_CLIENTS: 1
+      OCTARR_TEST_QBITTORRENT_URL: http://127.0.0.1:8080
+      OCTARR_TEST_QBITTORRENT_HOST_DIR: /tmp/octarr-conformance/qbittorrent
+      OCTARR_TEST_QBITTORRENT_CLIENT_DIR: /downloads
+      OCTARR_TEST_TRANSMISSION_URL: http://127.0.0.1:9091
+      # Not a secret: the daemon lives for this job, on this runner
+      OCTARR_TEST_TRANSMISSION_USER: octarr
+      OCTARR_TEST_TRANSMISSION_PASSWORD: only-for-this-job
+      OCTARR_TEST_TRANSMISSION_HOST_DIR: /tmp/octarr-conformance/transmission
+      OCTARR_TEST_TRANSMISSION_CLIENT_DIR: /downloads
+
+    services:
+      qbittorrent:
+        image: ghcr.io/qbittorrent/docker-qbittorrent-nox:5.2.4-1@sha256:92bfd78d731e254ba64f62b77b0696add6447a33642ee5feda106a26b285aa7f
+        env:
+          # The image does not start without it
+          QBT_LEGAL_NOTICE: confirm
+        ports:
+          - 8080:8080
+        volumes:
+          - /tmp/octarr-conformance/qbittorrent:/downloads
+      transmission:
+        image: ghcr.io/linuxserver/transmission:4.1.5-r0-ls374@sha256:5965c4fa29bdc5f2da0be179e12724c80c4afce1a839fcec265d534bd414c180
+        env:
+          USER: octarr
+          PASS: only-for-this-job
+        ports:
+          - 9091:9091
+        volumes:
+          - /tmp/octarr-conformance/transmission:/downloads
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Cache the build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+
+      - name: Wait for the clients
+        run: |
+          # Any answer will do: without a credential qBittorrent refuses and Transmission asks for
+          # a session id, and both mean the client is up
+          wait_for() {
+            for _ in $(seq 1 60); do
+              status=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 "$2" || true)
+              if [ "$status" != 000 ]; then
+                return 0
+              fi
+              sleep 2
+            done
+            echo "::error::$1 did not answer at $2"
+            exit 1
+          }
+          wait_for qBittorrent "$OCTARR_TEST_QBITTORRENT_URL/api/v2/app/version"
+          wait_for Transmission "$OCTARR_TEST_TRANSMISSION_URL/transmission/rpc"
+
+      # Docker made the directories as root and each client took its own for its user. The tests
+      # write the files to seed there as the runner's user
+      - name: Open the download directories
+        run: sudo chmod 0777 "$OCTARR_TEST_QBITTORRENT_HOST_DIR" "$OCTARR_TEST_TRANSMISSION_HOST_DIR"
+
+      # A new qBittorrent has no API key and logs a password for its first session. That password
+      # signs in once, to have the client make the key the tentacle uses
+      - name: Give qBittorrent an API key
+        env:
+          CONTAINER: ${{ job.services.qbittorrent.id }}
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          origin=$OCTARR_TEST_QBITTORRENT_URL
+          password=
+          for _ in $(seq 1 30); do
+            password=$(docker logs "$CONTAINER" 2>&1 | sed -n 's/.*A temporary password is provided for this session: //p' | tail -n 1 | tr -d '\r')
+            if [ -n "$password" ]; then
+              break
+            fi
+            sleep 2
+          done
+          [ -n "$password" ] || fail 'The log of qBittorrent has no temporary password'
+          echo "::add-mask::$password"
+          jar=$(mktemp)
+          login=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --cookie-jar "$jar" \
+            --data-urlencode 'username=admin' --data-urlencode "password=$password" "$origin/api/v2/auth/login")
+          [ "$login" = 200 ] || [ "$login" = 204 ] || fail "The login answered $login, not 200 or 204"
+          key=$(curl --silent --show-error --cookie "$jar" --data '' "$origin/api/v2/app/rotateAPIKey" | jq --raw-output '.apiKey // empty')
+          rm -f "$jar"
+          case "$key" in
+            qbt_*) ;;
+            *) fail 'qBittorrent made no API key' ;;
+          esac
+          echo "::add-mask::$key"
+          echo "OCTARR_TEST_QBITTORRENT_API_KEY=$key" >> "$GITHUB_ENV"
+
+      - name: Run the suite against each client
+        run: cargo test --locked -p octarr-tentacles -- --ignored --nocapture against_a_real_client
+
+      # Without the line that holds the password of the first session
+      - name: Show the clients' logs
+        if: always()
+        env:
+          QBITTORRENT: ${{ job.services.qbittorrent.id }}
+          TRANSMISSION: ${{ job.services.transmission.id }}
+        run: |
+          docker logs "$QBITTORRENT" 2>&1 | grep --invert-match 'temporary password' || true
+          docker logs "$TRANSMISSION" 2>&1 || true

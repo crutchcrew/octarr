@@ -1,0 +1,105 @@
+---
+import ChevronLeft from '@lucide/astro/icons/chevron-left'
+import ChevronRight from '@lucide/astro/icons/chevron-right'
+import Ellipsis from '@lucide/astro/icons/ellipsis'
+import { paginationRange } from '@ui-sdk/core/pagination'
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+import { pageClasses, stepClasses } from './pagination.variants'
+
+interface Props extends HTMLAttributes<'nav'> {
+	/* The current page, from 1. */
+	page: number
+	pageCount: number
+	/* The address of a page. */
+	getHref: (page: number) => string
+	/* Names the navigation for screen readers. */
+	label?: string
+	previousLabel?: string
+	nextLabel?: string
+	/* How many pages show on each side of the current one. */
+	siblings?: number
+}
+
+const {
+	page,
+	pageCount,
+	getHref,
+	label = 'Pagination',
+	previousLabel = 'Previous',
+	nextLabel = 'Next',
+	siblings,
+	class: className,
+	...props
+} = Astro.props
+
+const last = Math.max(1, Math.floor(pageCount))
+
+const current = Math.min(Math.max(Math.round(page), 1), last)
+
+// The range has the same length on every page, so the links don't shift under the pointer
+const items = paginationRange({ page: current, pageCount: last, siblings })
+
+// Plain links, so paging works before any script loads. A step with nowhere to go is a link without
+// an address: it leaves the tab order and screen readers hear it as unavailable
+const previousHref = current > 1 ? getHref(current - 1) : undefined
+
+const nextHref = current < last ? getHref(current + 1) : undefined
+
+// A phone has room for the current page and its neighbors: the rest, and the gaps, wait for a wider screen
+function isFar(item: (typeof items)[number]): boolean {
+	return item === 'ellipsis-start' || item === 'ellipsis-end' || Math.abs(item - current) > 1
+}
+---
+
+<nav
+	data-slot="pagination"
+	aria-label={label}
+	class={cx('flex justify-center', className)}
+	{...props}
+>
+	<ul class="flex items-center gap-1">
+		<li>
+			<a
+				href={previousHref}
+				rel={previousHref && 'prev'}
+				role={previousHref ? undefined : 'link'}
+				aria-disabled={previousHref ? undefined : 'true'}
+				class={stepClasses}
+			>
+				<ChevronLeft aria-hidden="true" />
+				<span class="sr-only sm:not-sr-only">{previousLabel}</span>
+			</a>
+		</li>
+		{items.map((item) => (
+			<li class={isFar(item) ? 'max-sm:hidden' : undefined}>
+				{item === 'ellipsis-start' || item === 'ellipsis-end' ? (
+					<span class="grid size-9 place-items-center text-muted-foreground" aria-hidden="true">
+						<Ellipsis class="size-4" />
+					</span>
+				) : (
+					<a
+						href={getHref(item)}
+						aria-current={item === current ? 'page' : undefined}
+						class={pageClasses}
+					>
+						{item}
+					</a>
+				)}
+			</li>
+		))}
+		<li>
+			<a
+				href={nextHref}
+				rel={nextHref && 'next'}
+				role={nextHref ? undefined : 'link'}
+				aria-disabled={nextHref ? undefined : 'true'}
+				class={stepClasses}
+			>
+				<span class="sr-only sm:not-sr-only">{nextLabel}</span>
+				<ChevronRight aria-hidden="true" />
+			</a>
+		</li>
+	</ul>
+</nav>

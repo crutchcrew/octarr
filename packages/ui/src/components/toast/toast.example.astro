@@ -1,0 +1,111 @@
+---
+import { Button } from '../button'
+import Toast from './toast.astro'
+import Toaster from './toaster.astro'
+
+interface Props {
+	/* Renders a toast the server asked for, which shows as the page loads. */
+	fromServer?: boolean
+}
+
+const { fromServer } = Astro.props
+
+// A page triggers a toast in two ways. Its own bundled script calls `toast()`, as the buttons below
+// do, or the server renders a `Toast`, which shows as the page loads. An app places the toaster once
+// in its layout; the example brings its own
+---
+
+{fromServer ? (
+	<Fragment>
+		<p class="max-w-sm text-center text-sm text-muted-foreground">
+			The server rendered a toast into this page. Load it again to see it once more. With scripts
+			off it never shows.
+		</p>
+		<Toast
+			type="success"
+			title="Password changed"
+			description="Use it the next time you sign in."
+		/>
+	</Fragment>
+) : (
+	<div class="flex max-w-md flex-wrap justify-center gap-2">
+		<Button variant="outline" data-toast="default">
+			Refresh
+		</Button>
+		<Button variant="outline" data-toast="success">
+			Connect
+		</Button>
+		<Button variant="outline" data-toast="warning">
+			Check
+		</Button>
+		<Button variant="outline" data-toast="error">
+			Fail
+		</Button>
+		<Button variant="outline" data-toast="action">
+			Remove
+		</Button>
+		<Button variant="outline" data-toast="promise">
+			Import
+		</Button>
+	</div>
+)}
+<Toaster />
+
+<script>
+	import { toast } from './toast.client'
+
+	function finishImport(): Promise<void> {
+		return new Promise((resolve) => {
+			setTimeout(resolve, 2000)
+		})
+	}
+
+	function restore(): void {
+		toast('Back in the queue')
+	}
+
+	function show(kind: string | undefined): void {
+		switch (kind) {
+			case 'success': {
+				toast.success('Sonarr connected', { description: 'octarr watches its queue from now on.' })
+				break
+			}
+
+			case 'warning': {
+				toast.warning('Radarr is slow to answer', {
+					description: 'The last check took 14 seconds.',
+				})
+				break
+			}
+
+			case 'error': {
+				toast.error('octarr could not reach Sonarr')
+				break
+			}
+
+			case 'action': {
+				toast('Removed from the queue', { action: { label: 'Undo', onAction: restore } })
+				break
+			}
+
+			case 'promise': {
+				toast.promise(finishImport(), {
+					loading: 'Importing Andor S02E01…',
+					success: 'Andor S02E01 imported',
+					error: 'The import failed',
+				})
+				break
+			}
+
+			default: {
+				toast('Queue refreshed')
+			}
+		}
+	}
+
+	for (const button of document.querySelectorAll<HTMLElement>('[data-toast]')) {
+		button.addEventListener('click', () => {
+			show(button.dataset.toast)
+		})
+	}
+</script>

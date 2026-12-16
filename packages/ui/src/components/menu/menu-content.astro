@@ -1,0 +1,21 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+type Props = HTMLAttributes<'div'>
+
+const { class: className, ...props } = Astro.props
+---
+
+<ui-menu-content
+	hidden
+	side-offset="6"
+	class={cx(
+		'min-w-44 origin-(--transform-origin) rounded-xl border border-border bg-surface-raised p-1 text-sm text-foreground shadow-lg transition-[opacity,scale] duration-150 data-ending-style:scale-96 data-ending-style:opacity-0 data-starting-style:scale-96 data-starting-style:opacity-0 motion-reduce:transition-none',
+		className,
+	)}
+	{...props}
+>
+	<slot />
+</ui-menu-content>

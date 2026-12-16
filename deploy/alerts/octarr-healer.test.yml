@@ -1,0 +1,129 @@
+# Unit tests of the healer's alert rules: `promtool test rules octarr-healer.test.yml`.
+rule_files:
+  - octarr-healer.yml
+
+evaluation_interval: 1m
+
+tests:
+  # Thirty passes in thirty minutes, every one partial: six full and twenty-four queue passes.
+  # Neither kind alone reaches the threshold; together they do.
+  - interval: 1m
+    input_series:
+      - series: 'octarr_healer_reconcile_runs_total{job="octarr", instance="engine:8080", pass="full", result="partial"}'
+        values: '0+0.2x75'
+      - series: 'octarr_healer_reconcile_runs_total{job="octarr", instance="engine:8080", pass="queue", result="partial"}'
+        values: '0+0.8x75'
+      - series: 'octarr_healer_last_reconcile_timestamp_seconds{job="octarr", instance="engine:8080"}'
+        values: '0+60x75'
+      - series: 'up{job="octarr", instance="engine:8080"}'
+        values: '1x75'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: OctarrHealerAppsNotAnswering
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: octarr
+              instance: engine:8080
+            exp_annotations:
+              summary: Some app has not answered the healer for half an hour
+              description: >-
+                Most passes ran on a partial read. The healer's Overview shows which app and how it
+                failed, and opens an incident for it.
+      - eval_time: 50m
+        alertname: OctarrHealerNotReconciling
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: OctarrHealerMetricsMissing
+        exp_alerts: []
+
+  # Passes stop at minute 10. The alert holds off for ten minutes and five more: a quarter of an
+  # hour of silence.
+  - interval: 1m
+    input_series:
+      - series: 'octarr_healer_last_reconcile_timestamp_seconds{job="octarr", instance="engine:8080"}'
+        values: '0+60x10 600x30'
+      - series: 'up{job="octarr", instance="engine:8080"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 24m
+        alertname: OctarrHealerNotReconciling
+        exp_alerts: []
+      # The last pass finished at 600 s; at 26 minutes that is 960 s ago
+      - eval_time: 26m
+        alertname: OctarrHealerNotReconciling
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: octarr
+              instance: engine:8080
+            exp_annotations:
+              summary: The healer has not finished a pass in 16m 0s
+              description: >-
+                No reconcile pass finished recently. Check that the octarr engine runs, that the
+                healer is on, and the engine's log for why its job fails.
+
+  # Two targets: one answers with the healer's series, one without them. Only the second fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="octarr", instance="one:8080"}'
+        values: '1x30'
+      - series: 'up{job="octarr", instance="two:8080"}'
+        values: '1x30'
+      - series: 'octarr_healer_last_reconcile_timestamp_seconds{job="octarr", instance="one:8080"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: OctarrHealerMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: octarr
+              instance: two:8080
+            exp_annotations:
+              summary: The healer's metrics are missing
+              description: >-
+                The target two:8080 answers its scrape without
+                octarr_healer_last_reconcile_timestamp_seconds. The healer is off, or has never
+                finished a pass.
+      - eval_time: 20m
+        alertname: OctarrHealerTargetMissing
+        exp_alerts: []
+
+  # Nothing of the job is scraped.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="other", instance="elsewhere:9100"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: OctarrHealerTargetMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: octarr
+            exp_annotations:
+              summary: Prometheus scrapes no octarr target
+              description: >-
+                No scrape of the job octarr in a quarter of an hour. The engine is down, or the
+                scrape job is gone or renamed.
+
+  # A write the audit counted fires at once.
+  - interval: 1m
+    input_series:
+      - series: 'octarr_healer_tentacle_writes_total{job="octarr", instance="engine:8080", app="torrents"}'
+        values: '0 0 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: OctarrHealerWrote
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: octarr
+              instance: engine:8080
+              app: torrents
+            exp_annotations:
+              summary: A write reached torrents through octarr's tentacles
+              description: >-
+                The tentacles' audit counted a write to the app. The healer is read-only and should
+                never write. Stop the engine and report this.

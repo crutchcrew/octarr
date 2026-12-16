@@ -1,0 +1,15 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+type Props = HTMLAttributes<'div'>
+
+const { props } = Astro
+---
+
+<ui-alert-dialog {...props}>
+	<slot />
+</ui-alert-dialog>
+
+<script>
+	import '@ui-sdk/web/alert-dialog'
+</script>

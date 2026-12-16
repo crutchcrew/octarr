@@ -1,0 +1,123 @@
+---
+import type { MergesAnswer } from '@octarr/core/api/healer-outcomes'
+import type { Answer } from '@octarr/core/server/engine/transport'
+import { Alert } from '@octarr/ui/alert'
+import { Badge } from '@octarr/ui/badge'
+import { Card } from '@octarr/ui/card'
+import { EmptyState } from '@octarr/ui/empty-state'
+
+import { proposalState } from '#/lib/healer'
+import { counted, mergeStatus } from '#/lib/outcomes'
+
+interface Props {
+	/* The series folded into another upstream, and the migration prepared for each. */
+	merges: Answer<MergesAnswer>
+}
+
+const { merges } = Astro.props
+---
+
+<div class="flex flex-col gap-6" data-healer-merges>
+	{!merges.ok && (
+		<Alert variant="destructive" title="The healer didn't answer">
+			{merges.message}
+		</Alert>
+	)}
+	{merges.ok && merges.data.merges.length === 0 && (
+		<EmptyState
+			title="No merges"
+			description="When a series is removed upstream and its files would fill another series' gaps, the healer prepares a merge here. None is needed now."
+			class="rounded-2xl border border-dashed border-border"
+		/>
+	)}
+	{merges.ok && merges.data.merges.length > 0 && (
+		<section aria-labelledby="merges" class="flex flex-col gap-3">
+			<h2 id="merges" class="text-lg font-semibold">
+				Merges
+			</h2>
+			<p class="text-sm text-muted-foreground">
+				Each one moves the files of a series removed upstream into the series that stays, then
+				retires the old entry. Nothing runs until the owner allows it.
+			</p>
+			<ul class="flex flex-col gap-3" aria-label="Prepared merges">
+				{merges.data.merges.map((merge) => (
+					<li>
+						<Card
+							class="flex flex-col gap-3"
+							data-merge={merge.key}
+							data-merge-status={merge.status}
+						>
+							<div class="flex flex-wrap items-start justify-between gap-2">
+								<div class="flex min-w-0 flex-col">
+									<h3 class="font-medium" data-merge-title>
+										{merge.survivor.title} ← {merge.source.title}
+									</h3>
+									<span class="text-xs text-muted-foreground">
+										{merge.app} · series {merge.survivor.id} takes the files of series{' '}
+										{merge.source.id}
+									</span>
+								</div>
+								<Badge variant={mergeStatus(merge.status).variant}>
+									{mergeStatus(merge.status).label}
+								</Badge>
+							</div>
+							<ul class="flex flex-wrap gap-2 text-sm">
+								<li data-merge-fills>
+									<Badge variant="info">
+										Fills {counted(merge.suppressed.length, 'missing episode')}
+									</Badge>
+								</li>
+								{merge.unexplained.length > 0 && (
+									<li data-merge-unexplained>
+										<Badge variant="warning">
+											{counted(merge.unexplained.length, 'other gap')} still searched for
+										</Badge>
+									</li>
+								)}
+								<li data-merge-completes={merge.completesSurvivor || undefined}>
+									<Badge variant={merge.completesSurvivor ? 'success' : 'neutral'}>
+										{merge.completesSurvivor
+											? `Completes ${merge.survivor.title}`
+											: `${merge.survivor.title} stays incomplete`}
+									</Badge>
+								</li>
+								<li data-merge-deletes={merge.deletesFiles ? 'yes' : 'no'}>
+									<Badge variant={merge.deletesFiles ? 'destructive' : 'success'}>
+										{merge.deletesFiles ? 'Deletes files' : 'Deletes no files'}
+									</Badge>
+								</li>
+							</ul>
+							{merge.suppressed.length > 0 && (
+								<p class="text-xs text-muted-foreground">
+									Taken out of the search while the merge waits: episodes{' '}
+									<span class="tabular-nums">{merge.suppressed.join(', ')}</span>.
+								</p>
+							)}
+							{merge.steps.length > 0 && (
+								<ol class="list-inside list-decimal text-sm" aria-label="Steps" data-merge-steps>
+									{merge.steps.map((step) => (
+										<li>{step}</li>
+									))}
+								</ol>
+							)}
+							<p class="flex flex-wrap gap-x-3 text-sm text-muted-foreground">
+								{merge.proposal !== null && (
+									<span data-merge-proposal={merge.proposal}>{proposalState(merge.proposal)}</span>
+								)}
+								{merge.decision !== null && (
+									<a
+										href={merge.decision.href}
+										class="text-accent hover:underline"
+										data-merge-decision
+									>
+										{merge.decision.label}
+									</a>
+								)}
+							</p>
+						</Card>
+					</li>
+				))}
+			</ul>
+		</section>
+	)}
+</div>

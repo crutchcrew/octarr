@@ -1,0 +1,151 @@
+---
+import type { DecisionView } from '@octarr/core/api/core-decisions'
+import { mappingHref } from '@octarr/core/lib/decisions'
+import { CLASS_LABEL, ruleOffer, size } from '@octarr/core/server/actions'
+import { Badge } from '@octarr/ui/badge'
+import { Button, ButtonLink } from '@octarr/ui/button'
+import { Card } from '@octarr/ui/card'
+import { Checkbox } from '@octarr/ui/checkbox'
+import { ConfirmAction } from '@octarr/ui/confirm-action'
+import { Time } from '@octarr/ui/time'
+
+interface Props {
+	decision: DecisionView
+	/* Whether the reader may answer. The engine checks again. */
+	answerable: boolean
+}
+
+const { decision, answerable } = Astro.props
+
+const fallback = decision.choices.find((choice) => choice.id === decision.defaultChoice)
+
+const replaces = decision.preview?.replaces ?? []
+
+// An import of reviewed files runs once its mapping is approved on the review page, which answers
+// the decision too: here it is only declined
+const mapping = mappingHref(decision)
+
+const choices =
+	mapping === null ? decision.choices : decision.choices.filter((choice) => !choice.executes)
+
+// An answer that runs the action can be kept as a rule for what it is about, and one that doesn't
+// as the opposite rule: the next proposal for it is then settled without asking. The playbook
+// says what a rule covers (a whole series, say), so the label names only the target's kind
+function rule(executes: boolean): { value: 'always' | 'never'; label: string } | null {
+	const offer = ruleOffer(decision, executes)
+
+	if (offer === null) {
+		return null
+	}
+
+	return offer === 'always'
+		? { value: 'always', label: `Always do this for this ${decision.target.kind}` }
+		: { value: 'never', label: `Never do this for this ${decision.target.kind}` }
+}
+---
+
+<Card
+	id={`decision-${decision.id}`}
+	class="flex scroll-mt-4 flex-col gap-3 target:ring-2 target:ring-accent"
+	data-decision={decision.id}
+	data-decision-status={decision.status}
+>
+	<div class="flex flex-wrap items-start justify-between gap-2">
+		<div class="flex min-w-0 flex-col">
+			<h3 class="font-medium">{decision.title}</h3>
+			<span class="text-xs break-all text-muted-foreground">
+				{decision.service} · {decision.playbook} · {decision.target.kind} {decision.target.id}
+			</span>
+		</div>
+		<Badge variant={decision.class === 'a3' || decision.class === 'esc' ? 'warning' : 'neutral'}>
+			{CLASS_LABEL[decision.class]}
+		</Badge>
+	</div>
+	{decision.summary && <p class="text-sm">{decision.summary}</p>}
+	{decision.preview && (
+		<div class="flex flex-col gap-1 text-sm" data-preview>
+			<p class="text-muted-foreground">
+				{decision.preview.summary ?? 'Approving replaces or removes:'}
+				{decision.preview.verified
+					? ' As the app lists it now.'
+					: ' The list was not read back from the app.'}
+			</p>
+			{replaces.length > 0 && (
+				<ul class="list-inside list-disc">
+					{replaces.map((item) => (
+						<li class="break-all">
+							{item.name}{' '}
+							<span class="text-xs text-muted-foreground">
+								({item.kind}, {size(item.size)})
+							</span>
+						</li>
+					))}
+				</ul>
+			)}
+		</div>
+	)}
+	{decision.status === 'open' && (
+		<p class="text-xs text-muted-foreground">
+			Without an answer, “{fallback?.label ?? decision.defaultChoice}” applies{' '}
+			<Time datetime={decision.deadlineAt} />.
+		</p>
+	)}
+	{mapping !== null && decision.status === 'open' && (
+		<ButtonLink href={mapping} variant="primary" size="sm" class="self-start" data-mapping-link>
+			Review the mapping
+		</ButtonLink>
+	)}
+	{decision.status === 'open' && answerable && (
+		<div class="flex flex-col gap-2">
+			{choices.map((choice) =>
+				choice.destructive && choice.executes ? (
+					<ConfirmAction
+						action="/decisions"
+						title={`${choice.label}: ${decision.title}?`}
+						description="This deletes or replaces data, and octarr can't bring it back."
+						consequences={replaces.map((item) => item.name)}
+						confirmLabel={choice.label}
+						variant="danger"
+						size="sm"
+					>
+						<Fragment slot="fields">
+							<input type="hidden" name="intent" value="answer" />
+							<input type="hidden" name="id" value={decision.id} />
+							<input type="hidden" name="choice" value={choice.id} />
+						</Fragment>
+						{choice.label}
+					</ConfirmAction>
+				) : (
+					<form method="post" action="/decisions" class="flex flex-wrap items-center gap-3">
+						<input type="hidden" name="intent" value="answer" />
+						<input type="hidden" name="id" value={decision.id} />
+						<input type="hidden" name="choice" value={choice.id} />
+						<Button
+							type="submit"
+							variant={choice.id === decision.defaultChoice ? 'outline' : 'primary'}
+							size="sm"
+						>
+							{choice.label}
+						</Button>
+						{rule(choice.executes) && (
+							<label class="flex items-center gap-2 text-xs text-muted-foreground">
+								<Checkbox name="remember" value={rule(choice.executes)?.value} />
+								{rule(choice.executes)?.label}
+							</label>
+						)}
+					</form>
+				),
+			)}
+		</div>
+	)}
+	{decision.status !== 'open' && (
+		<p class="text-xs text-muted-foreground">
+			{decision.status === 'default_applied'
+				? `No answer came: “${fallback?.label ?? decision.defaultChoice}” applied`
+				: `Answered “${decision.choices.find((choice) => choice.id === decision.chosen)?.label ?? decision.chosen ?? ''}”${decision.answeredVia === 'one_tap' ? ' with one tap' : ''}`}
+			{decision.remember &&
+				` and kept as an ${decision.remember === 'always' ? 'Always' : 'Never'} rule`}{' '}
+			{decision.answeredAt !== null && <Time datetime={decision.answeredAt} />}
+		</p>
+	)}
+</Card>

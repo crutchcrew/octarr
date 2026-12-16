@@ -1,0 +1,14 @@
+---
+import { Button } from '../button'
+import EmptyState from './empty-state.astro'
+
+interface Props {
+	action?: boolean
+}
+
+const { action } = Astro.props
+---
+
+<EmptyState title="No apps yet" description="Connect Sonarr, Radarr and the rest to see them here.">
+	{action && <Button>Connect an app</Button>}
+</EmptyState>

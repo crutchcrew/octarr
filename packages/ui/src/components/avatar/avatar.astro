@@ -1,0 +1,40 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+interface Props extends HTMLAttributes<'span'> {
+	/* The person's name: the picture's text, and the source of the initials. */
+	name: string
+	src?: string
+}
+
+const { name, src, class: className, ...props } = Astro.props
+
+const initials = name
+	.split(/\s+/u)
+	.slice(0, 2)
+	.map((word) => [...word][0]?.toUpperCase() ?? '')
+	.join('')
+
+// The host carries the one name: the picture and the initials are both drawings of it
+---
+
+<ui-avatar
+	role="img"
+	aria-label={name}
+	class={cx(
+		'relative inline-grid size-9 shrink-0 place-items-center overflow-hidden rounded-full bg-muted text-sm font-medium text-foreground select-none',
+		className,
+	)}
+	{...props}
+>
+	{src && <img {src} alt="" class="col-start-1 row-start-1 size-full object-cover" />}
+	<ui-avatar-fallback class="col-start-1 row-start-1" aria-hidden="true">
+		{initials}
+	</ui-avatar-fallback>
+</ui-avatar>
+
+<script>
+	import '@ui-sdk/web/avatar'
+</script>

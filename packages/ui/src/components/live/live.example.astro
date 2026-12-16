@@ -1,0 +1,249 @@
+---
+import { Badge } from '../badge'
+import { Button } from '../button'
+import { ConfirmAction } from '../confirm-action'
+import { Input } from '../input'
+import { Progress } from '../progress'
+import { Time } from '../time'
+import { Toaster } from '../toast'
+import Live from './live.astro'
+
+const now = Date.now()
+
+const downloads = [
+	{ id: 'severance', title: 'Severance S02E04', percent: 12, client: 'qBittorrent', age: 40_000 },
+	{ id: 'dune', title: 'Dune: Part Two', percent: 64, client: 'SABnzbd', age: 9 * 60_000 },
+	{ id: 'andor', title: 'Andor S02E01', percent: 88, client: 'qBittorrent', age: 47 * 60_000 },
+]
+
+// The story site has no event stream and no routes of its own, so the script below stands in for
+// the server: it answers the request for the stream and reports a change when a button asks,
+// answers the region with this page's own markup moved on by a step, and takes the post of a
+// confirmed removal. `src` is the page itself: a real route would see the `Oc-Fragment` header
+// and render the region alone
+---
+
+<div class="group flex w-full max-w-md flex-col gap-4">
+	<div class="flex flex-wrap items-center gap-2">
+		<Button variant="outline" size="sm" data-live="change">
+			Report a change
+		</Button>
+		<Button variant="outline" size="sm" data-live="drop">
+			Drop the stream
+		</Button>
+		<Button variant="outline" size="sm" data-live="expire">
+			End the session
+		</Button>
+		<Badge variant="success" class="ms-auto not-group-has-[[data-state=idle]]:hidden">
+			Idle
+		</Badge>
+		<Badge variant="info" class="ms-auto not-group-has-[[data-state=refreshing]]:hidden">
+			Refreshing
+		</Badge>
+		<Badge variant="warning" class="ms-auto not-group-has-[[data-state=offline]]:hidden">
+			Offline
+		</Badge>
+		<Badge variant="destructive" class="ms-auto not-group-has-[[data-state=stale]]:hidden">
+			Stale
+		</Badge>
+	</div>
+	<Live
+		topic="downloads"
+		src={Astro.url.pathname}
+		announce="The downloads changed"
+		class="flex flex-col gap-3"
+	>
+		<Input
+			id="live-note"
+			name="note"
+			aria-label="Note"
+			placeholder="Type here, then report a change"
+		/>
+		<ul class="flex flex-col gap-3">
+			{downloads.map((download) => (
+				<li
+					id={`download-${download.id}`}
+					class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-4 text-sm"
+				>
+					<div class="flex items-baseline justify-between gap-4">
+						<label for={`progress-${download.id}`} class="font-medium">
+							{download.title}
+						</label>
+						<span class="text-muted-foreground tabular-nums" data-percent>
+							{download.percent}%
+						</span>
+					</div>
+					<Progress id={`progress-${download.id}`} value={download.percent} />
+					<div class="flex items-start justify-between gap-4">
+						<details id={`details-${download.id}`} class="text-muted-foreground">
+							<summary class="cursor-default select-none">Details</summary>
+							<p class="pt-1">
+								{download.client}, started <Time datetime={now - download.age} />
+							</p>
+						</details>
+						<ConfirmAction
+							action={Astro.url.pathname}
+							variant="danger"
+							size="sm"
+							title={`Remove ${download.title}?`}
+							description="octarr stops the download and tells Sonarr to forget it."
+							consequences={['The files downloaded so far are deleted.']}
+							confirmLabel="Remove"
+							successMessage={`${download.title} removed`}
+						>
+							<input slot="fields" type="hidden" name="download" value={download.id} />
+							Remove
+						</ConfirmAction>
+					</div>
+				</li>
+			))}
+		</ul>
+	</Live>
+</div>
+<Toaster />
+
+<script>
+	import { FRAGMENT_HEADER } from './live.fragment'
+
+	const STEP = 9
+
+	/* The pretend event streams that are open: one, or none while it is down. */
+	const streams: ReadableStreamDefaultController<Uint8Array>[] = []
+
+	const encoder = new TextEncoder()
+
+	/* How many changes the pretend server has seen. */
+	let version = 0
+
+	let expired = false
+
+	/* The downloads a confirmed post removed. */
+	const removed = new Set<string>()
+
+	/*
+	 * The pretend event stream: it answers after a moment, sends its heartbeat and then says only
+	 * what the buttons make it say. A session that ended is refused, which ends the stream for
+	 * the page.
+	 */
+	async function listen(signal?: AbortSignal | null): Promise<Response> {
+		await new Promise((resolve) => {
+			setTimeout(resolve, 150)
+		})
+
+		if (expired) {
+			return new Response('', { status: 401 })
+		}
+
+		const body = new ReadableStream<Uint8Array>({
+			start: (controller) => {
+				streams.push(controller)
+				controller.enqueue(encoder.encode(': ping\n\n'))
+				signal?.addEventListener('abort', () => {
+					streams.splice(streams.indexOf(controller), 1)
+				})
+			},
+		})
+
+		return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+	}
+
+	/* What the server would render after `version` changes: every download further along, the done ones gone. */
+	function render(page: string): string {
+		const region = new DOMParser().parseFromString(page, 'text/html').querySelector('oc-live')
+
+		for (const row of region?.querySelectorAll('li[id]') ?? []) {
+			const bar = row.querySelector('progress')
+			const percent = Number(bar?.getAttribute('value')) + version * STEP
+
+			if (percent >= 100 + STEP || removed.has(row.id)) {
+				row.remove()
+			} else {
+				const shown = Math.min(percent, 100)
+				const label = row.querySelector('[data-percent]')
+
+				bar?.setAttribute('value', `${shown}`)
+
+				if (label) {
+					label.textContent = shown === 100 ? 'Imported' : `${shown}%`
+				}
+			}
+		}
+
+		// The order turns around with every change, so the rows have to move
+		if (version % 2 === 1) {
+			const rows = [...(region?.querySelectorAll('li[id]') ?? [])].toReversed()
+
+			region?.querySelector('ul')?.replaceChildren(...rows)
+		}
+
+		return region?.innerHTML ?? ''
+	}
+
+	const request = globalThis.fetch.bind(globalThis)
+
+	/* The pretend server: a region's fetch gets this page's own region, a few changes on. */
+	async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+		if (init?.method === 'POST') {
+			removed.add(`download-${new URLSearchParams(`${init.body}`).get('download')}`)
+
+			return Response.json({})
+		}
+
+		const headers = new Headers(init?.headers)
+
+		if (headers.get('Accept') === 'text/event-stream') {
+			return listen(init?.signal)
+		}
+
+		if (!headers.has(FRAGMENT_HEADER)) {
+			return request(input, init)
+		}
+
+		if (expired) {
+			return new Response('', { status: 401 })
+		}
+
+		const page = await request(location.pathname)
+
+		return new Response(render(await page.text()), { headers: { 'Content-Type': 'text/html' } })
+	}
+
+	Object.assign(globalThis, { fetch: answer })
+
+	function report(): void {
+		const data = JSON.stringify({ topics: ['downloads'], version: (version += 1) })
+
+		streams.at(-1)?.enqueue(encoder.encode(`event: change\ndata: ${data}\n\n`))
+	}
+
+	/* The connection breaks: the page waits and asks for the stream again. */
+	function drop(): void {
+		streams.pop()?.error(new TypeError('The connection was lost'))
+	}
+
+	function press(action: string | undefined): void {
+		switch (action) {
+			case 'drop': {
+				drop()
+				break
+			}
+
+			case 'expire': {
+				// The stream is refused as it is asked for again, and the fragment would be too
+				expired = true
+				drop()
+				break
+			}
+
+			default: {
+				report()
+			}
+		}
+	}
+
+	for (const button of document.querySelectorAll<HTMLElement>('[data-live]')) {
+		button.addEventListener('click', () => {
+			press(button.dataset.live)
+		})
+	}
+</script>

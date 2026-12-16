@@ -1,0 +1,23 @@
+---
+import { Button } from '../button'
+import MenuContent from './menu-content.astro'
+import MenuItem from './menu-item.astro'
+import MenuSeparator from './menu-separator.astro'
+import MenuTrigger from './menu-trigger.astro'
+import Menu from './menu.astro'
+---
+
+<Menu>
+	<MenuTrigger>
+		<Button variant="outline">Account</Button>
+	</MenuTrigger>
+	<MenuContent>
+		<MenuItem href="#settings">Settings</MenuItem>
+		<MenuItem value="theme">Switch theme</MenuItem>
+		<MenuItem value="invite" disabled>
+			Invite someone
+		</MenuItem>
+		<MenuSeparator />
+		<MenuItem value="sign-out">Sign out</MenuItem>
+	</MenuContent>
+</Menu>

@@ -1,0 +1,14 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+import { titleClasses } from '../dialog'
+
+type Props = HTMLAttributes<'h2'>
+
+const { class: className, ...props } = Astro.props
+---
+
+<ui-alert-dialog-title class={cx(titleClasses, className)} {...props}>
+	<slot />
+</ui-alert-dialog-title>

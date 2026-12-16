@@ -1,0 +1,28 @@
+---
+import Check from '@lucide/astro/icons/check'
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+type Props = Omit<HTMLAttributes<'input'>, 'type'>
+
+const { class: className, ...props } = Astro.props
+
+// A native checkbox: it works, submits and is announced before any script loads
+---
+
+<span data-slot="checkbox" class="relative inline-grid size-5 shrink-0 place-items-center">
+	<input
+		{...props}
+		type="checkbox"
+		class={cx(
+			'peer size-5 appearance-none rounded-md border border-input bg-surface transition-colors checked:border-accent checked:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50 aria-invalid:border-destructive',
+			className,
+		)}
+	/>
+	<Check
+		class="pointer-events-none absolute hidden size-3.5 text-accent-foreground peer-checked:block peer-disabled:opacity-50"
+		stroke-width="3"
+		aria-hidden="true"
+	/>
+</span>

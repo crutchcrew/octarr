@@ -1,0 +1,99 @@
+---
+import type { FilterOption, IncidentsAnswer } from '@octarr/core/api/healer-incidents'
+import type { Answer } from '@octarr/core/server/engine/transport'
+import { Button } from '@octarr/ui/button'
+import { Field, FieldLabel } from '@octarr/ui/field'
+import { Select } from '@octarr/ui/select'
+
+import { incidentState, stage } from '#/lib/healer'
+
+interface Props {
+	/* The choices to filter by come with the incidents. */
+	answer: Answer<IncidentsAnswer>
+	/* The filters, as the page's address has them. */
+	query: URLSearchParams
+}
+
+const { answer, query } = Astro.props
+
+function value(key: string): string {
+	return query.get(key) ?? ''
+}
+
+/* The choices of one filter, with the one asked for kept even when nothing on record has it. */
+function choices(options: FilterOption[], key: string): FilterOption[] {
+	const asked = value(key)
+
+	return asked === '' || options.some((option) => option.value === asked)
+		? options
+		: [...options, { value: asked, label: asked, count: 0 }]
+}
+
+const statuses = [
+	{ value: 'active', label: 'Not resolved' },
+	{ value: 'all', label: 'Every state' },
+	...['open', 'needs_decision', 'acting', 'escalated', 'resolved'].map((state) => ({
+		value: state,
+		label: incidentState(state).label,
+	})),
+]
+
+// A plain form that asks for the page again: filtering works with scripts off
+---
+
+<form
+	method="get"
+	action="/healer/incidents"
+	role="search"
+	aria-label="Filter the incidents"
+	class="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_1fr_auto] lg:items-end"
+	data-incident-filters
+>
+	<Field>
+		<FieldLabel for="incidents-status">State</FieldLabel>
+		<Select id="incidents-status" name="status">
+			{statuses.map((status) => (
+				<option
+					value={status.value}
+					selected={(value('status') || 'active') === status.value || undefined}
+				>
+					{status.label}
+				</option>
+			))}
+		</Select>
+	</Field>
+	<Field>
+		<FieldLabel for="incidents-cause">Cause</FieldLabel>
+		<Select id="incidents-cause" name="cause">
+			<option value="">Every cause</option>
+			{choices(answer.ok ? answer.data.causes : [], 'cause').map((cause) => (
+				<option value={cause.value} selected={value('cause') === cause.value || undefined}>
+					{cause.label}
+				</option>
+			))}
+		</Select>
+	</Field>
+	<Field>
+		<FieldLabel for="incidents-stage">Stage</FieldLabel>
+		<Select id="incidents-stage" name="stage">
+			<option value="">Every stage</option>
+			{choices(answer.ok ? answer.data.stages : [], 'stage').map((one) => (
+				<option value={one.value} selected={value('stage') === one.value || undefined}>
+					{stage(one.value)}
+				</option>
+			))}
+		</Select>
+	</Field>
+	<Field>
+		<FieldLabel for="incidents-app">App</FieldLabel>
+		<Select id="incidents-app" name="app">
+			<option value="">Every app</option>
+			{choices(answer.ok ? answer.data.apps : [], 'app').map((app) => (
+				<option value={app.value} selected={value('app') === app.value || undefined}>
+					{app.label}
+				</option>
+			))}
+		</Select>
+	</Field>
+	<Button type="submit">Show</Button>
+</form>

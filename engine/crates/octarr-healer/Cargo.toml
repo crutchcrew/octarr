@@ -1,0 +1,42 @@
+[package]
+name = "octarr-healer"
+description = "The healer service: finds out why media is missing and repairs it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+nix.workspace = true
+octarr-core.workspace = true
+octarr-tentacles.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+toml.workspace = true
+ts-rs = { workspace = true, optional = true }
+unicode-normalization.workspace = true
+url.workspace = true
+
+[features]
+# The import rehearsal the end-to-end suite drives the mapping review with. Never in a release
+# build: without it `OCTARR_HEALER_IMPORT_REHEARSAL=1` does nothing.
+e2e-rehearsal = []
+# The TypeScript types of what the service's API sends, for `bun run types`
+ts = ["dep:ts-rs", "octarr-core/ts"]
+
+[dev-dependencies]
+octarr-core = { workspace = true, features = ["test-support"] }
+octarr-mocks.workspace = true
+proptest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tower.workspace = true
+uuid.workspace = true

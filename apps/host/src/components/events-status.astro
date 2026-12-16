@@ -1,0 +1,27 @@
+---
+interface Props {
+	/* The event bus's version when the page was drawn. */
+	version: number
+	/* How many event streams were open then. */
+	streams: number
+}
+
+const { version, streams } = Astro.props
+
+const numbers = new Intl.NumberFormat('en')
+---
+
+<dl
+	id="events-status"
+	aria-label="Event bus"
+	class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm"
+>
+	<dt class="text-muted-foreground">Version</dt>
+	<dd class="font-mono tabular-nums" data-version>
+		{version}
+	</dd>
+	<dt class="text-muted-foreground">Open streams</dt>
+	<dd class="tabular-nums" data-streams>
+		{numbers.format(streams)}
+	</dd>
+</dl>

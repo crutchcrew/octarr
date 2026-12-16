@@ -1,0 +1,21 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+interface Props extends HTMLAttributes<'span'> {
+	/* The `id` of the control this names. */
+	for: string
+}
+
+const { for: controlId, class: className, ...props } = Astro.props
+---
+
+<ui-field-label
+	class={cx('text-sm font-medium text-foreground data-disabled:opacity-60', className)}
+	{...props}
+>
+	<label for={controlId}>
+		<slot />
+	</label>
+</ui-field-label>

@@ -1,0 +1,28 @@
+import type { Mode, PlaybookMode, Target } from '../../api/core-actions'
+
+/** A change to the action kernel's switches. Admins only, signed in. */
+export type ModeChange =
+	| { op: 'set_mode'; mode: Mode }
+	| { op: 'set_playbook_mode'; service: string; playbook: string | null; mode: PlaybookMode | null }
+	| { op: 'engage_safe_mode'; reason: string }
+	| { op: 'clear_safe_mode' }
+	| { op: 'remove_rule'; id: string }
+
+/** An answer to a decision, as a page sends it. */
+export interface DecisionAnswer {
+	choice: string
+	/** An Always or Never rule to keep, for this playbook and this target. */
+	remember: 'always' | 'never' | null
+	/** The reader agreed to an action that deletes or replaces something. */
+	confirmed: boolean
+}
+
+/** One action a page asks the kernel for: one playbook, aimed at one thing. */
+export interface ProposalItem {
+	playbook: string
+	target: Target
+	/** What it does, in a sentence, as the ledger shows it. */
+	description: string
+	/** What the playbook's handler needs to do it. */
+	params: object
+}

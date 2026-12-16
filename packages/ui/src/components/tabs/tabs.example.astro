@@ -1,0 +1,25 @@
+---
+import TabsList from './tabs-list.astro'
+import TabsPanel from './tabs-panel.astro'
+import TabsTab from './tabs-tab.astro'
+import Tabs from './tabs.astro'
+---
+
+<Tabs value="account" class="w-full max-w-md">
+	<TabsList label="Settings">
+		<TabsTab value="account">Account</TabsTab>
+		<TabsTab value="security">Security</TabsTab>
+		<TabsTab value="tokens" disabled>
+			Tokens
+		</TabsTab>
+	</TabsList>
+	<TabsPanel value="account" selected class="text-sm text-muted-foreground">
+		Your name and picture.
+	</TabsPanel>
+	<TabsPanel value="security" class="text-sm text-muted-foreground">
+		Your password and passkeys.
+	</TabsPanel>
+	<TabsPanel value="tokens" class="text-sm text-muted-foreground">
+		Tokens for scripts.
+	</TabsPanel>
+</Tabs>

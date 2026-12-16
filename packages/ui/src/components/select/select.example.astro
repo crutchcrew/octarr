@@ -1,0 +1,50 @@
+---
+import { Button } from '../button'
+import { Field, FieldDescription, FieldError, FieldLabel } from '../field'
+import Select from './select.astro'
+
+interface Props {
+	/* Renders the app field with an error the server found. */
+	serverError?: string
+	disabled?: boolean
+}
+
+const { serverError, disabled } = Astro.props
+
+// The form submits with GET, so the chosen values show in the address with or without a script
+---
+
+<form class="flex w-full max-w-sm flex-col gap-4" method="get">
+	<Field invalid={serverError !== undefined}>
+		<FieldLabel for="select-app">App</FieldLabel>
+		<Select id="select-app" name="app" placeholder="Choose an app" required {disabled}>
+			<optgroup label="Media">
+				<option value="sonarr">Sonarr</option>
+				<option value="radarr">Radarr</option>
+				<option value="lidarr">Lidarr</option>
+			</optgroup>
+			<optgroup label="Indexers">
+				<option value="prowlarr">Prowlarr</option>
+			</optgroup>
+		</Select>
+		<FieldDescription>The app whose queue octarr watches.</FieldDescription>
+		<FieldError match="valueMissing">Choose an app.</FieldError>
+		{serverError && <FieldError>{serverError}</FieldError>}
+	</Field>
+	<Field>
+		<FieldLabel for="select-interval">Check every</FieldLabel>
+		<Select id="select-interval" name="interval" {disabled}>
+			<option value="1">Minute</option>
+			<option value="5" selected>
+				5 minutes
+			</option>
+			<option value="15">15 minutes</option>
+			<option value="60" disabled>
+				Hour
+			</option>
+		</Select>
+	</Field>
+	<Button type="submit" {disabled}>
+		Save
+	</Button>
+</form>

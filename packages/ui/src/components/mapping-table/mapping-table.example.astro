@@ -1,0 +1,111 @@
+---
+import { ConfirmAction } from '../confirm-action'
+import { Toaster } from '../toast'
+import MappingTable from './mapping-table.astro'
+import type { MappingFile, MappingTarget } from './mapping-table.client'
+
+interface Props {
+	/* The proposal maps two files to one episode. */
+	conflict?: boolean
+	/* Squeezes the table into a phone's width. */
+	narrow?: boolean
+}
+
+const { conflict, narrow } = Astro.props
+
+const targets: MappingTarget[] = [
+	{ value: '101', label: 'S01E01 · Pilot Light', group: 'Season 1' },
+	{ value: '102', label: 'S01E02 · The Long Way Home', group: 'Season 1' },
+	{ value: '103', label: 'S01E03 · Low Tide', group: 'Season 1' },
+	{ value: '104', label: 'S01E04 · Static', group: 'Season 1' },
+	{
+		value: '103+104',
+		label: 'S01E03–E04 · Low Tide / Static',
+		episodes: ['103', '104'],
+		group: 'Season 1',
+	},
+]
+
+const files: MappingFile[] = [
+	{
+		id: 'f1',
+		path: 'Northern.Lights.S01/01 - Pilot Light.mkv',
+		size: '1.4 GB',
+		duration: '44 min',
+		tier: 3,
+		confidence: 'high',
+		proposed: '101',
+	},
+	{
+		id: 'f2',
+		path: 'Northern.Lights.S01/02 - The Long Way Home.mkv',
+		size: '1.3 GB',
+		duration: '43 min',
+		tier: 3,
+		confidence: 'high',
+		proposed: '102',
+	},
+	{
+		id: 'f3',
+		path: 'Northern.Lights.S01/03-04 - Low Tide and Static.mkv',
+		size: '2.7 GB',
+		duration: '1 h 27 min',
+		flags: ['multi-episode'],
+		tier: 6,
+		confidence: 'low',
+		note: 'The title matched two episodes; check that both are in this file.',
+		proposed: '103+104',
+	},
+	{
+		id: 'f4',
+		path: 'Northern.Lights.S01/Extras/Behind the Scenes.mkv',
+		size: '310 MB',
+		duration: '12 min',
+		flags: ['extra'],
+		tier: 7,
+		confidence: 'low',
+		proposed: conflict ? '104' : undefined,
+	},
+	{
+		id: 'f5',
+		path: 'Northern.Lights.S01/sample.mkv',
+		size: '24 MB',
+		duration: '1 min',
+		flags: ['sample'],
+		tier: 7,
+		confidence: 'low',
+	},
+]
+
+// The table sits in the confirmed action's form, so its selects are that form's fields and the
+// approve button is the form's own. An app places the toaster once in its layout
+---
+
+<div class:list={['w-full', narrow ? 'max-w-80' : 'max-w-3xl']}>
+	<ConfirmAction
+		action={Astro.url.pathname}
+		title="Import these files?"
+		description="Sonarr imports each mapped file as the episode chosen for it. Skipped files stay in the download."
+		confirmLabel="Import"
+		successMessage="Import started"
+	>
+		<MappingTable
+			slot="fields"
+			caption="Files of Northern Lights S01 → episodes"
+			{files}
+			{targets}
+		/>
+		Approve
+	</ConfirmAction>
+</div>
+<Toaster />
+
+<script>
+	// The story site has no server to post to: the import is answered here
+	const request = globalThis.fetch.bind(globalThis)
+
+	Object.assign(globalThis, {
+		fetch: async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+			init?.method === 'POST' ? Response.json({}) : request(input, init),
+	})
+</script>

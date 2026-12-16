@@ -1,0 +1,104 @@
+---
+import {
+	AlertDialog,
+	AlertDialogClose,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogTitle,
+	AlertDialogTrigger,
+} from '@octarr/ui/alert-dialog'
+import { Button } from '@octarr/ui/button'
+
+interface Props {
+	/* The token's id. */
+	id: string
+	/* The token's name, for the question. */
+	name: string
+	/* The id of the page's GET form that asks without a script (`?revoke=<id>`). */
+	ask: string
+}
+
+const { id, name, ask } = Astro.props
+
+// Without a script the button submits the page's GET form, and the page asks the question itself:
+// the dialog never shows. With one, the element below turns it into a plain button, the dialog
+// asks instead, and its agreeing answer submits the form inside it
+---
+
+<octarr-confirm>
+	<AlertDialog>
+		<AlertDialogTrigger>
+			<Button
+				type="submit"
+				form={ask}
+				name="revoke"
+				value={id}
+				variant="outline"
+				size="sm"
+				aria-label={`Revoke ${name}`}
+			>
+				Revoke
+			</Button>
+		</AlertDialogTrigger>
+		{/* The dialog sits in a right-aligned table cell, and its text would follow that */}
+		<AlertDialogContent class="text-start">
+			<form method="post" class="flex flex-col gap-4">
+				<input type="hidden" name="intent" value="revoke" />
+				<input type="hidden" name="id" value={id} />
+				<div class="flex flex-col gap-1.5">
+					<AlertDialogTitle>Revoke {name}?</AlertDialogTitle>
+					<AlertDialogDescription>
+						Scripts that use it stop working at once. You can't undo this.
+					</AlertDialogDescription>
+				</div>
+				<div class="flex justify-end gap-2">
+					<AlertDialogClose>
+						<Button variant="ghost">Cancel</Button>
+					</AlertDialogClose>
+					<AlertDialogClose value="confirm">
+						<Button type="submit" variant="destructive">
+							Revoke
+						</Button>
+					</AlertDialogClose>
+				</div>
+			</form>
+		</AlertDialogContent>
+	</AlertDialog>
+</octarr-confirm>
+
+<script>
+	import * as v from 'valibot'
+
+	/** What the dialog says when it closes on the agreeing answer. */
+	const Confirmed = v.object({ value: v.literal(false), returnValue: v.literal('confirm') })
+
+	/**
+	 * Lets the dialog ask: the trigger stops submitting the form that asks without a script, and
+	 * the agreeing answer submits the dialog's own form once the dialog has closed on it.
+	 */
+	class Confirm extends HTMLElement {
+		public connectedCallback(): void {
+			for (const button of this.querySelectorAll<HTMLButtonElement>(
+				'ui-alert-dialog-trigger button[type="submit"]',
+			)) {
+				button.type = 'button'
+				button.removeAttribute('form')
+			}
+
+			const form = this.querySelector('ui-alert-dialog-content form')
+
+			// Its events don't bubble, so the dialog itself is listened to
+			this.querySelector('ui-alert-dialog')?.addEventListener('openchange', (event) => {
+				if (
+					event instanceof CustomEvent &&
+					v.is(Confirmed, event.detail) &&
+					form instanceof HTMLFormElement
+				) {
+					form.requestSubmit()
+				}
+			})
+		}
+	}
+
+	customElements.define('octarr-confirm', Confirm)
+</script>

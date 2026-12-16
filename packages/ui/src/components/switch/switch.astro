@@ -1,0 +1,24 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+type Props = Omit<HTMLAttributes<'input'>, 'type' | 'role'>
+
+const { class: className, ...props } = Astro.props
+
+// A native checkbox in the switch role: it works, submits and is announced before any script loads
+---
+
+<span data-slot="switch" class="relative inline-flex h-6 w-10 shrink-0">
+	<input
+		{...props}
+		type="checkbox"
+		role="switch"
+		class={cx(
+			'peer size-full appearance-none rounded-full bg-input transition-colors checked:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50',
+			className,
+		)}
+	/>
+	<span class="pointer-events-none absolute top-0.5 left-0.5 size-5 rounded-full bg-surface shadow-sm transition-transform peer-checked:translate-x-4 peer-disabled:opacity-80 motion-reduce:transition-none rtl:right-0.5 rtl:left-auto rtl:peer-checked:-translate-x-4"></span>
+</span>

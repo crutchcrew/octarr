@@ -1,0 +1,31 @@
+---
+import { Button } from '../button'
+import DialogClose from './dialog-close.astro'
+import DialogContent from './dialog-content.astro'
+import DialogDescription from './dialog-description.astro'
+import DialogTitle from './dialog-title.astro'
+import DialogTrigger from './dialog-trigger.astro'
+import Dialog from './dialog.astro'
+---
+
+<Dialog>
+	<DialogTrigger>
+		<Button variant="outline">Open dialog</Button>
+	</DialogTrigger>
+	<DialogContent>
+		<div class="flex flex-col gap-1.5">
+			<DialogTitle>Connect an app</DialogTitle>
+			<DialogDescription>
+				octarr reaches the app with the address and key you give it.
+			</DialogDescription>
+		</div>
+		<div class="flex justify-end gap-2">
+			<DialogClose>
+				<Button variant="ghost">Cancel</Button>
+			</DialogClose>
+			<DialogClose>
+				<Button>Done</Button>
+			</DialogClose>
+		</div>
+	</DialogContent>
+</Dialog>

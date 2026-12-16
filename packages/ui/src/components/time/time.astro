@@ -1,0 +1,52 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+import { formatAbsolute, toTime, UNKNOWN_TIME, type TimeFormat } from './time.format'
+
+interface Props extends Omit<HTMLAttributes<'time'>, 'datetime'> {
+	/* The moment itself: a date, an ISO string or epoch milliseconds. Missing or unreadable, the
+	   slot is shown in its place, or the value as it came. */
+	datetime: Date | string | number | null | undefined
+	/* What the reader sees once the element is upgraded. `duration` is the time passed since. */
+	format?: TimeFormat
+	/* The language of the text the server writes. The browser reads the page's `lang`. */
+	locale?: string
+	/* The zone the server writes the time in, and names. The browser uses the reader's own. */
+	timeZone?: string
+}
+
+const {
+	datetime,
+	format = 'relative',
+	locale = 'en',
+	timeZone = 'UTC',
+	class: className,
+	...props
+} = Astro.props
+
+const time = toTime(datetime)
+
+// What was passed, where it is not a time: a date that is no date has nothing to show
+const given = datetime instanceof Date ? '' : `${datetime ?? ''}`
+
+// The server writes the date and time in words, so the page reads right before the element upgrades
+// and with scripts off. Tabular digits keep the width as the numbers change. A value that is no
+// time gets no `<time>`, which would claim one: the element leaves it as it is
+---
+
+<oc-time {format} class={cx('whitespace-nowrap tabular-nums', className)}>
+	{time === undefined ? (
+		<span {...props}>
+			<slot>{given === '' ? UNKNOWN_TIME : given}</slot>
+		</span>
+	) : (
+		<time datetime={new Date(time).toISOString()} {...props}>
+			{formatAbsolute(time, locale, timeZone)}
+		</time>
+	)}
+</oc-time>
+
+<script>
+	import './time.element'
+</script>

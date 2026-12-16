@@ -1,0 +1,12 @@
+# Product names the docs use as words, on top of clippy's defaults ("..").
+doc-valid-idents = [
+	"SQLite",
+	"qBittorrent",
+	"WebAuthn",
+	"FlareSolverr",
+	"IMDb",
+	"OpenAPI",
+	"PeX",
+	"WebUI",
+	"..",
+]

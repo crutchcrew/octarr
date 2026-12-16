@@ -1,0 +1,27 @@
+[package]
+name = "octarr-tentacles"
+description = "The tentacles of octarr: typed clients for the apps it reaches into"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+hyper.workspace = true
+jiff.workspace = true
+octarr-core.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+octarr-core = { workspace = true, features = ["test-support"] }
+octarr-mocks.workspace = true
+tokio = { workspace = true, features = ["io-util", "test-util"] }
+
+[lints]
+workspace = true

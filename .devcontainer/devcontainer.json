@@ -11,9 +11,9 @@
 	"remoteEnv": {
 		"SSH_AUTH_SOCK": "/ssh-agent"
 	},
-	"forwardPorts": [8888],
+	"forwardPorts": [7575],
 	"portsAttributes": {
-		"8888": { "label": "octarr dev server" }
+		"7575": { "label": "octarr dev server" }
 	},
 	"features": {
 		"ghcr.io/devcontainers/features/common-utils:2": {
@@ -32,12 +32,11 @@
 				"oven.bun-vscode",
 				"oxc-project.oxc",
 				"bradlc.vscode-tailwindcss",
-				"streetsidesoftware.code-spell-checker"
+				"astro-build.astro-vscode"
 			],
 			"settings": {
 				"editor.formatOnSave": true,
 				"oxc.enable": true,
-				"cSpell.enabled": true,
 				"editor.defaultFormatter": "oxc.oxc-vscode",
 				"tailwindCSS.codeLens": true,
 				"tailwindCSS.classFunctions": ["cx", "createVariants"],

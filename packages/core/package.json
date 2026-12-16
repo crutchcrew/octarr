@@ -1,0 +1,36 @@
+{
+	"name": "@octarr/core",
+	"version": "0.0.1",
+	"private": true,
+	"license": "AGPL-3.0-only",
+	"type": "module",
+	"imports": {
+		"#/*": "./src/*"
+	},
+	"exports": {
+		"./env": "./src/env.d.ts",
+		"./main.css": "./src/main.css",
+		"./api/*": "./src/api/*.ts",
+		"./components/*": "./src/components/*.astro",
+		"./layouts/*": "./src/layouts/*.astro",
+		"./lib/*": "./src/lib/*.ts",
+		"./server/engine/transport": "./src/server/engine/transport.ts",
+		"./server/engine/client": "./src/server/engine/client.ts",
+		"./server/engine/writes": "./src/server/engine/writes.ts",
+		"./server/*": "./src/server/*.ts"
+	},
+	"scripts": {
+		"types": "bun scripts/types.ts"
+	},
+	"dependencies": {
+		"@crutchcrew/invariant": "^1.1.1",
+		"valibot": "^1.6.0"
+	},
+	"devDependencies": {
+		"@astrojs/check": "^0.9.12",
+		"@octarr/ui": "workspace:*",
+		"astro": "^7.5.0",
+		"tailwindcss": "^4.3.5",
+		"typescript": "^6.0.3"
+	}
+}

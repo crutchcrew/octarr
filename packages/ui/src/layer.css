@@ -1,0 +1,5 @@
+/*
+ * Import this first, above Tailwind. It declares the SDK's cascade layer before every other, so any
+ * class wins over the SDK's own rules, and it keeps closed popups hidden before the elements upgrade.
+ */
+@import '@ui-sdk/core/layer.css';

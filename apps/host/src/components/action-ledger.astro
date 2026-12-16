@@ -1,0 +1,342 @@
+---
+import type { LedgerAnswer } from '@octarr/core/api/core-actions'
+import {
+	actorLabel,
+	canUndo,
+	CLASS_LABEL,
+	latchedBy,
+	MODE_LABEL,
+	MODE_WORDS,
+	MODES,
+	size,
+	STATUS_LABEL,
+	STATUS_TONE,
+} from '@octarr/core/server/actions'
+import type { Answer } from '@octarr/core/server/engine/client'
+import { Alert } from '@octarr/ui/alert'
+import { Badge } from '@octarr/ui/badge'
+import { Button } from '@octarr/ui/button'
+import { Card } from '@octarr/ui/card'
+import { ConfirmAction } from '@octarr/ui/confirm-action'
+import { EmptyState } from '@octarr/ui/empty-state'
+import { Input } from '@octarr/ui/input'
+import { Select } from '@octarr/ui/select'
+import { Time } from '@octarr/ui/time'
+
+interface Props {
+	ledger: Answer<LedgerAnswer>
+	/* Whether the reader is an admin, who may switch modes and undo. The engine checks again. */
+	admin: boolean
+	/* The filter the page was asked with, to keep its fields filled in. */
+	filter: { status: string; class: string }
+}
+
+const { ledger, admin, filter } = Astro.props
+
+const STATUSES = Object.entries(STATUS_LABEL)
+
+const CLASSES = Object.entries(CLASS_LABEL)
+
+const RULE_LABEL = { always: 'Always', never: 'Never' } as const
+
+// A playbook's or a service's own mode only narrows the global one
+const PLAYBOOK_MODES = [
+	{ value: 'inherit', label: 'Follow the mode' },
+	{ value: 'auto', label: 'Auto, at most' },
+	{ value: 'assist', label: 'Assist, at most' },
+	{ value: 'observe', label: 'Observe' },
+	{ value: 'off', label: 'Off' },
+]
+---
+
+{!ledger.ok && (
+	<Alert variant="destructive" title="The ledger couldn't be read">
+		{ledger.message}
+	</Alert>
+)}
+{ledger.ok && (
+	<div class="flex flex-col gap-6">
+		{ledger.data.settings.safeMode.engaged ? (
+			<Alert variant="destructive" title="Safe mode is on" data-safe-mode="engaged">
+				<p>
+					Nothing that changes an app is sent until an admin clears it.
+					{ledger.data.settings.safeMode.reason && (
+						<> Why: {ledger.data.settings.safeMode.reason}</>
+					)}
+				</p>
+				<p class="text-xs">
+					Engaged by {latchedBy(ledger.data.settings.safeMode.engagedBy)}{' '}
+					<Time datetime={ledger.data.settings.safeMode.engagedAt} />.
+				</p>
+				{admin && (
+					<form method="post" class="mt-2">
+						<input type="hidden" name="intent" value="clear" />
+						<Button type="submit" variant="outline" size="sm">
+							Clear safe mode
+						</Button>
+					</form>
+				)}
+			</Alert>
+		) : (
+			<span data-safe-mode="clear" hidden />
+		)}
+		<Card class="flex flex-col gap-4">
+			<div class="flex flex-wrap items-center justify-between gap-3">
+				<div class="flex flex-col gap-0.5">
+					<h2 class="text-base font-medium">Mode</h2>
+					<p class="text-sm text-muted-foreground">{MODE_WORDS[ledger.data.settings.mode]}</p>
+				</div>
+				<Badge
+					variant={ledger.data.settings.mode === 'observe' ? 'info' : 'accent'}
+					data-mode={ledger.data.settings.mode}
+				>
+					{MODE_LABEL[ledger.data.settings.mode]}
+				</Badge>
+			</div>
+			{admin && (
+				<div class="flex flex-wrap gap-2">
+					{MODES.map((mode) => (
+						<form method="post">
+							<input type="hidden" name="intent" value="mode" />
+							<input type="hidden" name="mode" value={mode} />
+							<Button
+								type="submit"
+								variant={ledger.data.settings.mode === mode ? 'secondary' : 'outline'}
+								size="sm"
+								disabled={ledger.data.settings.mode === mode || undefined}
+							>
+								{MODE_LABEL[mode]}
+							</Button>
+						</form>
+					))}
+				</div>
+			)}
+			{admin && !ledger.data.settings.safeMode.engaged && (
+				<form method="post" class="flex flex-wrap items-end gap-2">
+					<input type="hidden" name="intent" value="engage" />
+					<label class="flex min-w-48 flex-1 flex-col gap-1 text-sm">
+						<span class="text-muted-foreground">Why freeze every action</span>
+						<Input name="reason" required maxlength={500} />
+					</label>
+					<Button type="submit" variant="destructive" size="sm">
+						Engage safe mode
+					</Button>
+				</form>
+			)}
+			{ledger.data.settings.outages.length > 0 && (
+				<div class="flex flex-col gap-1 text-sm">
+					<h3 class="font-medium">Paused while something is down</h3>
+					<ul class="list-inside list-disc text-muted-foreground">
+						{ledger.data.settings.outages.map((outage) => (
+							<li>
+								{outage.source}: {outage.reason}
+							</li>
+						))}
+					</ul>
+				</div>
+			)}
+			<dl class="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+				{ledger.data.settings.budgets.map((budget) => (
+					<div class="flex flex-col">
+						<dt class="text-muted-foreground">{CLASS_LABEL[budget.class]}</dt>
+						<dd class="tabular-nums">
+							{budget.lastHour}/{budget.perHour} this hour · {budget.lastDay}/{budget.perDay} today
+						</dd>
+					</div>
+				))}
+			</dl>
+		</Card>
+		{ledger.data.settings.playbooks.length > 0 && (
+			<Card class="flex flex-col gap-3">
+				<h2 class="text-base font-medium">Playbooks</h2>
+				<ul class="flex flex-col divide-y divide-border">
+					{ledger.data.settings.playbooks.map((playbook) => (
+						<li
+							class="flex flex-wrap items-center justify-between gap-3 py-2"
+							data-playbook={playbook.playbook}
+						>
+							<div class="flex min-w-0 flex-col">
+								<span class="font-medium">{playbook.title}</span>
+								<span class="text-xs text-muted-foreground">
+									{playbook.service} · {CLASS_LABEL[playbook.class]}
+									{playbook.destructive && ' · deletes or replaces data'} · now {playbook.mode}
+								</span>
+							</div>
+							{admin && (
+								<form method="post" class="flex items-center gap-2">
+									<input type="hidden" name="intent" value="playbook-mode" />
+									<input type="hidden" name="service" value={playbook.service} />
+									<input type="hidden" name="playbook" value={playbook.playbook} />
+									<Select name="mode" aria-label={`Mode of ${playbook.title}`} class="h-8 text-sm">
+										{PLAYBOOK_MODES.map((mode) => (
+											<option
+												value={mode.value}
+												selected={(playbook.own ?? 'inherit') === mode.value || undefined}
+											>
+												{mode.label}
+											</option>
+										))}
+									</Select>
+									<Button type="submit" variant="outline" size="sm">
+										Save
+									</Button>
+								</form>
+							)}
+						</li>
+					))}
+				</ul>
+			</Card>
+		)}
+		{ledger.data.settings.rules.length > 0 && (
+			<Card class="flex flex-col gap-3">
+				<div class="flex flex-col gap-0.5">
+					<h2 class="text-base font-medium">Standing rules</h2>
+					<p class="text-sm text-muted-foreground">
+						Answers kept from decisions. Take one away and what it covered follows the mode and the
+						guards again.
+					</p>
+				</div>
+				<ul class="flex flex-col divide-y divide-border">
+					{ledger.data.settings.rules.map((rule) => (
+						<li
+							class="flex flex-wrap items-center justify-between gap-3 py-2"
+							data-rule={rule.id}
+							data-policy={rule.policy}
+						>
+							<div class="flex min-w-0 flex-col">
+								<span class="font-medium">
+									{RULE_LABEL[rule.policy]} · {rule.scope.kind} {rule.scope.id}
+								</span>
+								<span class="text-xs text-muted-foreground">
+									{rule.service}/{rule.playbook} · kept by {rule.createdBy}{' '}
+									<Time datetime={rule.createdAt} />
+								</span>
+							</div>
+							{admin && (
+								<form method="post">
+									<input type="hidden" name="intent" value="remove-rule" />
+									<input type="hidden" name="id" value={rule.id} />
+									<Button type="submit" variant="outline" size="sm">
+										Take away
+									</Button>
+								</form>
+							)}
+						</li>
+					))}
+				</ul>
+			</Card>
+		)}
+		<form method="get" class="flex flex-wrap items-end gap-2" aria-label="Filter the ledger">
+			<label class="flex flex-col gap-1 text-sm">
+				<span class="text-muted-foreground">Status</span>
+				<Select name="status" class="h-8 text-sm">
+					<option value="">Any</option>
+					{STATUSES.map(([value, label]) => (
+						<option {value} selected={filter.status === value || undefined}>
+							{label}
+						</option>
+					))}
+				</Select>
+			</label>
+			<label class="flex flex-col gap-1 text-sm">
+				<span class="text-muted-foreground">Class</span>
+				<Select name="class" class="h-8 text-sm">
+					<option value="">Any</option>
+					{CLASSES.map(([value, label]) => (
+						<option {value} selected={filter.class === value || undefined}>
+							{label}
+						</option>
+					))}
+				</Select>
+			</label>
+			<Button type="submit" variant="outline" size="sm">
+				Filter
+			</Button>
+		</form>
+		{ledger.data.actions.length === 0 ? (
+			<EmptyState
+				title="Nothing recorded yet"
+				description="Every action a playbook, a person or a script asks for is written here before it is sent, whether it runs or not."
+			/>
+		) : (
+			<ol class="flex flex-col gap-3" aria-label="Actions">
+				{ledger.data.actions.map((action) => (
+					<li>
+						<Card
+							id={`action-${action.id}`}
+							class="flex scroll-mt-4 flex-col gap-2 target:ring-2 target:ring-accent"
+							data-action={action.id}
+							data-status={action.status}
+						>
+							<div class="flex flex-wrap items-start justify-between gap-2">
+								<div class="flex min-w-0 flex-col">
+									<span class="font-medium">{action.description}</span>
+									<span class="text-xs break-all text-muted-foreground">
+										{action.service} · {action.playbook} · {action.target.kind} {action.target.id}
+									</span>
+								</div>
+								<div class="flex flex-wrap gap-1">
+									<Badge variant={STATUS_TONE[action.status]}>{STATUS_LABEL[action.status]}</Badge>
+									<Badge>{CLASS_LABEL[action.class]}</Badge>
+								</div>
+							</div>
+							{action.preview && action.preview.replaces.length > 0 && (
+								<div class="text-sm">
+									<p class="text-muted-foreground">
+										{action.preview.summary ?? 'It replaces or removes:'}
+										{!action.preview.verified && ' (not read back from the app)'}
+									</p>
+									<ul class="list-inside list-disc">
+										{action.preview.replaces.map((item) => (
+											<li class="break-all">
+												{item.name}{' '}
+												<span class="text-xs text-muted-foreground">
+													({item.kind}, {size(item.size)})
+												</span>
+											</li>
+										))}
+									</ul>
+								</div>
+							)}
+							{action.guardReason && <p class="text-sm text-warning">{action.guardReason}</p>}
+							{action.result && <p class="text-sm text-muted-foreground">{action.result}</p>}
+							<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+								<span>
+									{actorLabel(action.actor, action.playbook)}
+									{action.approvedBy && <>, approved by {actorLabel(action.approvedBy)}</>}
+									{action.undoOf && <>, undoing an earlier action</>} ·{' '}
+									<Time datetime={action.createdAt} />
+								</span>
+								{canUndo(action, admin) &&
+									(action.undoDestroys ? (
+										<ConfirmAction
+											action="/ledger"
+											title={`Undo: ${action.description}?`}
+											description="Changing this back deletes or replaces data, and octarr can't bring it back."
+											confirmLabel="Undo"
+											variant="danger"
+											size="sm"
+										>
+											<Fragment slot="fields">
+												<input type="hidden" name="intent" value="undo" />
+												<input type="hidden" name="id" value={action.id} />
+											</Fragment>
+											Undo
+										</ConfirmAction>
+									) : (
+										<form method="post">
+											<input type="hidden" name="intent" value="undo" />
+											<input type="hidden" name="id" value={action.id} />
+											<Button type="submit" variant="outline" size="sm">
+												Undo
+											</Button>
+										</form>
+									))}
+							</div>
+						</Card>
+					</li>
+				))}
+			</ol>
+		)}
+	</div>
+)}

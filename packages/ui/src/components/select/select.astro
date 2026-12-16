@@ -1,0 +1,40 @@
+---
+import ChevronDown from '@lucide/astro/icons/chevron-down'
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+import { inputClasses } from '../input'
+
+interface Props extends Omit<HTMLAttributes<'select'>, 'multiple' | 'size'> {
+	/* Shown while nothing is chosen. It can't be picked, so a `required` select stays empty until an option is. */
+	placeholder?: string
+}
+
+const { placeholder, class: className, ...props } = Astro.props
+
+// A native select: it opens, submits and is announced before any script loads. An option the page
+// marks `selected` comes after the placeholder, so it wins. While the placeholder shows, the box is
+// muted like an input's placeholder, and the options in the list keep the text color
+---
+
+<span data-slot="select" class="relative flex w-full items-center">
+	<select
+		{...props}
+		class={cx(
+			inputClasses,
+			"peer appearance-none pe-9 has-[option[value='']:checked]:text-muted-foreground [&_optgroup]:text-foreground [&_option]:text-foreground",
+			className,
+		)}
+	>
+		{placeholder !== undefined && (
+			<option value="" disabled selected hidden>
+				{placeholder}
+			</option>
+		)}
+		<slot />
+	</select>
+	<ChevronDown
+		class="pointer-events-none absolute end-3 size-4 text-muted-foreground peer-disabled:opacity-50"
+		aria-hidden="true"
+	/>
+</span>

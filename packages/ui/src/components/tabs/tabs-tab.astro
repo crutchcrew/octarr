@@ -1,0 +1,17 @@
+---
+interface Props {
+	value: string
+	disabled?: boolean
+}
+
+const { value, disabled } = Astro.props
+---
+
+<ui-tabs-tab {value} disabled={disabled || undefined}>
+	<button
+		type="button"
+		class="-mb-px cursor-default border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-disabled:opacity-50 data-selected:border-accent data-selected:text-foreground"
+	>
+		<slot />
+	</button>
+</ui-tabs-tab>

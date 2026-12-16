@@ -1,0 +1,29 @@
+---
+import App from '@octarr/core/layouts/app'
+import { signedOut } from '@octarr/core/lib/fragment'
+import { engineApi } from '@octarr/core/server/engine/client'
+import { Live } from '@octarr/ui/live'
+
+import HomeStatus from '#/components/home-status.astro'
+
+const home = await engineApi().home(Astro.request)
+
+// The engine only lets signed-in people this far; a session that ended since goes back to sign
+// in, and the live region's fetch is told so
+if (!home.ok && home.status === 401) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return signedOut(Astro.request)
+}
+
+// The services sum up what their jobs found, so a finished job is news here as well as a change
+// to the apps
+const topics = ['core.apps', 'core.jobs']
+---
+
+<App title="Home">
+	<h1 class="text-2xl font-semibold tracking-tight">Home</h1>
+	<Live topic={topics} src="/">
+		<HomeStatus home={home} />
+	</Live>
+	<HomeStatus slot="fragment" home={home} />
+</App>

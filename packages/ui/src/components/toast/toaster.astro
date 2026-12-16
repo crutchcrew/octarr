@@ -1,0 +1,76 @@
+---
+import CircleCheck from '@lucide/astro/icons/circle-check'
+import Info from '@lucide/astro/icons/info'
+import LoaderCircle from '@lucide/astro/icons/loader-circle'
+import OctagonX from '@lucide/astro/icons/octagon-x'
+import TriangleExclamationPoint from '@lucide/astro/icons/triangle-exclamation-point'
+import X from '@lucide/astro/icons/x'
+
+import { cx } from '../../lib/class-names'
+import {
+	actionClasses,
+	closeClasses,
+	iconClasses,
+	regionClasses,
+	toastClasses,
+} from './toast.variants'
+
+interface Props {
+	/* Names the region for screen readers while it holds a toast, in place of "Notifications". */
+	label?: string
+	/* Names the button that dismisses a toast. */
+	closeLabel?: string
+}
+
+const { label, closeLabel = 'Dismiss' } = Astro.props
+
+// Place it once, in the layout. The region copies the toast in its template for every toast it shows,
+// so the server sends no toast: before the element is defined, and with scripts off, there is nothing
+// to see and nothing in the way. Every type's icon is in the template, and all but the toast's own hide
+---
+
+<ui-toast-region aria-label={label} class={regionClasses}>
+	<template>
+		<ui-toast class={toastClasses}>
+			<CircleCheck
+				class={cx(iconClasses, 'text-success not-in-data-[type=success]:hidden')}
+				aria-hidden="true"
+			/>
+			<Info
+				class={cx(iconClasses, 'text-info not-in-data-[type=info]:hidden')}
+				aria-hidden="true"
+			/>
+			<TriangleExclamationPoint
+				class={cx(iconClasses, 'text-warning not-in-data-[type=warning]:hidden')}
+				aria-hidden="true"
+			/>
+			<OctagonX
+				class={cx(iconClasses, 'text-destructive not-in-data-[type=error]:hidden')}
+				aria-hidden="true"
+			/>
+			<LoaderCircle
+				class={cx(
+					iconClasses,
+					'animate-spin text-muted-foreground not-in-data-[type=loading]:hidden motion-reduce:animate-none',
+				)}
+				aria-hidden="true"
+			/>
+			<div class="flex min-w-0 flex-1 flex-col gap-0.5">
+				<ui-toast-title class="font-medium"></ui-toast-title>
+				<ui-toast-description class="text-muted-foreground"></ui-toast-description>
+			</div>
+			<ui-toast-action>
+				<button type="button" class={actionClasses}></button>
+			</ui-toast-action>
+			<ui-toast-close>
+				<button type="button" aria-label={closeLabel} class={closeClasses}>
+					<X aria-hidden="true" />
+				</button>
+			</ui-toast-close>
+		</ui-toast>
+	</template>
+</ui-toast-region>
+
+<script>
+	import '@ui-sdk/web/toast'
+</script>

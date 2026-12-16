@@ -1,0 +1,43 @@
+---
+interface Props {
+	/* The page it is on. */
+	here:
+		| 'overview'
+		| 'incidents'
+		| 'library'
+		| 'queue'
+		| 'explain'
+		| 'timeline'
+		| 'merges'
+		| 'space'
+		| 'aliases'
+		| 'settings'
+}
+
+const { here } = Astro.props
+
+const pages = [
+	{ id: 'overview', label: 'Overview', path: '/healer/' },
+	{ id: 'incidents', label: 'Incidents', path: '/healer/incidents' },
+	{ id: 'library', label: 'Library', path: '/healer/library' },
+	{ id: 'queue', label: 'Queue', path: '/healer/queue' },
+	{ id: 'explain', label: 'Why missing?', path: '/healer/explain' },
+	{ id: 'timeline', label: 'Requests', path: '/healer/timeline' },
+	{ id: 'merges', label: 'Merges', path: '/healer/merges' },
+	{ id: 'space', label: 'Space', path: '/healer/space' },
+	{ id: 'aliases', label: 'Aliases', path: '/healer/aliases' },
+	{ id: 'settings', label: 'Settings', path: '/healer/settings' },
+] as const
+---
+
+<nav aria-label="Healer" class="flex gap-1 overflow-x-auto border-b border-border text-sm">
+	{pages.map((page) => (
+		<a
+			href={page.path}
+			aria-current={page.id === here ? 'page' : undefined}
+			class="-mb-px border-b-2 border-transparent px-3 py-2 whitespace-nowrap text-muted-foreground hover:text-foreground aria-[current=page]:border-accent aria-[current=page]:text-foreground"
+		>
+			{page.label}
+		</a>
+	))}
+</nav>

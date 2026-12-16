@@ -1,0 +1,3 @@
+[run]
+# Run node-shebang bins like `vp` with Bun: @configg/bases ships TypeScript, which Node will not load from node_modules
+bun = true

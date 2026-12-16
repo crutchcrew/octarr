@@ -1,0 +1,51 @@
+[package]
+name = "octarr-engine"
+description = "The octarr binary: wires the head, the tentacles and the services"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "octarr"
+path = "src/main.rs"
+
+[dependencies]
+axum.workspace = true
+bytes.workspace = true
+getrandom.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+# The digest hour's zone, read from the system's zoneinfo or a POSIX rule
+jiff = { workspace = true, features = ["tzdb-zoneinfo"] }
+octarr-core.workspace = true
+octarr-downloads.workspace = true
+octarr-healer.workspace = true
+octarr-tentacles.workspace = true
+# The remote commands' client: rustls, so an octarr behind https answers too
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+ts-rs = { workspace = true, optional = true }
+url.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+http-body.workspace = true
+octarr-mocks.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tower.workspace = true
+
+[features]
+# The head's rehearsal playbooks, for the end-to-end suite only. Never in a release build.
+e2e-rehearsal = ["octarr-core/e2e-rehearsal", "octarr-healer/e2e-rehearsal"]
+# The TypeScript types of the API, which `bun run types` writes into the app. Never in a release
+# build.
+ts = ["dep:ts-rs", "octarr-core/ts", "octarr-healer/ts", "octarr-downloads/ts"]
+
+[lints]
+workspace = true

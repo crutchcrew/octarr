@@ -1,0 +1,15 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+interface Props extends HTMLAttributes<'div'> {
+	value: string
+	/* The panel of the tab that starts selected. The others are hidden from the first paint. */
+	selected?: boolean
+}
+
+const { value, selected, ...props } = Astro.props
+---
+
+<ui-tabs-panel {value} hidden={!selected || undefined} {...props}>
+	<slot />
+</ui-tabs-panel>

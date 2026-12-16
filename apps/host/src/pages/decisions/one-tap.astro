@@ -1,0 +1,91 @@
+---
+import type { AnswerOutcome, OneTapAnswer } from '@octarr/core/api/core-decisions'
+import App from '@octarr/core/layouts/app'
+import { field } from '@octarr/core/lib/form'
+import { signedOut } from '@octarr/core/lib/fragment'
+import { outcomeMessage } from '@octarr/core/server/actions'
+import { engineApi } from '@octarr/core/server/engine/client'
+import { Alert } from '@octarr/ui/alert'
+import { Button, ButtonLink } from '@octarr/ui/button'
+import { Card } from '@octarr/ui/card'
+
+// Where a notification's button leads: a signed link that answers one decision with one choice.
+// Opening it only shows what it would answer, so a link a preview or a scanner fetched answers
+// nothing; the button below answers it, once. Only actions that destroy nothing get such links.
+const api = engineApi()
+
+let error: string | null = null
+
+let answered: AnswerOutcome | null = null
+
+let asked: OneTapAnswer | null = null
+
+const token =
+	Astro.request.method === 'POST'
+		? field(await Astro.request.formData(), 'token')
+		: (Astro.url.searchParams.get('token') ?? '')
+
+if (Astro.request.method === 'POST') {
+	const outcome = await api.answerOneTap(Astro.request, token)
+
+	if (outcome.ok) {
+		answered = outcome.data
+	} else {
+		error = outcome.message
+		Astro.response.status = outcome.status
+	}
+} else {
+	const peeked = await api.oneTap(Astro.request, token)
+
+	if (peeked.ok) {
+		asked = peeked.data
+	} else if (peeked.status === 401) {
+		// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+		return signedOut(Astro.request)
+	} else {
+		error = peeked.message
+		Astro.response.status = peeked.status
+	}
+}
+---
+
+<App title="Answer a decision">
+	<h1 class="text-2xl font-semibold tracking-tight">Answer a decision</h1>
+	{error !== null && (
+		<Alert variant="destructive" title="This link answers nothing">
+			{error}
+		</Alert>
+	)}
+	{asked !== null && (
+		<Card class="flex flex-col gap-3" data-one-tap={asked.decision.id}>
+			<h2 class="text-base font-medium">{asked.decision.title}</h2>
+			{asked.decision.summary && <p class="text-sm">{asked.decision.summary}</p>}
+			<p class="text-sm text-muted-foreground">The link answers “{asked.choice.label}”.</p>
+			<div class="flex flex-wrap gap-2">
+				<form method="post">
+					<input type="hidden" name="token" value={token} />
+					<Button type="submit" size="sm">
+						{asked.choice.label}
+					</Button>
+				</form>
+				<ButtonLink href="/decisions" variant="ghost" size="sm">
+					See every decision
+				</ButtonLink>
+			</div>
+		</Card>
+	)}
+	{answered !== null && (
+		<Alert
+			variant="success"
+			title={`Answered “${answered.decision.title}”`}
+			data-answered={answered.decision.id}
+		>
+			{answered.outcome === null ? 'Nothing was run.' : outcomeMessage(answered.outcome)}
+		</Alert>
+	)}
+	{answered !== null && (
+		<ButtonLink href="/decisions" variant="outline" size="sm" class="self-start">
+			See every decision
+		</ButtonLink>
+	)}
+</App>

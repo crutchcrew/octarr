@@ -1,0 +1,33 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+import { itemClasses } from './menu.variants'
+
+interface Props extends HTMLAttributes<'a'> {
+	/* What the menu's `action` event reports for this item. */
+	value?: string
+	disabled?: boolean
+	/* Makes the item a link. */
+	href?: string
+}
+
+const { value, disabled, href, class: className, ...props } = Astro.props
+---
+
+{href === undefined ? (
+	<ui-menu-item
+		{value}
+		disabled={disabled || undefined}
+		class={cx(itemClasses, className)}
+		{...props}
+	>
+		<slot />
+	</ui-menu-item>
+) : (
+	<ui-menu-item as-child {value} disabled={disabled || undefined}>
+		<a {href} class={cx(itemClasses, className)} {...props}>
+			<slot />
+		</a>
+	</ui-menu-item>
+)}
