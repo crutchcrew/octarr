@@ -1506,6 +1506,54 @@ async fn a_last_digest_with_a_lower_number_is_not_kept_at_the_same_slot_or_a_lat
 }
 
 #[tokio::test]
+async fn a_digest_behind_the_one_kept_marks_none_of_its_lines() {
+	use crate::notify::LastDigest;
+	let rig = Rig::new().await;
+	let decision = rig
+		.propose("ask", "abc")
+		.await
+		.decision_id
+		.unwrap_or_default();
+	ok(rig
+		.db
+		.write(move |tx| {
+			tx.execute(
+				"INSERT INTO decision_notifications
+					(id, decision_id, kind, due_at, links_json, created_at, queued_at)
+				VALUES ('week-0001', ?1, 'reminder_weekly', 1, '[]', 0, 1)",
+				[decision],
+			)?;
+			Ok::<_, DbError>(())
+		})
+		.await);
+	let kept = LastDigest {
+		slot: 1_000,
+		number: 3,
+	};
+	ok(rig.kernel.keep_last_digest(kept).await);
+
+	let marked = ok(rig
+		.kernel
+		.mark_digest_sent(
+			LastDigest {
+				slot: 2_000,
+				number: 2,
+			},
+			vec!["week-0001".to_owned()],
+		)
+		.await);
+	let queued: Vec<String> = ok(rig.kernel.queued_notifications("").await)
+		.notifications
+		.into_iter()
+		.map(|unsent| unsent.id)
+		.collect();
+
+	assert_eq!(marked, 0);
+	assert_eq!(queued, ["week-0001"]);
+	assert_eq!(ok(rig.kernel.last_digest().await), Some(kept));
+}
+
+#[tokio::test]
 async fn a_refused_notification_waits_longer_each_time_and_leaves_room_for_the_rest() {
 	let rig = Rig::new().await;
 	rig.propose("ask", "abc").await;

@@ -946,8 +946,9 @@ impl Kernel {
 	/// Records that the digest `last` went out holding the notifications `ids`: keeps it as the
 	/// last digest sent, as [`Kernel::keep_last_digest`] does, and marks every one of `ids`
 	/// sent, in one transaction. Both are written or neither is, so a restart never finds the
-	/// digest kept with its lines unmarked, which would send them again under the next one. How
-	/// many of `ids` were not marked before.
+	/// digest kept with its lines unmarked, which would send them again under the next one. A
+	/// digest behind the one kept, in its slot or its number, writes neither. How many of `ids`
+	/// were not marked before.
 	///
 	/// # Errors
 	///
@@ -976,18 +977,22 @@ impl Kernel {
 					.and_then(read_last_digest)
 					.is_some_and(|kept| last.slot < kept.slot || last.number < kept.number);
 
-				if !behind {
-					tx.execute(
-						"INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
-						 ON CONFLICT (key) DO UPDATE SET value = excluded.value,
-							updated_at = excluded.updated_at",
-						params![
-							LAST_DIGEST_KEY,
-							format!("{} {}", last.slot, last.number),
-							at
-						],
-					)?;
+				// A digest behind the one kept is an old answer: it records nothing, neither
+				// itself nor its lines
+				if behind {
+					return Ok(0);
 				}
+
+				tx.execute(
+					"INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+					 ON CONFLICT (key) DO UPDATE SET value = excluded.value,
+						updated_at = excluded.updated_at",
+					params![
+						LAST_DIGEST_KEY,
+						format!("{} {}", last.slot, last.number),
+						at
+					],
+				)?;
 
 				let mut statement = tx.prepare(
 					"UPDATE decision_notifications SET sent_at = ?2 WHERE id = ?1 AND sent_at IS NULL",
