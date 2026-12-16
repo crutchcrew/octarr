@@ -190,10 +190,16 @@ jobs:
         if: matrix.arch != 'amd64'
         uses: docker/setup-qemu-action@v4
         with:
+          image: mirror.gcr.io/tonistiigi/binfmt:latest
           platforms: ${{ matrix.arch }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Read the pinned Bun and Rust versions
         id: pins
@@ -484,7 +490,7 @@ jobs:
           jar=$(mktemp)
           login=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --cookie-jar "$jar" \
             --data-urlencode 'username=admin' --data-urlencode "password=$password" "$origin/api/v2/auth/login")
-          [ "$login" = 200 ] || fail "The login answered $login, not 200"
+          [ "$login" = 200 ] || [ "$login" = 204 ] || fail "The login answered $login, not 200 or 204"
           key=$(curl --silent --show-error --cookie "$jar" --data '' "$origin/api/v2/app/rotateAPIKey" | jq --raw-output '.apiKey // empty')
           rm -f "$jar"
           case "$key" in
