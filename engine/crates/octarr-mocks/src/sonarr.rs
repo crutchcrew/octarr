@@ -1,4 +1,5 @@
-//! A mock Sonarr: the read side of API v3 that octarr's tentacle uses.
+//! A mock Sonarr: the read side of API v3 that octarr's tentacle uses, and the few writes it
+//! makes, which change the state as the real app would.
 //!
 //! The records are JSON values in Sonarr's own shape, so a test can bend one any way it likes:
 //! `series["status"] = json!("somethingNew")`. The functions below build records that hold every
@@ -53,6 +54,13 @@ pub struct SonarrState {
 	pub tags: Vec<Value>,
 	/// The commands, as `CommandResource` values.
 	pub commands: Vec<Value>,
+	/// The files `manualimport` offers, as `ManualImportResource` values, each with its
+	/// `downloadId`.
+	pub manual_import: Vec<Value>,
+	/// What `parse` makes of a name, as `ParseResource` values by the name asked about. A name
+	/// it does not hold parses to nothing.
+	#[serde(default)]
+	pub parsed: HashMap<String, Value>,
 	/// How Sonarr handles files, as a `MediaManagementConfigResource` value.
 	#[serde(default = "media_management")]
 	pub media_management: Value,
@@ -408,6 +416,8 @@ pub async fn start_on(listen: SocketAddr, state: SonarrState) -> io::Result<Mock
 		.route("/api/v3/queue", get(queue))
 		.route("/api/v3/queue/{id}", delete(remove_from_queue))
 		.route("/api/v3/release", get(releases).post(grab))
+		.route("/api/v3/manualimport", get(manual_import))
+		.route("/api/v3/parse", get(parse))
 		.route("/api/v3/wanted/missing", get(wanted_missing))
 		.route("/api/v3/qualityprofile", get(quality_profiles))
 		.route("/api/v3/rootfolder", get(root_folders))
@@ -527,6 +537,37 @@ async fn queue(
 	let moved = moved(&mut state.moved, fault);
 
 	page(records, &params, "timeleft", moved)
+}
+
+/// The files of one download, as the real app offers them for manual import.
+async fn manual_import(State(state): Shared, Query(params): Params) -> Json<Value> {
+	let wanted = params.get("downloadId").map(|id| id.to_lowercase());
+	let files = lock(&state)
+		.manual_import
+		.iter()
+		.filter(|file| {
+			wanted.as_deref().is_none_or(|wanted| {
+				file["downloadId"]
+					.as_str()
+					.is_some_and(|id| id.to_lowercase() == wanted)
+			})
+		})
+		.cloned()
+		.collect();
+
+	Json(Value::Array(files))
+}
+
+/// What the parser makes of the name in `title`.
+async fn parse(State(state): Shared, Query(params): Params) -> Json<Value> {
+	let title = params.get("title").cloned().unwrap_or_default();
+	let parsed = lock(&state)
+		.parsed
+		.get(&title)
+		.cloned()
+		.unwrap_or_else(|| json!({ "title": title, "episodes": [] }));
+
+	Json(parsed)
 }
 
 async fn wanted_missing(

@@ -55,6 +55,8 @@ fn write_the_api_types() -> Result<(), Box<dyn std::error::Error>> {
 	octarr_healer::explain::answers::IncidentDetail::export_all(&config)?;
 	octarr_healer::explain::answers::ExplainAnswer::export_all(&config)?;
 	octarr_healer::explain::answers::CompletenessAnswer::export_all(&config)?;
+	octarr_healer::playbooks::m4::review::MappingView::export_all(&config)?;
+	octarr_healer::playbooks::m4::review::MappingAnswer::export_all(&config)?;
 	octarr_downloads::DownloadsStatus::export_all(&config)?;
 	octarr_downloads::model::TransfersAnswer::export_all(&config)?;
 	octarr_downloads::model::TransferAnswer::export_all(&config)?;

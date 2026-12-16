@@ -47,12 +47,19 @@ pub const RECONCILE_JOB: &str = "reconcile";
 /// How often the heartbeat job runs.
 const HEARTBEAT_EVERY: Duration = Duration::from_mins(5);
 
+/// The job that maps the downloads the arr could not import and proposes their plans.
+pub const IMPORT_JOB: &str = "import";
+
+/// How often the import job runs.
+const IMPORT_EVERY: Duration = Duration::from_mins(5);
+
 pub(crate) const MIGRATIONS: MigrationSet = MigrationSet::new(
 	ID,
 	&[
 		octarr_core::migration!("migrations/0001_heartbeat.sql"),
 		octarr_core::migration!("migrations/0002_observe.sql"),
 		octarr_core::migration!("migrations/0003_holds.sql"),
+		octarr_core::migration!("migrations/0004_import_reviews.sql"),
 	],
 );
 
@@ -468,8 +475,10 @@ impl Service for Healer {
 	}
 
 	fn routes(&self, context: &Context) -> Result<Router, MountError> {
-		let router =
-			crate::web::routes(context, &self.shared).merge(crate::explain::routes(context));
+		let import = crate::playbooks::m4::live::mount(context, &self.shared.settings)?;
+		let router = crate::web::routes(context, &self.shared)
+			.merge(crate::explain::routes(context))
+			.merge(import.router);
 		let context = context.clone();
 		let router = router.merge(crate::playbooks::m3::proposals::routes(
 			&crate::playbooks::m3::proposals::Desk {
@@ -536,6 +545,26 @@ impl Service for Healer {
 			}
 		};
 
+		let import = {
+			let context = context.clone();
+			let shared = Arc::clone(&self.shared);
+			move |_job| {
+				let (context, shared) = (context.clone(), Arc::clone(&shared));
+				async move {
+					use crate::playbooks::m4::{enrich, live, reviews::DbReviews};
+
+					let reviews = DbReviews(context.db().clone());
+					let arrs = Arc::new(live::ContextArrs(
+						context.clone(),
+						Arc::new(shared.settings.clone()),
+					));
+					let enricher = enrich::live(&shared.settings.import, arrs);
+					live::pass(&context, &shared.settings, &reviews, enricher.as_ref()).await;
+					Ok::<(), JobError>(())
+				}
+			}
+		};
+
 		Ok(vec![
 			context
 				.job(heal::HEAL_JOB, heal::HEAL_EVERY, heal)
@@ -543,6 +572,7 @@ impl Service for Healer {
 			context.job("heartbeat", HEARTBEAT_EVERY, move |job| {
 				beat(db.clone(), beats.clone(), job.now_ms())
 			}),
+			context.job(IMPORT_JOB, IMPORT_EVERY, import),
 			context
 				.job(RECONCILE_JOB, RECONCILE_EVERY, reconcile)
 				.timeout(reconcile::TIMEOUT),

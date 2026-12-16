@@ -305,6 +305,38 @@ impl Kernel {
 			})
 	}
 
+	/// The mode `service`'s playbook `name` follows now: the narrowest of the global mode, the
+	/// service's and its own, as the guards will judge its next proposal.
+	///
+	/// # Errors
+	///
+	/// [`ActionError::UnknownPlaybook`], or when the database can't be read.
+	pub async fn effective_mode(
+		&self,
+		service: &str,
+		name: &str,
+	) -> Result<PlaybookMode, ActionError> {
+		let starts_in = self.playbook(service, name)?.starts_in;
+		let (service, name) = (service.to_owned(), name.to_owned());
+
+		Ok(self
+			.inner
+			.db
+			.read(move |connection| {
+				let settings = store::settings(connection)?;
+				let overrides = store::overrides(connection)?;
+
+				Ok::<_, DbError>(store::mode_of(
+					&overrides,
+					settings.mode,
+					&service,
+					&name,
+					starts_in,
+				))
+			})
+			.await?)
+	}
+
 	/// The registered playbooks, by service and name.
 	fn playbooks(&self) -> Vec<(String, String, Playbook)> {
 		self.inner
@@ -373,6 +405,7 @@ impl Kernel {
 			params: proposal.params.clone(),
 			undoing: None,
 			proposed_by: None,
+			decision: None,
 		});
 
 		guards::concrete(&scope).map_err(not_concrete)?;
@@ -664,11 +697,13 @@ impl Kernel {
 					};
 
 					PlaybookView {
-						mode: if playbook.observing {
-							store::mode_of_observing(&overrides, settings.mode, &service, &name)
-						} else {
-							store::mode_of(&overrides, settings.mode, &service, &name)
-						},
+						mode: store::mode_of(
+							&overrides,
+							settings.mode,
+							&service,
+							&name,
+							playbook.starts_in,
+						),
 						own: own(&name),
 						service_mode: own(""),
 						title: playbook.title.clone(),
@@ -1020,6 +1055,23 @@ impl Kernel {
 		guards::concrete(&proposal.target).map_err(not_concrete)?;
 
 		let playbook = self.playbook(service, &proposal.playbook)?;
+
+		// A playbook its service keeps to itself takes no proposal from a page or a script: what
+		// its actions carry is the service's own plan, never what a caller wrote
+		if playbook.kept.proposals
+			&& approval.is_none()
+			&& undoing.is_none()
+			&& actor.kind != ActorKind::Playbook
+		{
+			return Err(ActionError::Forbidden(
+				"own_service",
+				format!(
+					"Only the {service} service proposes the {} playbook's actions.",
+					proposal.playbook
+				),
+			));
+		}
+
 		let mut planned = Planned {
 			id: new_id(),
 			service: service.to_owned(),
@@ -1029,6 +1081,9 @@ impl Kernel {
 			params: proposal.params.clone(),
 			undoing: undoing.as_ref().map(|undo| undo.payload.clone()),
 			proposed_by: Some(actor.kind),
+			decision: approval
+				.as_ref()
+				.and_then(|approval| approval.decision_id.clone()),
 		};
 
 		// Nothing octarr may do itself: whatever the answer, the owner is told and nothing is sent
@@ -1131,8 +1186,9 @@ impl Kernel {
 			authority,
 			standing_allowed: classified.class <= Class::A2 && !destructive,
 			sensitive_to_outage: classified.class >= Class::A2 || destructive || playbook.retries,
-			observing: playbook.observing,
 			removes: playbook.removes,
+			starts_in: playbook.starts_in,
+			observe: proposal.observe,
 		};
 
 		// Every guard, before the app is asked anything
@@ -1727,6 +1783,7 @@ impl Kernel {
 				params: row.params.clone(),
 				undoing,
 				proposed_by: Some(row.actor.kind),
+				decision: row.decision_id.clone(),
 			};
 			let verified = playbook.handler.verify(&planned).await;
 			let outcome = self
@@ -1834,10 +1891,12 @@ struct Judged {
 	standing_allowed: bool,
 	/// Whether an outage stops it: of class A2 and up, destructive, or a retry.
 	sensitive_to_outage: bool,
-	/// Whether its playbook observes until an owner gives it a mode of its own.
-	observing: bool,
 	/// Whether its playbook removes something: the proposer's authority must cover A2.
 	removes: bool,
+	/// The mode the playbook follows until the owner sets one.
+	starts_in: Option<PlaybookMode>,
+	/// Whether the proposer asked for it to be only observed.
+	observe: bool,
 }
 
 enum Verdict {
@@ -1846,6 +1905,24 @@ enum Verdict {
 	Ask,
 	Blocked(Guard, String),
 	Proceed,
+}
+
+/// Who must say yes: the owner for A3, for what the mode doesn't run on its own and for what the
+/// proposer asked about, unless a standing Always rule answers for them; and always for what
+/// destroys something, whatever its class and the mode, and for what the proposer's own authority
+/// doesn't cover, which no rule answers for.
+fn asks_owner(row: &NewRow, judged: &Judged, rule: Option<Policy>, mode: PlaybookMode) -> bool {
+	let standing = rule == Some(Policy::Always) && judged.standing_allowed;
+	let mode_runs = mode.runs_up_to().is_some_and(|most| row.class <= most);
+
+	row.class.needs_owner()
+		|| row.destructive
+		|| !judged.authority.covers(if judged.removes {
+			row.class.max(Class::A2)
+		} else {
+			row.class
+		})
+		|| ((judged.ask || !mode_runs) && !standing)
 }
 
 /// The guards, in order, over the database as one transaction sees it.
@@ -1872,11 +1949,13 @@ fn judge(
 	}
 
 	let overrides = store::overrides(tx)?;
-	let mode = if judged.observing {
-		store::mode_of_observing(&overrides, settings.mode, &row.service, &row.playbook)
-	} else {
-		store::mode_of(&overrides, settings.mode, &row.service, &row.playbook)
-	};
+	let mode = store::mode_of(
+		&overrides,
+		settings.mode,
+		&row.service,
+		&row.playbook,
+		judged.starts_in,
+	);
 
 	match mode {
 		PlaybookMode::Off => {
@@ -1887,6 +1966,12 @@ fn judge(
 		}
 		PlaybookMode::Observe => return Ok(Verdict::Shadow),
 		PlaybookMode::Assist | PlaybookMode::Auto => {}
+	}
+
+	// Judged in the same transaction as the mode, so a mode changed meanwhile never lets it act.
+	// After the switch and the never rule: what the owner turned off stays blocked
+	if judged.observe {
+		return Ok(Verdict::Shadow);
 	}
 
 	if row.class == Class::A0 {
@@ -1900,22 +1985,7 @@ fn judge(
 		));
 	}
 
-	// Who must say yes: the owner for A3, for what the mode doesn't run on its own and for what
-	// the proposer asked about, unless a standing Always rule answers for them; and always for
-	// what destroys something, whatever its class and the mode, and for what the proposer's own
-	// authority doesn't cover, which no rule answers for
-	let standing = rule == Some(Policy::Always) && judged.standing_allowed;
-	let mode_runs = mode.runs_up_to().is_some_and(|most| row.class <= most);
-	let asks = row.class.needs_owner()
-		|| row.destructive
-		|| !judged.authority.covers(if judged.removes {
-			row.class.max(Class::A2)
-		} else {
-			row.class
-		})
-		|| ((judged.ask || !mode_runs) && !standing);
-
-	if asks && !judged.approved {
+	if asks_owner(row, judged, rule, mode) && !judged.approved {
 		return Ok(Verdict::Ask);
 	}
 

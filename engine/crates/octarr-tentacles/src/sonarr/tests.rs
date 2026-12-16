@@ -522,6 +522,47 @@ async fn a_queue_that_never_holds_still_is_returned_and_flagged() -> TestResult 
 }
 
 #[tokio::test]
+async fn the_queue_read_now_sees_a_row_the_kept_read_does_not() -> TestResult {
+	let rig = Rig::start().await?;
+	let sonarr = rig.sonarr(Options {
+		queue_ttl: Duration::from_secs(60),
+		..no_cache()
+	})?;
+	let download = "D0WNL0AD00000000000000000000000000000042";
+
+	let before = sonarr.queue_rows(download, far()).await?;
+	rig.mock
+		.state()
+		.queue
+		.push(json!({ "id": 42, "downloadId": download, "size": 12 }));
+	let kept = sonarr.queue_rows(download, far()).await?;
+	let now = sonarr.queue_rows_now(download, far()).await?;
+
+	assert_eq!(before, []);
+	assert_eq!(kept, []);
+	assert!(!now.shift_seen);
+	assert_eq!(
+		now.records.iter().map(|row| row.id).collect::<Vec<_>>(),
+		[42]
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn the_queue_read_now_says_when_it_saw_the_queue_shift() -> TestResult {
+	let rig = Rig::start().await?;
+	let sonarr = rig.sonarr(small_pages())?;
+	rig.mock.inject("/api/v3/queue", Fault::ReorderPages);
+
+	let now = sonarr
+		.queue_rows_now("D0WNL0AD00000000000000000000000000000042", far())
+		.await?;
+
+	assert!(now.shift_seen);
+	Ok(())
+}
+
+#[tokio::test]
 async fn the_probe_reads_the_version_and_checks_it_again_when_it_changes() -> TestResult {
 	let rig = Rig::start().await?;
 	let sonarr = rig.sonarr(no_cache())?;
@@ -835,5 +876,98 @@ async fn a_season_is_monitored_with_its_episodes_and_nothing_else_changes() -> T
 			.collect::<Vec<_>>(),
 		[("PUT".to_owned(), "/api/v3/series/1".to_owned())]
 	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn writes_only_what_the_permit_names_and_keeps_the_download() -> TestResult {
+	use octarr_core::actions::{Target, WritePermit};
+
+	let rig = Rig::start().await?;
+	let download = format!("{:040X}", 7);
+	{
+		let mut state = rig.mock.state();
+		state
+			.queue
+			.push(mock::queue_item(7, Some(1), Some(11), "Example.Show.S01"));
+		state.manual_import.push(json!({
+			"path": "/example/downloads/Example.Show.S01/one.mkv",
+			"relativePath": "one.mkv",
+			"size": 900,
+			"series": { "id": 1 },
+			"episodes": [{ "id": 11 }],
+			"quality": { "quality": { "id": 3, "name": "WEBDL-1080p" } },
+			"languages": [{ "id": 1, "name": "English" }],
+			"downloadId": download,
+			"rejections": [{ "reason": "Unable to parse file", "type": "permanent" }],
+		}));
+	}
+	let sonarr = rig.sonarr(no_cache())?;
+	let candidates = sonarr
+		.manual_import_candidates(&download.to_lowercase(), far())
+		.await?;
+	let file = ImportFile {
+		path: candidates[0].path.clone(),
+		series_id: 1,
+		episode_ids: vec![11],
+		quality: candidates[0].quality.clone(),
+		languages: candidates[0].languages.clone(),
+		release_group: None,
+	};
+	let target = Target::new(target::DOWNLOAD, download.clone());
+	let import = WritePermit::for_tests_of(operation::MANUAL_IMPORT, "main", target.clone(), 1);
+	let release = WritePermit::for_tests_of(operation::RELEASE, "main", target, 1);
+
+	let command = sonarr
+		.manual_import(&import, &download, &[file], ImportMode::Copy, far())
+		.await?;
+	// The import's permit is spent, and a release's permit sends no import
+	let again = sonarr
+		.manual_import(&import, &download, &[], ImportMode::Copy, far())
+		.await
+		.err();
+	sonarr.release(&release, &download, 7, true, far()).await?;
+	let elsewhere = sonarr
+		.release(&release, &download, 7, true, far())
+		.await
+		.err();
+	let state = rig.mock.state();
+
+	assert_eq!(candidates.len(), 1);
+	assert_eq!(
+		candidates[0].rejections[0].reason.as_deref(),
+		Some("Unable to parse file")
+	);
+	assert_eq!(command.name.as_deref(), Some("ManualImport"));
+	assert!(again.is_some());
+	assert!(elsewhere.is_some());
+	assert!(state.queue.iter().all(|row| row["id"] != 7));
+	assert_eq!(state.removed[0]["removeFromClient"], json!(false));
+	assert_eq!(state.removed[0]["blocklist"], json!(true));
+	Ok(())
+}
+
+#[tokio::test]
+async fn the_parser_says_which_series_and_episodes_a_name_is() -> TestResult {
+	let rig = Rig::start().await?;
+	rig.mock.state().parsed.insert(
+		"reel one.mkv".to_owned(),
+		json!({ "series": { "id": 1 }, "episodes": [{ "id": 11 }, { "id": 12 }] }),
+	);
+	let sonarr = rig.sonarr(no_cache())?;
+
+	let known = sonarr.parse("reel one.mkv", far()).await?;
+	let unknown = sonarr.parse("nothing.mkv", far()).await?;
+
+	assert_eq!(known.series.map(|series| series.id), Some(1));
+	assert_eq!(
+		known
+			.episodes
+			.iter()
+			.map(|episode| episode.id)
+			.collect::<Vec<_>>(),
+		[11, 12]
+	);
+	assert_eq!(unknown, super::ParsedName::default());
 	Ok(())
 }

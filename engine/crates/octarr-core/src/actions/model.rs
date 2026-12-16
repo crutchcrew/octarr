@@ -420,6 +420,11 @@ pub struct Proposal {
 	/// How a decision about it reads, when one is made.
 	#[serde(default)]
 	pub decision: Option<DecisionDraft>,
+	/// Only observe it, in whichever mode its playbook is by the time the kernel judges it: a
+	/// proposer whose earlier step was only observed never lets a later one act. A playbook the
+	/// owner switched off still blocks it, and a never rule too: those come first.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub observe: bool,
 }
 
 impl Proposal {
@@ -437,6 +442,7 @@ impl Proposal {
 			params: serde_json::Value::Null,
 			ask: false,
 			decision: None,
+			observe: false,
 		}
 	}
 
@@ -450,6 +456,14 @@ impl Proposal {
 	pub fn ask(mut self, draft: DecisionDraft) -> Self {
 		self.ask = true;
 		self.decision = Some(draft);
+		self
+	}
+
+	/// The proposal only observed, whichever mode its playbook is in. One switched off, or under
+	/// a never rule, still blocks it.
+	#[must_use]
+	pub const fn observe_only(mut self) -> Self {
+		self.observe = true;
 		self
 	}
 }

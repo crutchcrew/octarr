@@ -115,12 +115,14 @@ pub(super) fn overrides(
 
 /// The mode a playbook follows: the narrowest of the global one, its service's and its own. A
 /// switch of a service or a playbook only ever narrows: none lets a playbook go past the global
-/// mode, so in observe nothing is written whatever a playbook's switch says.
+/// mode, so in observe nothing is written whatever a playbook's switch says. A playbook the owner
+/// set no mode for follows the mode it `starts_in`, when it declares one.
 pub(super) fn mode_of(
 	overrides: &[(String, String, PlaybookMode)],
 	global: Mode,
 	service: &str,
 	playbook: &str,
+	starts_in: Option<PlaybookMode>,
 ) -> PlaybookMode {
 	let own = |wanted: &str| {
 		overrides
@@ -129,30 +131,10 @@ pub(super) fn mode_of(
 			.map(|(_, _, mode)| *mode)
 	};
 
-	[own(playbook), own("")]
+	[own(playbook).or(starts_in), own("")]
 		.into_iter()
 		.flatten()
 		.fold(PlaybookMode::from(global), PlaybookMode::min)
-}
-
-/// The same for a playbook that observes until it is enabled: until an owner gives it a mode of
-/// its own, it observes, whatever its service's and the global mode say.
-pub(super) fn mode_of_observing(
-	overrides: &[(String, String, PlaybookMode)],
-	global: Mode,
-	service: &str,
-	playbook: &str,
-) -> PlaybookMode {
-	let enabled = overrides
-		.iter()
-		.any(|(of, named, _)| of == service && named == playbook);
-	let mode = mode_of(overrides, global, service, playbook);
-
-	if enabled {
-		mode
-	} else {
-		mode.min(PlaybookMode::Observe)
-	}
 }
 
 /// Says `source` is down (`Some` with why) or back (`None`); false when that changes nothing.

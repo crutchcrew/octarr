@@ -135,28 +135,44 @@ where
 		let client = client.clone();
 
 		Box::pin(async move {
-			let fetch = |page: u32, page_size: u32| {
-				let mut request = Request::get(path)
-					.query("page", page)
-					.query("pageSize", page_size);
-
-				for (name, value) in query {
-					request = request.query(name, value);
-				}
-
-				let client = &client;
-
-				async move {
-					let envelope: PageEnvelope<T> = client.json(request, deadline).await?;
-
-					Ok(Page {
-						total: Some(envelope.total_records),
-						records: envelope.records,
-					})
-				}
-			};
-
-			paging::collect(walk, id, fetch).await.map(Arc::new)
+			walked(&client, walk, path, query, id, deadline)
+				.await
+				.map(Arc::new)
 		})
 	})
+}
+
+/// A list an app returns in pages, read now, past any cache. `query` is sent with every page and
+/// `id` names a record.
+pub(crate) async fn walked<T>(
+	client: &Client,
+	walk: Walk,
+	path: &'static str,
+	query: &'static [(&'static str, &'static str)],
+	id: fn(&T) -> i64,
+	deadline: crate::Instant,
+) -> Result<Paged<T>, Error>
+where
+	T: DeserializeOwned,
+{
+	let fetch = |page: u32, page_size: u32| {
+		let mut request = Request::get(path)
+			.query("page", page)
+			.query("pageSize", page_size);
+
+		for (name, value) in query {
+			request = request.query(name, value);
+		}
+
+		async move {
+			let envelope: PageEnvelope<T> = client.json(request, deadline).await?;
+
+			Ok(Page {
+				total: Some(envelope.total_records),
+				records: envelope.records,
+			})
+		}
+	};
+
+	paging::collect(walk, id, fetch).await
 }

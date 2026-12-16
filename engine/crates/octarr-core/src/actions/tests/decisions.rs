@@ -1470,3 +1470,91 @@ async fn a_refused_notification_waits_longer_each_time_and_leaves_room_for_the_r
 	assert_eq!(one_minute_into_two.len(), 1);
 	assert_eq!(after_two.len(), 2);
 }
+
+#[tokio::test]
+async fn a_playbook_its_service_keeps_takes_no_proposal_or_approval_from_outside() {
+	let rig = Rig::new().await;
+	let script = Actor::token("agent", "alice");
+
+	let proposed = err(rig
+		.kernel
+		.propose(SERVICE, proposal("reviewed", "abc"), script.clone())
+		.await);
+	let outcome = rig.propose("reviewed", "abc").await;
+	let id = outcome.decision_id.clone().unwrap_or_default();
+	let by_token = err(rig
+		.kernel
+		.answer(&id, approve(true, Via::Api), script.clone())
+		.await);
+	let by_page = err(rig
+		.kernel
+		.answer(&id, approve(true, Via::Page), Actor::user("owner"))
+		.await);
+	let still = ok(rig.kernel.decision(&id).await);
+
+	assert!(matches!(proposed, ActionError::Forbidden("own_service", _)));
+	assert_eq!(outcome.result, OutcomeKind::NeedsDecision);
+	assert!(matches!(
+		by_token,
+		ActionError::Forbidden("approved_by_service", _)
+	));
+	assert!(matches!(
+		by_page,
+		ActionError::Forbidden("approved_by_service", _)
+	));
+	// Nothing was recorded or run: the decision waits as it did
+	assert_eq!(still.status, DecisionStatus::Open);
+	assert_eq!(still.chosen, None);
+	assert_eq!(rig.app.executed(), 0);
+}
+
+#[tokio::test]
+async fn the_service_approves_its_own_decision_and_anyone_may_decline_one() {
+	let rig = Rig::new().await;
+
+	let first = rig.propose("reviewed", "abc").await;
+	let second = rig.propose("reviewed", "def").await;
+	let (first, second) = (
+		first.decision_id.unwrap_or_default(),
+		second.decision_id.unwrap_or_default(),
+	);
+	let elsewhere = err(rig
+		.kernel
+		.answer_for(
+			"other",
+			&first,
+			approve(true, Via::Page),
+			Actor::user("owner"),
+		)
+		.await);
+	let approved = ok(rig
+		.kernel
+		.answer_for(
+			SERVICE,
+			&first,
+			approve(true, Via::Page),
+			Actor::user("owner"),
+		)
+		.await);
+	let declined = ok(rig
+		.kernel
+		.answer(
+			&second,
+			Answer {
+				choice: DENY.to_owned(),
+				remember: None,
+				confirmed: false,
+				via: Via::Api,
+			},
+			Actor::token("agent", "alice"),
+		)
+		.await);
+
+	assert!(matches!(elsewhere, ActionError::NotFound));
+	assert_eq!(
+		approved.outcome.map(|outcome| outcome.result),
+		Some(OutcomeKind::Succeeded)
+	);
+	assert_eq!(declined.decision.chosen.as_deref(), Some(DENY));
+	assert_eq!(rig.app.executed(), 1);
+}

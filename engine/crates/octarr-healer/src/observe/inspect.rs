@@ -138,6 +138,14 @@ pub struct Opened {
 	is_dir: bool,
 }
 
+impl Opened {
+	/// The file it holds open, for a reader of its bytes. `None` for a folder.
+	#[must_use]
+	pub fn into_file(self) -> Option<std::fs::File> {
+		(!self.is_dir).then(|| std::fs::File::from(self.fd))
+	}
+}
+
 /// Flags every open here takes: read only, never through a link, and never waiting on a pipe or
 /// a device that would block.
 fn flags() -> OFlag {

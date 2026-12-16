@@ -1,11 +1,12 @@
 ---
 import { Badge } from '@octarr/ui/badge'
-import { Button } from '@octarr/ui/button'
+import { Button, ButtonLink } from '@octarr/ui/button'
 import { Card } from '@octarr/ui/card'
 import { Checkbox } from '@octarr/ui/checkbox'
 import { ConfirmAction } from '@octarr/ui/confirm-action'
 import { Time } from '@octarr/ui/time'
 
+import { mappingHref } from '#/lib/mapping'
 import { CLASS_LABEL, ruleOffer, size } from '#/server/actions'
 import type { DecisionView } from '#/server/engine/api/core-decisions'
 
@@ -20,6 +21,13 @@ const { decision, answerable } = Astro.props
 const fallback = decision.choices.find((choice) => choice.id === decision.defaultChoice)
 
 const replaces = decision.preview?.replaces ?? []
+
+// An import of reviewed files runs once its mapping is approved on the review page, which answers
+// the decision too: here it is only declined
+const mapping = mappingHref(decision)
+
+const choices =
+	mapping === null ? decision.choices : decision.choices.filter((choice) => !choice.executes)
 
 // An answer that runs the action can be kept as a rule for what it is about, and one that doesn't
 // as the opposite rule: the next proposal for it is then settled without asking. The playbook
@@ -82,9 +90,14 @@ function rule(executes: boolean): { value: 'always' | 'never'; label: string } |
 			<Time datetime={decision.deadlineAt} />.
 		</p>
 	)}
+	{mapping !== null && decision.status === 'open' && (
+		<ButtonLink href={mapping} variant="primary" size="sm" class="self-start" data-mapping-link>
+			Review the mapping
+		</ButtonLink>
+	)}
 	{decision.status === 'open' && answerable && (
 		<div class="flex flex-col gap-2">
-			{decision.choices.map((choice) =>
+			{choices.map((choice) =>
 				choice.destructive && choice.executes ? (
 					<ConfirmAction
 						action="/decisions"

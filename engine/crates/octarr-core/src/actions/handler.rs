@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::WritePermit;
-use super::model::{ActorKind, Class, Replacement, Target};
+use super::model::{ActorKind, Class, PlaybookMode, Replacement, Target};
 use crate::service::BoxFuture;
 
 /// One admitted action, as its handler sees it.
@@ -26,6 +26,8 @@ pub struct Planned {
 	/// that is not known, such as when only the reach of a rule is asked; a handler that grants
 	/// its own playbooks more than anyone else grants nothing then.
 	pub proposed_by: Option<ActorKind>,
+	/// The decision whose approving answer runs it, when it waited for one.
+	pub decision: Option<String>,
 }
 
 /// What the world looked like just before the call.
@@ -202,11 +204,22 @@ pub struct Playbook {
 	/// What changes one of its actions back, when the playbook says: the inverse operation and
 	/// whether it destroys something.
 	pub(super) inverse: Option<Inverse>,
-	/// Whether it observes until an owner gives it a mode of its own.
-	pub(super) observing: bool,
 	/// Whether its actions take something out of an app: a queue row, a transfer.
 	pub(super) removes: bool,
+	/// The mode it follows until the owner sets one for it.
+	pub(super) starts_in: Option<PlaybookMode>,
+	/// What only its own service does with its actions.
+	pub(super) kept: Kept,
 	pub(super) handler: Arc<dyn Handler>,
+}
+
+/// What only a playbook's own service does with its actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct Kept {
+	/// Proposes them.
+	pub(super) proposals: bool,
+	/// Approves a decision about one.
+	pub(super) approvals: bool,
 }
 
 /// The undo of a playbook's actions, as the playbook declares it.
@@ -227,8 +240,9 @@ impl fmt::Debug for Playbook {
 			.field("calls", &self.calls)
 			.field("operation", &self.operation)
 			.field("inverse", &self.inverse)
-			.field("observing", &self.observing)
 			.field("removes", &self.removes)
+			.field("starts_in", &self.starts_in)
+			.field("kept", &self.kept)
 			.finish_non_exhaustive()
 	}
 }
@@ -245,8 +259,9 @@ impl Playbook {
 			calls: 1,
 			operation: None,
 			inverse: None,
-			observing: false,
 			removes: false,
+			starts_in: None,
+			kept: Kept::default(),
 			handler: Arc::new(handler),
 		}
 	}
@@ -310,16 +325,6 @@ impl Playbook {
 		self
 	}
 
-	/// It observes until an owner enables it: until the playbook has a mode of its own, every
-	/// action of it is a shadow row, whatever the global and the service's mode say. A new
-	/// playbook that writes on its own starts like this, so the owner reads what it would have
-	/// done before it does anything.
-	#[must_use]
-	pub fn observe_until_enabled(mut self) -> Self {
-		self.observing = true;
-		self
-	}
-
 	/// Its actions delete something from an app (a row from an arr's queue, say, or a download
 	/// from its client), whatever their class: a person or a token proposes one only with the
 	/// authority of A2, and below that it waits for the owner.
@@ -329,10 +334,31 @@ impl Playbook {
 		self
 	}
 
-	/// Whether it observes until an owner enables it.
+	/// It follows `mode` until the owner sets a mode for it: a new playbook that should only
+	/// record what it would do starts in [`PlaybookMode::Observe`], whatever the global mode. Like
+	/// any playbook's own mode it only narrows: it never goes past the global or the service's.
 	#[must_use]
-	pub fn observes_until_enabled(&self) -> bool {
-		self.observing
+	pub fn starts_in(mut self, mode: PlaybookMode) -> Self {
+		self.starts_in = Some(mode);
+		self
+	}
+
+	/// Only its own service proposes its actions: a proposal from a page or a script is refused,
+	/// since what its actions carry is the service's own plan.
+	#[must_use]
+	pub fn own_service(mut self) -> Self {
+		self.kept.proposals = true;
+		self
+	}
+
+	/// Only its own service approves a decision about one of its actions: through
+	/// [`ServiceActions::answer`](super::ServiceActions::answer), on a page of the service's that
+	/// checks what the owner approves first. An answer from the decisions' own routes that would
+	/// run it is refused; one that declines stands.
+	#[must_use]
+	pub fn approved_by_service(mut self) -> Self {
+		self.kept.approvals = true;
+		self
 	}
 
 	/// Its actions try something again. They stop during an outage, as destructive ones do.

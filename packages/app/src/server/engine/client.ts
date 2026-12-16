@@ -11,15 +11,7 @@ import {
 } from '#/server/engine'
 
 import type { ActionSettings } from './api/core-action-settings'
-import type {
-	ActionView,
-	LedgerAnswer,
-	Mode,
-	Outcome,
-	PlaybookMode,
-	ProposeAnswer,
-	Target,
-} from './api/core-actions'
+import type { ActionView, LedgerAnswer, Outcome, ProposeAnswer } from './api/core-actions'
 import type { AppsAnswer } from './api/core-apps'
 import type { ConfigAnswer } from './api/core-config'
 import type { AnswerOutcome, DecisionsAnswer, OneTapAnswer } from './api/core-decisions'
@@ -32,9 +24,13 @@ import type { CompletenessAnswer } from './api/healer-completeness'
 import type { ExplainAnswer } from './api/healer-explain'
 import type { IncidentDetail, IncidentsAnswer } from './api/healer-incidents'
 import type { LibraryAnswer } from './api/healer-library'
+import type { MappingAnswer, MappingView } from './api/healer-mapping'
 import type { OverviewAnswer } from './api/healer-overview'
 import type { QueueAnswer } from './api/healer-queue'
 import type { HealerStatus } from './api/healer-status'
+import type { DecisionAnswer, MappingSubmission, ModeChange, ProposalItem, Written } from './writes'
+
+export type { DecisionAnswer, MappingSubmission, ModeChange, ProposalItem } from './writes'
 
 /** An answer of the engine's API, or why there is none. */
 export type Answer<T> = { ok: true; data: T } | Failure
@@ -46,40 +42,11 @@ export const UNREADABLE: Failure = {
 	message: "octarr's engine answered in a way this page can't read. Reload to try again.",
 }
 
-/** A change to the action kernel's switches. Admins only, signed in. */
-export type ModeChange =
-	| { op: 'set_mode'; mode: Mode }
-	| { op: 'set_playbook_mode'; service: string; playbook: string | null; mode: PlaybookMode | null }
-	| { op: 'engage_safe_mode'; reason: string }
-	| { op: 'clear_safe_mode' }
-	| { op: 'remove_rule'; id: string }
-
-/** An answer to a decision, as a page sends it. */
-export interface DecisionAnswer {
-	choice: string
-	/** An Always or Never rule to keep, for this playbook and this target. */
-	remember: 'always' | 'never' | null
-	/** The reader agreed to an action that deletes or replaces something. */
-	confirmed: boolean
+/** A write, and the headers it goes with beside the engine's own. */
+interface Sending {
+	body: Written
+	headers?: Record<string, string>
 }
-
-/** One action a page asks the kernel for: one playbook, aimed at one thing. */
-export interface ProposalItem {
-	playbook: string
-	target: Target
-	/** What it does, in a sentence, as the ledger shows it. */
-	description: string
-	/** What the playbook's handler needs to do it. */
-	params: object
-}
-
-/** What a page writes to the kernel. */
-type Written =
-	| ModeChange
-	| DecisionAnswer
-	| { token: string }
-	| { confirmed: boolean }
-	| { service: string; items: ProposalItem[] }
 
 /** What every refusal of the API carries, whatever else it says. */
 const Refusal = v.object({ message: v.string() })
@@ -147,6 +114,16 @@ export interface EngineApi {
 		service: string,
 		items: ProposalItem[],
 	) => Promise<Answer<ProposeAnswer>>
+	/** One review of how a download's files map to episodes. */
+	mapping: (request: Request, id: string) => Promise<Answer<MappingView>>
+	/** The review whose import a decision of the inbox runs. */
+	mappingOfDecision: (request: Request, decision: string) => Promise<Answer<MappingView>>
+	/** Takes a mapping, checked against the arr as it is now; answers its problems otherwise. */
+	submitMapping: (
+		request: Request,
+		id: string,
+		submission: MappingSubmission,
+	) => Promise<Answer<MappingAnswer>>
 }
 
 /** `path` with `query` after it, or alone when the query is empty. */
@@ -161,10 +138,11 @@ export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): 
 	 * Reads go to the API under `/api/v1/`; writes go to the same handlers under `/internal/`,
 	 * which only this process reaches, as the signed-in reader whose cookie it relays.
 	 */
-	async function call<T>(request: Request, path: string, body?: Written): Promise<Answer<T>> {
-		const headers = new Headers({ [ENGINE_HEADER]: settings.secret })
+	async function call<T>(request: Request, path: string, sending?: Sending): Promise<Answer<T>> {
+		const written = sending?.body
+		const headers = new Headers({ ...sending?.headers, [ENGINE_HEADER]: settings.secret })
 
-		if (body !== undefined) {
+		if (written !== undefined) {
 			headers.set('Content-Type', 'application/json')
 		}
 
@@ -181,9 +159,9 @@ export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): 
 		try {
 			response = await send(
 				`${settings.url}${path}`,
-				body === undefined
+				written === undefined
 					? { method: 'GET', headers }
-					: { method: 'POST', headers, body: JSON.stringify(body) },
+					: { method: 'POST', headers, body: JSON.stringify(written) },
 			)
 		} catch {
 			// The engine is this process's parent: it is restarting, or shutting both down
@@ -220,7 +198,7 @@ export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): 
 	}
 
 	async function post<T>(request: Request, path: string, body: Written): Promise<Answer<T>> {
-		return call(request, `/internal/${path}`, body)
+		return call(request, `/internal/${path}`, { body })
 	}
 
 	return {
@@ -262,6 +240,16 @@ export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): 
 			post(request, `core/decisions/${encodeURIComponent(id)}/answer`, answer),
 		answerOneTap: async (request, token) => post(request, 'core/decisions/one-tap', { token }),
 		propose: async (request, service, items) => post(request, 'core/actions', { service, items }),
+		mapping: async (request, id) => get(request, `healer/mapping/${encodeURIComponent(id)}`),
+		mappingOfDecision: async (request, decision) =>
+			get(request, `healer/mapping/by-decision/${encodeURIComponent(decision)}`),
+		// A service's writes are under `/api/v1/` alone. The visitor's post passed the engine's
+		// origin check on its way to this page, so the page says the write is its own
+		submitMapping: async (request, id, submission) =>
+			call(request, `/api/v1/healer/mapping/${encodeURIComponent(id)}`, {
+				body: submission,
+				headers: { 'Sec-Fetch-Site': 'same-origin' },
+			}),
 	}
 }
 

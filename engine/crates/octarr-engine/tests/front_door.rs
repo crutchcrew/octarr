@@ -3351,7 +3351,7 @@ fn assert_refused_to_boot(code: Option<i32>, output: &str, parts: &[&str]) {
 }
 
 /// Every table a fresh database holds once the head and every service migrated it.
-const TABLES: [&str; 39] = [
+const TABLES: [&str; 44] = [
 	"action_attempt_resets",
 	"action_ledger",
 	"action_modes",
@@ -3369,6 +3369,11 @@ const TABLES: [&str; 39] = [
 	"healer_heartbeat",
 	"healer_held_items",
 	"healer_holds",
+	"healer_import_plans",
+	"healer_import_reviews",
+	"healer_import_runs",
+	"healer_import_searches",
+	"healer_import_steps",
 	"healer_incidents",
 	"healer_items",
 	"healer_movies",
@@ -3408,12 +3413,12 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 			&format!(
 				"[engine] database {} open, migrations applied: core 0001_init, core 0002_auth, \
 				 core 0003_api_tokens, core 0004_action_kernel, healer 0001_heartbeat, healer \
-				 0002_observe, healer 0003_holds, downloads 0001_heartbeat\n",
+				 0002_observe, healer 0003_holds, healer 0004_import_reviews, downloads 0001_heartbeat\n",
 				database.display()
 			),
 			"[engine] jobs scheduled: core/actions-sweep, core/actions-watch, core/apps-health, \
 			 core/db-maintenance, core/job-runs-prune, core/notify, core/sessions-sweep, \
-			 downloads/heartbeat, healer/heal, healer/heartbeat, healer/reconcile\n",
+			 downloads/heartbeat, healer/heal, healer/heartbeat, healer/import, healer/reconcile\n",
 			"fake-child: listening on ",
 		],
 	);

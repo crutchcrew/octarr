@@ -1,9 +1,11 @@
-//! The Sonarr tentacle: reads of the library, the queue and the commands, over API v3.
+//! The Sonarr tentacle: reads of the library, the queue and the commands, over API v3, and the
+//! few writes the import playbooks make.
 //!
 //! Sonarr 3 and Sonarr 4 both serve API v3, and every path and field here was checked against
-//! the OpenAPI file in Sonarr's source. It reads freely, and changes Sonarr only through the few
-//! methods that take a `WritePermit`: grabbing one release, taking one row out of the queue and
-//! monitoring one season.
+//! the OpenAPI file in Sonarr's source. It reads freely, and changes Sonarr only through the
+//! methods that take a `WritePermit` bound to its operation, this instance and its one target:
+//! grabbing one release, taking one row out of the queue and monitoring one season here, and the
+//! import's writes in `writes.rs`.
 //!
 //! This is the tentacle to copy for a new app:
 //!
@@ -19,6 +21,7 @@
 mod models;
 #[cfg(test)]
 mod tests;
+mod writes;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,12 +42,15 @@ pub use crate::arr::{
 	SystemStatus, Tag, TrackedDownloadState, TrackedDownloadStatus,
 };
 pub use crate::arr::{
-	QUEUE_ROW, RELEASE, Release, Removal, SEASON, operation, queue_row_target, release_target,
-	season_target,
+	QUEUE_ROW, RELEASE, Release, Removal, SEASON, queue_row_target, release_target, season_target,
 };
 pub use models::{
 	Episode, EpisodeFile, MediaManagementConfig, QueueItem, Season, SeasonStatistics, Series,
 	SeriesStatistics, SeriesStatus, SeriesType,
+};
+pub use writes::{
+	CandidateEpisode, CandidateRejection, CandidateSeries, ImportFile, ImportMode,
+	ManualImportItem, ParsedName, operation, target,
 };
 
 /// The versions of Sonarr that serve the API this tentacle was written for.
@@ -220,8 +226,9 @@ impl Sonarr {
 		self.queue.get(&(), deadline).await
 	}
 
-	/// The whole queue as the app has it now, read past any copy kept: what a write is checked
-	/// against before it is sent and read back with after.
+	/// The whole queue as Sonarr has it now, read past any copy kept: what a write is checked
+	/// against before it is sent and read back with after. [`Paged::shift_seen`] tells, as for
+	/// [`Sonarr::queue`], a read that may have missed a row.
 	///
 	/// # Errors
 	///

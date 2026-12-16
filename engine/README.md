@@ -703,8 +703,10 @@ and shows `octarr_safe_mode` and `octarr_decisions_waiting`.
 | `GET`, `POST /api/v1/core/decisions/one-tap` | What a one-tap token answers; answers it                                              | A signed-in session              |
 
 A proposal is `{"playbook", "target", "description"}`, with optional `params` (what the playbook
-needs), `ask` (prepare a decision even where the class would let it run) and `decision` (`{"title",
-"summary", "incidentKey", "deadlineSeconds"}`). Each item answers with its `result`: `shadow`,
+needs), `ask` (prepare a decision even where the class would let it run), `observe` (only shadow
+it, whatever mode its playbook is in when it is judged; one switched off, or under a never rule,
+is still blocked) and `decision` (`{"title", "summary",
+"incidentKey", "deadlineSeconds"}`). Each item answers with its `result`: `shadow`,
 `blocked` (with the `guard`), `needs_decision` or `escalated` (with the `decisionId`),
 `already_done`, `succeeded`, `failed`, `unverified` or `refused`.
 

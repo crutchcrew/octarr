@@ -25,10 +25,14 @@ ts-rs = { workspace = true, optional = true }
 unicode-normalization.workspace = true
 
 [features]
+# The import rehearsal the end-to-end suite drives the mapping review with. Never in a release
+# build: without it `OCTARR_HEALER_IMPORT_REHEARSAL=1` does nothing.
+e2e-rehearsal = []
 # The TypeScript types of what the service's API sends, for `bun run types`
 ts = ["dep:ts-rs", "octarr-core/ts"]
 
 [dev-dependencies]
+octarr-core = { workspace = true, features = ["test-support"] }
 octarr-mocks.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

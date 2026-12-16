@@ -123,6 +123,13 @@ const downloadActionMocks = {
 	port: DOWNLOAD_ACTIONS.ports.transmission,
 } as const
 
+// The healer's import playbooks act on the rehearsal's arr, in memory, beside the mock apps
+const mapping = server(12, {
+	OCTARR_CONFIG_DIR: join(HEALER.dir, 'config'),
+	OCTARR_HEALER_IMPORT_REHEARSAL: '1',
+	...SERVICES.keys,
+})
+
 /** The mock apps, up before the engines that read them. */
 const mocks = {
 	reuseExistingServer: false,
@@ -201,6 +208,11 @@ export default defineConfig({
 			testMatch: 'downloads-actions.spec.ts',
 			use: { ...devices['Desktop Chrome'], baseURL: downloadActions.origin },
 		},
+		{
+			name: 'healer-mapping',
+			testMatch: 'healer-mapping.spec.ts',
+			use: { ...devices['Desktop Chrome'], baseURL: mapping.origin },
+		},
 	],
 	webServer: [
 		accounts.webServer,
@@ -219,5 +231,6 @@ export default defineConfig({
 		actions.webServer,
 		downloadActionMocks,
 		downloadActions.webServer,
+		mapping.webServer,
 	],
 })

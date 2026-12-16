@@ -8,6 +8,7 @@ use super::super::{
 	PlaybookMode, PreCheck, Status, Target, Verified,
 };
 use super::{App, Rig, SERVICE, START, proposal, replacement, session};
+use crate::actions::model::Guard;
 use crate::actions::{Budget, UndoRequest};
 use crate::auth::Role;
 use crate::db::DbError;
@@ -57,38 +58,34 @@ async fn a_playbook_in_observe_shadows_while_the_rest_acts() {
 }
 
 #[tokio::test]
-async fn a_new_playbook_observes_until_an_owner_enables_it() {
+async fn a_playbook_that_starts_in_observe_shadows_until_the_owner_sets_its_mode() {
 	let rig = Rig::new().await;
 
-	let before = rig.propose("careful", "abc").await;
-	let settings = ok(rig.kernel.settings().await);
-	let shown = settings
+	let first = rig.propose("cautious", "abc").await;
+	let listed = ok(rig.kernel.settings().await)
 		.playbooks
-		.iter()
-		.find(|playbook| playbook.playbook == "careful")
-		.map(|playbook| playbook.mode);
-
-	assert_eq!(before.result, OutcomeKind::Shadow);
-	assert_eq!(shown, Some(PlaybookMode::Observe));
-	assert_eq!(rig.app.executed(), 0);
-
+		.into_iter()
+		.find(|view| view.playbook == "cautious")
+		.map(|view| (view.mode, view.own));
 	ok(rig
 		.kernel
 		.set_playbook_mode(
 			SERVICE,
-			Some("careful"),
+			Some("cautious"),
 			Some(PlaybookMode::Auto),
 			&Actor::user("owner"),
 		)
 		.await);
-	let after = rig.propose("careful", "abc").await;
+	let second = rig.propose("cautious", "def").await;
 
-	assert_eq!(after.result, OutcomeKind::Succeeded);
+	assert_eq!(first.result, OutcomeKind::Shadow);
+	assert_eq!(listed, Some((PlaybookMode::Observe, None)));
+	assert_eq!(second.result, OutcomeKind::Succeeded);
 	assert_eq!(rig.app.executed(), 1);
 }
 
 #[tokio::test]
-async fn a_service_mode_does_not_enable_a_playbook_that_observes_until_enabled() {
+async fn a_service_mode_does_not_enable_a_playbook_that_starts_in_observe() {
 	let rig = Rig::new().await;
 	ok(rig
 		.kernel
@@ -100,7 +97,7 @@ async fn a_service_mode_does_not_enable_a_playbook_that_observes_until_enabled()
 		)
 		.await);
 
-	let outcome = rig.propose("careful", "abc").await;
+	let outcome = rig.propose("cautious", "abc").await;
 
 	assert_eq!(outcome.result, OutcomeKind::Shadow);
 	assert_eq!(rig.app.executed(), 0);
@@ -655,7 +652,7 @@ async fn the_settings_show_the_budgets_and_the_playbooks() {
 		Some((10, 1))
 	);
 	assert_eq!(settings.attempts, 3);
-	assert_eq!(settings.playbooks.len(), 10);
+	assert_eq!(settings.playbooks.len(), 11);
 	assert!(
 		settings
 			.playbooks
@@ -1556,4 +1553,100 @@ async fn a_removal_of_class_a1_waits_for_the_owner_when_its_proposer_covers_only
 	assert_eq!(held.result, OutcomeKind::NeedsDecision);
 	assert_eq!(run.result, OutcomeKind::Succeeded);
 	assert_eq!(rig.app.executed(), 1);
+}
+
+#[tokio::test]
+async fn the_mode_a_playbook_follows_is_read_as_the_guards_judge_it() {
+	let rig = Rig::new().await;
+
+	let before = ok(rig.kernel.effective_mode(SERVICE, "cautious").await);
+	ok(rig
+		.kernel
+		.set_playbook_mode(
+			SERVICE,
+			Some("cautious"),
+			Some(PlaybookMode::Auto),
+			&Actor::user("owner"),
+		)
+		.await);
+	let after = ok(rig.kernel.effective_mode(SERVICE, "cautious").await);
+	let unknown = err(rig.kernel.effective_mode(SERVICE, "nothing").await);
+
+	assert_eq!(before, PlaybookMode::Observe);
+	assert_eq!(after, PlaybookMode::Auto);
+	assert!(matches!(
+		unknown,
+		super::super::ActionError::UnknownPlaybook(_)
+	));
+}
+
+#[tokio::test]
+async fn a_service_reads_where_its_own_actions_stand_and_no_other() {
+	let rig = Rig::new().await;
+	let outcome = rig.propose("fix", "abc").await;
+	let id = outcome.action_id.clone().unwrap_or_default();
+	let own = super::super::ServiceActions::new(SERVICE, rig.kernel.clone());
+	let other = super::super::ServiceActions::new("other", rig.kernel.clone());
+
+	let status = ok(own.status(&id).await);
+	let elsewhere = err(other.status(&id).await);
+
+	assert_eq!(status, super::super::Status::Succeeded);
+	assert!(matches!(elsewhere, super::super::ActionError::NotFound));
+}
+
+#[tokio::test]
+async fn a_proposal_only_observed_shadows_in_every_mode_but_off() {
+	let rig = Rig::new().await;
+
+	let observed = ok(rig
+		.kernel
+		.propose(
+			SERVICE,
+			proposal("fix", "abc").observe_only(),
+			Actor::playbook(),
+		)
+		.await);
+	let acted = rig.propose("fix", "def").await;
+
+	assert_eq!(observed.result, OutcomeKind::Shadow);
+	assert_eq!(acted.result, OutcomeKind::Succeeded);
+	assert_eq!(rig.app.executed(), 1);
+	assert!(!rig.app.holds("fix", "abc"));
+}
+
+#[tokio::test]
+async fn a_playbook_switched_off_blocks_a_proposal_only_observed() {
+	let rig = Rig::new().await;
+	let mut results = Vec::new();
+
+	for (mode, id) in [
+		(PlaybookMode::Off, "off"),
+		(PlaybookMode::Assist, "assist"),
+		(PlaybookMode::Auto, "auto"),
+	] {
+		ok(rig
+			.kernel
+			.set_playbook_mode(SERVICE, Some("fix"), Some(mode), &Actor::user("owner"))
+			.await);
+		let outcome = ok(rig
+			.kernel
+			.propose(
+				SERVICE,
+				proposal("fix", id).observe_only(),
+				Actor::playbook(),
+			)
+			.await);
+		results.push((outcome.result, outcome.guard));
+	}
+
+	assert_eq!(
+		results,
+		[
+			(OutcomeKind::Blocked, Some(Guard::Off.as_str().to_owned())),
+			(OutcomeKind::Shadow, None),
+			(OutcomeKind::Shadow, None),
+		]
+	);
+	assert_eq!(rig.app.executed(), 0);
 }

@@ -909,7 +909,31 @@ impl Kernel {
 		answer: Answer,
 		answerer: Actor,
 	) -> Result<AnswerOutcome, ActionError> {
-		self.answer_with(id, answer, answerer, None).await
+		self.answer_with(id, answer, answerer, None, None).await
+	}
+
+	/// Answers decision `id` as `answerer` on behalf of `service`, which prepared it: the one way
+	/// to approve a decision of a playbook only its service approves
+	/// ([`Playbook::approved_by_service`](super::Playbook::approved_by_service)), once its own page
+	/// checked what the owner approves.
+	///
+	/// # Errors
+	///
+	/// As [`answer`](Self::answer), and [`ActionError::NotFound`] for a decision of another
+	/// service.
+	pub async fn answer_for(
+		&self,
+		service: &str,
+		id: &str,
+		answer: Answer,
+		answerer: Actor,
+	) -> Result<AnswerOutcome, ActionError> {
+		if self.decision(id).await?.service != service {
+			return Err(ActionError::NotFound);
+		}
+
+		self.answer_with(id, answer, answerer, None, Some(service))
+			.await
 	}
 
 	async fn answer_with(
@@ -918,6 +942,7 @@ impl Kernel {
 		answer: Answer,
 		answerer: Actor,
 		nonce_hash: Option<String>,
+		service: Option<&str>,
 	) -> Result<AnswerOutcome, ActionError> {
 		let lookup = id.to_owned();
 		let (stored, _) = self
@@ -929,6 +954,20 @@ impl Kernel {
 		let decision = &stored.view;
 
 		let choice = may_answer(decision, &answer, &answerer)?;
+
+		// What runs a playbook only its service approves is approved on the service's page, after
+		// the service checked it: an answer from anywhere else may only decline
+		let own = self
+			.playbook(&decision.service, &decision.playbook)
+			.is_ok_and(|playbook| playbook.kept.approvals);
+
+		if own && choice.executes && service != Some(decision.service.as_str()) {
+			return Err(ActionError::Forbidden(
+				"approved_by_service",
+				"This decision is approved on its own page, which checks what is approved first."
+					.to_owned(),
+			));
+		}
 
 		let scope = match answer.remember {
 			Some(policy) => Some(self.rule_for(&stored, policy, &answerer)?),
@@ -1208,6 +1247,7 @@ impl Kernel {
 			},
 			answerer,
 			Some(nonce_hash),
+			None,
 		)
 		.await
 	}

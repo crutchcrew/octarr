@@ -2,11 +2,12 @@
 
 use std::fmt;
 
+use super::decisions::Answer;
 use super::handler::Playbook;
 use super::kernel::{ActionError, Authority, Kernel};
-use super::model::{Actor, Proposal};
+use super::model::{Actor, PlaybookMode, Proposal, Status};
 use super::store::Filter;
-use super::views::{ActionView, Outcome};
+use super::views::{ActionView, AnswerOutcome, DecisionView, Outcome};
 
 /// A service's way to the kernel, from its [`Context`](crate::service::Context): it registers
 /// its own playbooks and proposes their actions, always under its own id and as its playbook.
@@ -116,6 +117,64 @@ impl ServiceActions {
 	#[must_use]
 	pub const fn service(&self) -> &'static str {
 		self.id
+	}
+
+	/// Answers one of the service's decisions as `answerer`, the person a page of the service
+	/// acts for: the one way to approve a decision of a playbook the service keeps to itself. See
+	/// [`Kernel::answer`].
+	///
+	/// # Errors
+	///
+	/// As [`Kernel::answer`], and [`ActionError::NotFound`] for another service's decision.
+	pub async fn answer(
+		&self,
+		decision: &str,
+		answer: Answer,
+		answerer: Actor,
+	) -> Result<AnswerOutcome, ActionError> {
+		self.kernel
+			.answer_for(self.id, decision, answer, answerer)
+			.await
+	}
+
+	/// One of the service's decisions.
+	///
+	/// # Errors
+	///
+	/// [`ActionError::NotFound`], for another service's decision too.
+	pub async fn decision(&self, id: &str) -> Result<DecisionView, ActionError> {
+		let decision = self.kernel.decision(id).await?;
+
+		if decision.service == self.id {
+			Ok(decision)
+		} else {
+			Err(ActionError::NotFound)
+		}
+	}
+
+	/// Where one of the service's actions stands now: a read-back the sweep settled later shows
+	/// here.
+	///
+	/// # Errors
+	///
+	/// [`ActionError::NotFound`], for another service's action too.
+	pub async fn status(&self, action: &str) -> Result<Status, ActionError> {
+		let view = self.kernel.action(action).await?;
+
+		if view.service == self.id {
+			Ok(view.status)
+		} else {
+			Err(ActionError::NotFound)
+		}
+	}
+
+	/// The mode one of the service's playbooks follows now. See [`Kernel::effective_mode`].
+	///
+	/// # Errors
+	///
+	/// As [`Kernel::effective_mode`].
+	pub async fn mode(&self, playbook: &str) -> Result<PlaybookMode, ActionError> {
+		self.kernel.effective_mode(self.id, playbook).await
 	}
 
 	/// Says that `what` is down (`Some` with why) or back (`None`), as `<service>/<what>`. See

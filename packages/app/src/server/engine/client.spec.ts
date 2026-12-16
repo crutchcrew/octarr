@@ -52,6 +52,41 @@ describe('createEngineApi', () => {
 		expect(sent[0]?.get('Cookie')).toBe('octarr_session=t')
 	})
 
+	it('reads a mapping review and sends a mapping to the healer as the page’s own write', async () => {
+		const calls: { path: string; init: RequestInit }[] = []
+
+		const send = mock(async (url: string, init: RequestInit) => {
+			calls.push({ path: new URL(url).pathname, init })
+
+			return Response.json({ approved: true, decisionId: 'd1', problems: [], outcome: null })
+		})
+
+		const api = createEngineApi(SETTINGS, send)
+
+		const reader = new Request('http://localhost/', { headers: { Cookie: 'octarr_session=t' } })
+
+		await api.mapping(reader, 'r/1')
+		await api.mappingOfDecision(reader, 'd1')
+
+		const taken = await api.submitMapping(reader, 'r1', {
+			fingerprint: 'print',
+			mapping: { f1: '101' },
+		})
+
+		const [read, lookup, write] = calls
+		const headers = new Headers(write.init.headers)
+
+		expect(read.path).toBe('/api/v1/healer/mapping/r%2F1')
+		expect(lookup.path).toBe('/api/v1/healer/mapping/by-decision/d1')
+		expect(write.path).toBe('/api/v1/healer/mapping/r1')
+		expect(write.init.method).toBe('POST')
+		expect(write.init.body).toBe('{"fingerprint":"print","mapping":{"f1":"101"}}')
+		expect(headers.get('Sec-Fetch-Site')).toBe('same-origin')
+		expect(headers.get(ENGINE_HEADER)).toBe(SETTINGS.secret)
+		expect(headers.get('Cookie')).toBe('octarr_session=t')
+		expect(taken.ok && taken.data.decisionId).toBe('d1')
+	})
+
 	it('asks for the downloads with the list’s query and a transfer’s path escaped', async () => {
 		const asked: string[] = []
 

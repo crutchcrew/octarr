@@ -690,6 +690,15 @@ impl Database {
 		}
 	}
 
+	/// This database as the service `owner` gets it, for a service's tests of its own tables.
+	/// The `test-support` feature gates it, and only `[dev-dependencies]` turn that feature on, so
+	/// no shipped binary holds this function.
+	#[cfg(feature = "test-support")]
+	#[must_use]
+	pub fn confined_for_tests(&self, owner: &'static str) -> ServiceDatabase {
+		self.confined_to(owner)
+	}
+
 	/// Applies every migration the database doesn't have yet: the head's own set first, then each
 	/// of `services` in the order given. See [`migrate`] for the rules.
 	///

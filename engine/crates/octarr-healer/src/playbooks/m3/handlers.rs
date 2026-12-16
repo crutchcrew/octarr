@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use octarr_core::actions::{
-	ActorKind, Handler, HandlerError, Planned, Playbook, PreCheck, Target, Verified, WritePermit,
+	ActorKind, Handler, HandlerError, Planned, Playbook, PlaybookMode, PreCheck, Target, Verified,
+	WritePermit,
 };
 use octarr_core::service::BoxFuture;
 use octarr_tentacles::download::{QueueMove, TRANSFER, TransferState, operation as client_op};
@@ -107,7 +108,7 @@ impl Book {
 			Act::Report => book,
 		};
 
-		book.observe_until_enabled()
+		book.starts_in(PlaybookMode::Observe)
 	}
 }
 

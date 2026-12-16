@@ -4,6 +4,7 @@
 //! pass, and the pass reads the apps.
 
 pub mod answers;
+pub mod mapping;
 
 use std::sync::Arc;
 

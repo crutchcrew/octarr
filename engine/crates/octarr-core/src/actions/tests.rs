@@ -390,7 +390,9 @@ impl Handler for Fake {
 /// - `ask`: A3;
 /// - `replace`: A1 that replaces things;
 /// - `escalate`: ESC;
-/// - `hold`: A1, sends a `pause` and is undone by a `resume`.
+/// - `hold`: A1, sends a `pause` and is undone by a `resume`;
+/// - `cautious`: A1 that starts in observe;
+/// - `reviewed`: A3, proposed and approved only by its service.
 pub(super) struct Rig {
 	pub(super) _dir: TempDir,
 	pub(super) db: Database,
@@ -449,11 +451,6 @@ impl Rig {
 			playbook("Remove", Class::A2).destructive(),
 		));
 		ok(kernel.register(SERVICE, "tidy", playbook("Tidy", Class::A2)));
-		ok(kernel.register(
-			SERVICE,
-			"careful",
-			playbook("Careful", Class::A1).observe_until_enabled(),
-		));
 		ok(kernel.register(SERVICE, "drop", playbook("Drop", Class::A1).removes()));
 		ok(kernel.register(SERVICE, "ask", playbook("Ask", Class::A3)));
 		ok(kernel.register(
@@ -468,6 +465,18 @@ impl Rig {
 			playbook("Hold", Class::A1)
 				.writes("pause")
 				.undone_by("resume", false),
+		));
+		ok(kernel.register(
+			SERVICE,
+			"cautious",
+			playbook("Cautious", Class::A1).starts_in(super::PlaybookMode::Observe),
+		));
+		ok(kernel.register(
+			SERVICE,
+			"reviewed",
+			playbook("Reviewed", Class::A3)
+				.own_service()
+				.approved_by_service(),
 		));
 		kernel
 	}

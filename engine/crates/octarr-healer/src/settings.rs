@@ -15,11 +15,16 @@
 //!   `<app>/<series id>` separated by commas.
 //! - `OCTARR_HEALER_COVERAGE_KEEP`: shows whose seasons the owner chose, left as they are and not
 //!   reported, in the same form.
+//! - `OCTARR_HEALER_EARLY_IMPORT`: `on` lets the import playbooks bring in the finished files of
+//!   a pack while the rest of it downloads. Off unless set.
+//! - `OCTARR_HEALER_IMPORT_METADATA`: `on` lets the import mapper ask a metadata provider about
+//!   files it cannot place. Off unless set; while off nothing is asked.
 
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::PathBuf;
 
+use octarr_core::actions::PlaybookMode;
 use octarr_core::config::{Env, Secret};
 use octarr_core::log;
 
@@ -62,6 +67,8 @@ fn shows(value: &str, name: &str, problems: &mut Vec<String>) -> BTreeSet<(Strin
 		})
 		.collect()
 }
+pub const EARLY_IMPORT: &str = "OCTARR_HEALER_EARLY_IMPORT";
+pub const IMPORT_METADATA: &str = "OCTARR_HEALER_IMPORT_METADATA";
 
 /// The fewest characters a webhook secret may have: it is all that stands between anyone who
 /// holds an API token and a refresh of every library.
@@ -76,6 +83,28 @@ pub struct PathMap {
 	pub local: PathBuf,
 }
 
+/// What the import playbooks may do on their own. Every one of them records what it would do and
+/// sends nothing until the owner sets its mode, and the switches keep what they turn on off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportPolicy {
+	/// The mode each import playbook follows until the owner sets one.
+	pub starts_in: PlaybookMode,
+	/// Whether the finished files of a pack still downloading are imported before it completes.
+	pub early_import: bool,
+	/// Whether a metadata provider is asked about files the mapper cannot place.
+	pub metadata: bool,
+}
+
+impl Default for ImportPolicy {
+	fn default() -> Self {
+		Self {
+			starts_in: PlaybookMode::Observe,
+			early_import: false,
+			metadata: false,
+		}
+	}
+}
+
 /// The healer's settings.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -84,6 +113,8 @@ pub struct Settings {
 	pub download_paths: Vec<PathMap>,
 	pub sentinel: Option<PathBuf>,
 	pub coverage: Coverage,
+	/// What the import playbooks may do on their own.
+	pub import: ImportPolicy,
 }
 
 impl fmt::Debug for Settings {
@@ -97,6 +128,7 @@ impl fmt::Debug for Settings {
 			.field("download_paths", &self.download_paths)
 			.field("sentinel", &self.sentinel)
 			.field("coverage", &self.coverage)
+			.field("import", &self.import)
 			.finish()
 	}
 }
@@ -179,6 +211,19 @@ impl Settings {
 				.get(COVERAGE_KEEP)
 				.map_or_default(|value| shows(value, COVERAGE_KEEP, &mut problems)),
 		};
+		let mut switch = |name: &str| match env.get(name).map(str::trim) {
+			None | Some("" | "off" | "0" | "false") => false,
+			Some("on" | "1" | "true") => true,
+			Some(_) => {
+				problems.push(format!("{name} is neither on nor off; it stays off"));
+				false
+			}
+		};
+		let import = ImportPolicy {
+			early_import: switch(EARLY_IMPORT),
+			metadata: switch(IMPORT_METADATA),
+			..ImportPolicy::default()
+		};
 
 		(
 			Self {
@@ -187,6 +232,7 @@ impl Settings {
 				download_paths,
 				sentinel,
 				coverage,
+				import,
 			},
 			problems,
 		)
