@@ -61,10 +61,10 @@ export async function unanswered(): Promise<Answer> {
 	return Promise.withResolvers<Answer>().promise
 }
 
-/** Lets the dialog's answer and the server's run through. */
+/** Lets the dialog's answer and the server's run through, with no timer another spec may fake. */
 export async function settle(): Promise<void> {
 	return new Promise((resolve) => {
-		setTimeout(resolve, 0)
+		globalThis.setImmediate(resolve)
 	})
 }
 
