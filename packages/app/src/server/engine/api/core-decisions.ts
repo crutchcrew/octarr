@@ -34,6 +34,11 @@ export interface Choice {
 	 * Whether that action deletes or replaces something: confirmed on the page, never one tap.
 	 */
 	destructive: boolean
+	/**
+	 * Whether it is given in person only, on the page, never one tap or over the API: its
+	 * playbook's approvals are. A decision kept from before this was recorded has none.
+	 */
+	inPerson: boolean
 }
 
 /**

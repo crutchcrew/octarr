@@ -397,6 +397,23 @@ async fn invalidate_makes_the_next_get_load() -> Result<(), Error> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn invalidate_all_makes_the_next_get_of_every_key_load() -> Result<(), Error> {
+	let app = Arc::new(App::default());
+	let cache = app.cache();
+	cache.get(&"a", soon()).await?;
+	cache.get(&"b", soon()).await?;
+
+	cache.invalidate_all();
+	app.answer(Ok(2));
+	let a = cache.get(&"a", soon()).await?;
+	let b = cache.get(&"b", soon()).await?;
+
+	assert_eq!((a, b), (2, 2));
+	assert_eq!(app.requests(), 4);
+	Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_load_that_began_before_an_invalidate_is_not_fresh() -> Result<(), Error> {
 	let app = Arc::new(App::default());
 	*lock(&app.delay) = Duration::from_secs(2);

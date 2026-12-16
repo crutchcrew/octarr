@@ -119,6 +119,7 @@ mod isolate;
 mod open;
 #[cfg(test)]
 mod tests;
+pub mod verdicts;
 
 use std::collections::BTreeSet;
 use std::fmt;

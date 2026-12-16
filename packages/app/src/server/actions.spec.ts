@@ -163,18 +163,27 @@ describe('the action pages', () => {
 	})
 
 	it('offers no rule that would stand in for the owner or for a confirmation', () => {
-		const safe = { id: 'approve', label: 'Approve', executes: true, destructive: false }
+		const safe = {
+			id: 'approve',
+			label: 'Approve',
+			executes: true,
+			destructive: false,
+			inPerson: false,
+		}
+
 		const destroys = { ...safe, destructive: true }
+		const inPerson = { ...safe, inPerson: true }
 
 		const offers = [
 			ruleOffer({ class: 'a1', choices: [safe] }, true),
 			ruleOffer({ class: 'a2', choices: [destroys] }, true),
+			ruleOffer({ class: 'a2', choices: [inPerson] }, true),
 			ruleOffer({ class: 'a3', choices: [safe] }, true),
 			ruleOffer({ class: 'a3', choices: [safe] }, false),
 			ruleOffer({ class: 'esc', choices: [] }, false),
 		]
 
-		expect(offers).toEqual(['always', null, null, 'never', null])
+		expect(offers).toEqual(['always', null, null, null, 'never', null])
 	})
 
 	it('tells a post that wants JSON from a plain form', () => {

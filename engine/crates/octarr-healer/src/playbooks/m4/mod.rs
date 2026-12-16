@@ -117,9 +117,9 @@ pub fn playbooks(
 				)
 				.writes(operation::MANUAL_IMPORT)
 				.replaces()
-				// What it imports is the mapping the review page checked and kept: the decision is
-				// approved there, never from the inbox
-				.approved_by_service(),
+				// What it imports is the mapping the review page checked and kept, approved by a
+				// person signed in: an approval before the review imports nothing
+				.approved_in_person(),
 				starts,
 			),
 		),

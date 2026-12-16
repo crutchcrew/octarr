@@ -392,7 +392,10 @@ impl Handler for Fake {
 /// - `escalate`: ESC;
 /// - `hold`: A1, sends a `pause` and is undone by a `resume`;
 /// - `cautious`: A1 that starts in observe;
-/// - `reviewed`: A3, proposed and approved only by its service.
+/// - `reviewed`: A3, proposed only by its service and approved in person;
+/// - `own`: A1, proposed only by its service;
+/// - `personal`: A3, destroys nothing, approved in person;
+/// - `heed`: A1, destroys nothing, approved in person.
 pub(super) struct Rig {
 	pub(super) _dir: TempDir,
 	pub(super) db: Database,
@@ -461,6 +464,11 @@ impl Rig {
 		ok(kernel.register(SERVICE, "escalate", playbook("Escalate", Class::Esc)));
 		ok(kernel.register(
 			SERVICE,
+			"fresh",
+			playbook("Fresh", Class::A1).starts_in(super::PlaybookMode::Observe),
+		));
+		ok(kernel.register(
+			SERVICE,
 			"hold",
 			playbook("Hold", Class::A1)
 				.writes("pause")
@@ -476,7 +484,18 @@ impl Rig {
 			"reviewed",
 			playbook("Reviewed", Class::A3)
 				.service_only()
-				.approved_by_service(),
+				.approved_in_person(),
+		));
+		ok(kernel.register(SERVICE, "own", playbook("Own", Class::A1).service_only()));
+		ok(kernel.register(
+			SERVICE,
+			"personal",
+			playbook("Personal", Class::A3).approved_in_person(),
+		));
+		ok(kernel.register(
+			SERVICE,
+			"heed",
+			playbook("Heed", Class::A1).approved_in_person(),
 		));
 		kernel
 	}

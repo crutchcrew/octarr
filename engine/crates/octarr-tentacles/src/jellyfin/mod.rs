@@ -1,5 +1,5 @@
 //! The Jellyfin tentacle: reads of the libraries, their settings, the users' playback settings
-//! and the items with the streams of their files.
+//! and the items with the streams of their files, and two writes that ask Jellyfin to look again.
 //!
 //! Every path, parameter and field here was checked against the controllers and the model
 //! classes in Jellyfin's source (`jellyfin/jellyfin`) at the tag `v12.4`. The parts the tentacle
@@ -10,16 +10,23 @@
 //!   header can also carry `Client`, `Device`, `DeviceId` and `Version`, and none is sent: the
 //!   source requires none, it fills them in itself for an API key, and for a user's token it
 //!   would rename that user's device to whatever was sent.
-//! - Each request is a `GET` that was read in the controller that serves it, and none changes
+//! - Each read is a `GET` that was read in the controller that serves it, and none changes
 //!   anything in Jellyfin. One `GET` that would is left alone: `/Items/{id}` refreshes the
 //!   metadata of a person it has little about, so one item is read through `/Items?ids=`.
 //! - Jellyfin cannot filter items by a provider's id or by a path. [`Jellyfin::items`] walks a
 //!   library once and indexes it: its documentation says what that costs.
 //!
-//! Two writes send a whole object back: a library's options and a user's configuration. Each takes
-//! a `WritePermit` aimed at that one library or user, and the caller sends what it read with only
-//! its changes in it. [`LibraryOptions`] and [`UserConfiguration`] are read so that such a write
-//! returns every field Jellyfin sent.
+//! Each write takes a `WritePermit` the action kernel lent for that one request, spent for its
+//! [`operation`], this instance and the one path, item, library or user it names:
+//!
+//! - [`Jellyfin::media_updated`] tells Jellyfin a file under one path changed, as Sonarr and
+//!   Radarr do after an import, so it scans that path and nothing else.
+//! - [`Jellyfin::refresh_item`] refreshes one item's metadata or images, as the dashboard's
+//!   "Refresh metadata" does, by the modes of [`ItemRefresh`].
+//! - [`Jellyfin::set_library_options`] and [`Jellyfin::set_user_configuration`] send a library's
+//!   options or a user's configuration back whole, as the caller read it with only its changes in
+//!   it. [`LibraryOptions`] and [`UserConfiguration`] are read so that such a write returns every
+//!   field Jellyfin sent.
 
 mod index;
 mod models;
@@ -29,7 +36,7 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
-use octarr_core::actions::WritePermit;
+use octarr_core::actions::{WritePermit, WriteSpend};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -38,7 +45,7 @@ use crate::contract::{Contract, Drift, VersionRange};
 use crate::health::{Base, Health, Kind, Tentacle, TentacleId};
 use crate::http::{Client, Connector, Credential, Error, Method, Request, Secret, Settings};
 use crate::paging::{self, Page, Walk};
-use crate::settings_write::{operation, spend, target};
+use crate::settings_write::{spend, target};
 use crate::{BoxFuture, Instant};
 
 pub use index::LibraryItems;
@@ -49,6 +56,74 @@ pub use models::{
 };
 
 use models::ItemsPage;
+
+/// The operations of a Jellyfin, by the names of its write methods: what a playbook declares with
+/// `Playbook::writes`, and what a permit allows.
+pub mod operation {
+	pub use crate::settings_write::operation::{SET_LIBRARY_OPTIONS, SET_USER_CONFIGURATION};
+
+	pub const MEDIA_UPDATED: &str = "media_updated";
+	pub const REFRESH_ITEM: &str = "refresh_item";
+}
+
+/// The kind of target a write permit names a path by, for [`Jellyfin::media_updated`]: the path
+/// as Jellyfin sees it.
+pub const PATH_TARGET: &str = "jellyfin_path";
+
+/// The kind of target a write permit names an item by, for [`Jellyfin::refresh_item`]: its id in
+/// 32 hex digits, lower case, without hyphens.
+pub const ITEM_TARGET: &str = "jellyfin_item";
+
+/// How much of one kind of an item's data a refresh reads again. `MetadataRefreshMode` in the
+/// source, which uses the same words for images.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshMode {
+	/// Nothing.
+	None,
+	/// Only whether what Jellyfin holds is still there.
+	ValidationOnly,
+	/// What is missing, from the local files and the providers.
+	Default,
+	/// Everything, from the local files and the providers.
+	FullRefresh,
+}
+
+impl RefreshMode {
+	/// The word Jellyfin reads.
+	#[must_use]
+	pub const fn as_str(self) -> &'static str {
+		match self {
+			Self::None => "None",
+			Self::ValidationOnly => "ValidationOnly",
+			Self::Default => "Default",
+			Self::FullRefresh => "FullRefresh",
+		}
+	}
+}
+
+/// What a refresh of one item reads again, and whether it replaces what Jellyfin holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemRefresh {
+	/// How much of the metadata.
+	pub metadata: RefreshMode,
+	/// How much of the images.
+	pub images: RefreshMode,
+	/// Whether the metadata read replaces every field, a name a user edited included.
+	pub replace_all_metadata: bool,
+	/// Whether the images read replace every image Jellyfin holds.
+	pub replace_all_images: bool,
+}
+
+impl ItemRefresh {
+	/// The images alone, the missing ones fetched again, and nothing replaced: for an item that
+	/// lost its poster. A name or anything else a user edited stays as it is.
+	pub const IMAGES_ONLY: Self = Self {
+		metadata: RefreshMode::None,
+		images: RefreshMode::FullRefresh,
+		replace_all_metadata: false,
+		replace_all_images: false,
+	};
+}
 
 /// The versions of Jellyfin that serve the API this tentacle was written for. Jellyfin went from
 /// 10.11 to 12.
@@ -374,6 +449,87 @@ impl Jellyfin {
 
 		sent
 	}
+
+	/// Tells Jellyfin that what is at `path` changed, so it scans that path: what Sonarr and
+	/// Radarr send after an import. One `POST /Library/Media/Updated` with the one path, marked
+	/// `Modified`. Jellyfin answers before it scans, so what it finds shows in a later read.
+	///
+	/// The cached walks are dropped: a read after this one asks again.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`], and nothing sent, when `path` is empty or not absolute, or the permit
+	/// is not for [`operation::MEDIA_UPDATED`] at this instance on the `(`[`PATH_TARGET`]`,
+	/// path)`. Any [`Error`] of the request.
+	pub async fn media_updated(
+		&self,
+		permit: &WritePermit,
+		path: &str,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		if path.is_empty() || !path.starts_with('/') {
+			return Err(Error::Invalid("the path is not an absolute path"));
+		}
+
+		let spend = self.spend(permit, operation::MEDIA_UPDATED, (PATH_TARGET, path))?;
+		let request = Request::write(spend, Method::POST, "/Library/Media/Updated").json(&json!({
+			"Updates": [{ "Path": path, "UpdateType": "Modified" }],
+		}));
+		let sent = self.base.client().send(request, deadline).await.map(drop);
+
+		self.forget_items();
+		sent
+	}
+
+	/// Refreshes the one item `id` as `refresh` says: one `POST /Items/{id}/Refresh`. Jellyfin
+	/// queues the refresh and answers, so what it changes shows in a later read.
+	///
+	/// The cached walks are dropped: a read after this one asks again.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`], and nothing sent, when `id` is not an id, or the permit is not for
+	/// [`operation::REFRESH_ITEM`] at this instance on the `(`[`ITEM_TARGET`]`, id)`, the id in
+	/// 32 lower-case hex digits. Any [`Error`] of the request: Jellyfin answers 404 for an item
+	/// it does not have.
+	pub async fn refresh_item(
+		&self,
+		permit: &WritePermit,
+		id: &str,
+		refresh: ItemRefresh,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let id = item_id(id)?;
+		let spend = self.spend(permit, operation::REFRESH_ITEM, (ITEM_TARGET, &id))?;
+		let request = Request::write(spend, Method::POST, format!("/Items/{id}/Refresh"))
+			.query("metadataRefreshMode", refresh.metadata.as_str())
+			.query("imageRefreshMode", refresh.images.as_str())
+			.query("replaceAllMetadata", refresh.replace_all_metadata)
+			.query("replaceAllImages", refresh.replace_all_images);
+		let sent = self.base.client().send(request, deadline).await.map(drop);
+
+		self.forget_items();
+		sent
+	}
+
+	/// Drops every walk of a library the tentacle keeps, so the next [`Jellyfin::items`] asks
+	/// Jellyfin again. A write calls this itself; a caller that knows Jellyfin changed by
+	/// another way can too. Sends nothing.
+	pub fn forget_items(&self) {
+		self.items.invalidate_all();
+	}
+
+	/// One request's spend from `permit`, refused before anything is built.
+	fn spend(
+		&self,
+		permit: &WritePermit,
+		operation: &str,
+		target: (&str, &str),
+	) -> Result<WriteSpend, Error> {
+		permit
+			.take(operation, &self.base.id().instance, target)
+			.map_err(|refusal| Error::Invalid(refusal.as_str()))
+	}
 }
 
 /// `id` as Jellyfin writes an item's id: 32 hex digits in lower case. A caller may hold it with
@@ -400,13 +556,16 @@ fn is_a_name(kind: &ItemKind) -> bool {
 	!name.is_empty() && name.bytes().all(|letter| letter.is_ascii_alphanumeric())
 }
 
-/// A read of items with the fields the tentacle models, and without the per-user data and the
-/// images it does not.
+/// A read of items with the fields the tentacle models, and without the per-user data it does
+/// not. Of the images only the tag of the primary one is asked for, which says whether there is
+/// one.
 fn items_request() -> Request {
 	Request::get("/Items")
 		.query("fields", ITEM_FIELDS)
 		.query("enableUserData", false)
-		.query("enableImages", false)
+		.query("enableImages", true)
+		.query("enableImageTypes", "Primary")
+		.query("imageTypeLimit", 1)
 }
 
 /// A cache of a list Jellyfin returns whole.

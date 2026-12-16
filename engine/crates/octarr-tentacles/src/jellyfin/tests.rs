@@ -10,6 +10,8 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+use octarr_core::actions::Target;
+
 use super::*;
 use crate::breaker::BreakerState;
 use crate::contract::ContractStatus;
@@ -25,7 +27,7 @@ const KEY: &str = "j3llyf1n-key-41c8e02d9a5b";
 const READS: [&str; 5] = ["system_info", "virtual_folders", "users", "items", "item"];
 
 /// The query every read of items starts with.
-const ITEMS_QUERY: &str = "fields=Path%2CProviderIds%2CMediaStreams%2CDateCreated%2CParentId&enableUserData=false&enableImages=false";
+const ITEMS_QUERY: &str = "fields=Path%2CProviderIds%2CMediaStreams%2CDateCreated%2CParentId&enableUserData=false&enableImages=true&enableImageTypes=Primary&imageTypeLimit=1";
 
 fn far() -> Instant {
 	Instant::now() + Duration::from_secs(30)
@@ -1456,5 +1458,404 @@ async fn a_permit_for_another_library_or_user_sends_nothing() -> TestResult {
 		assert!(matches!(refused, Err(Error::Invalid(_))));
 	}
 	assert_eq!(rig.mock.requests().len(), 0);
+	Ok(())
+}
+
+/// The path of the example's first movie, as the mock writes it.
+const MOVIE_ONE: &str = "/media/movies/Example Movie One (2029)/Example Movie One (2029).mkv";
+
+fn path_permit(instance: &str, path: &str) -> WritePermit {
+	WritePermit::for_tests_of(
+		operation::MEDIA_UPDATED,
+		instance,
+		Target::new(PATH_TARGET, path),
+		1,
+	)
+}
+
+fn item_permit(instance: &str, id: &str) -> WritePermit {
+	WritePermit::for_tests_of(
+		operation::REFRESH_ITEM,
+		instance,
+		Target::new(ITEM_TARGET, id),
+		1,
+	)
+}
+
+#[test]
+fn an_item_has_a_primary_image_when_it_holds_a_tag_for_one() -> TestResult {
+	let with: Item = serde_json::from_value(json!({
+		"Id": mock::id(1),
+		"ImageTags": { "primary": "0f1e2d3c", "Backdrop": "4b5a6978" },
+	}))?;
+	let without: Item = serde_json::from_value(json!({
+		"Id": mock::id(2),
+		"ImageTags": { "Backdrop": "4b5a6978", "Primary": null },
+	}))?;
+	let unasked: Item = serde_json::from_value(json!({ "Id": mock::id(3) }))?;
+	let null: Item = serde_json::from_value(json!({ "Id": mock::id(4), "ImageTags": null }))?;
+
+	assert!(with.has_primary_image());
+	assert!(!without.has_primary_image());
+	assert!(!unasked.has_primary_image());
+	assert!(!null.has_primary_image());
+	assert_eq!(without.image_tags.len(), 1);
+	Ok(())
+}
+
+#[tokio::test]
+async fn reads_whether_each_item_has_a_primary_image() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	rig.mock.state().drop_primary_image(&mock::id(102));
+
+	let library = jellyfin.items(&movies(), &[ItemKind::Movie], far()).await?;
+
+	let images: Vec<(&str, bool)> = library
+		.items()
+		.iter()
+		.map(|item| (item.id.as_str(), item.has_primary_image()))
+		.collect();
+	assert_eq!(
+		images,
+		[
+			(mock::id(101).as_str(), true),
+			(mock::id(102).as_str(), false),
+			(mock::id(103).as_str(), true),
+		]
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn media_updated_sends_one_post_naming_the_path() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	let permit = path_permit("main", MOVIE_ONE);
+
+	jellyfin.media_updated(&permit, MOVIE_ONE, far()).await?;
+
+	let writes = rig.mock.writes();
+	assert_eq!(writes.len(), 1);
+	assert_eq!(
+		(writes[0].method.as_str(), writes[0].path.as_str()),
+		("POST", "/Library/Media/Updated")
+	);
+	assert!(writes[0].authorized);
+	assert_eq!(
+		serde_json::from_slice::<serde_json::Value>(&writes[0].body)?,
+		json!({ "Updates": [{ "Path": MOVIE_ONE, "UpdateType": "Modified" }] })
+	);
+	assert_eq!(rig.connector.audit().snapshot().writes_sent(), 1);
+	assert_eq!(permit.remaining(), 0);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_media_update_lists_what_was_under_the_path_and_drops_the_kept_walks() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(Options::default())?;
+	let folder = "/media/movies/Example Movie One (2029)";
+	let hidden = rig.mock.state().hide(folder);
+	let before = jellyfin.items(&movies(), &[ItemKind::Movie], far()).await?;
+
+	jellyfin
+		.media_updated(&path_permit("main", folder), folder, far())
+		.await?;
+	let after = jellyfin.items(&movies(), &[ItemKind::Movie], far()).await?;
+
+	assert_eq!(hidden, 1);
+	assert_eq!(ids(before.items()), [mock::id(102), mock::id(103)]);
+	assert_eq!(
+		ids(after.items()),
+		[mock::id(101), mock::id(102), mock::id(103)]
+	);
+	assert_eq!(after.by_path(MOVIE_ONE).count(), 1);
+	assert_eq!(rig.mock.state().hidden, Vec::<serde_json::Value>::new());
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_media_update_of_another_path_lists_nothing_hidden() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	rig.mock
+		.state()
+		.hide("/media/movies/Example Movie One (2029)");
+	let other = "/media/movies/Example Movie One (2029) Extended";
+
+	jellyfin
+		.media_updated(&path_permit("main", other), other, far())
+		.await?;
+	let library = jellyfin.items(&movies(), &[ItemKind::Movie], far()).await?;
+
+	assert_eq!(ids(library.items()), [mock::id(102), mock::id(103)]);
+	assert_eq!(rig.mock.state().hidden.len(), 1);
+	Ok(())
+}
+
+#[tokio::test]
+async fn refresh_item_sends_one_post_with_the_modes_in_the_query() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	let full = ItemRefresh {
+		metadata: RefreshMode::Default,
+		images: RefreshMode::ValidationOnly,
+		replace_all_metadata: true,
+		replace_all_images: true,
+	};
+
+	// The id as a caller may hold it, with hyphens and in upper case
+	let held = "00000000-0000-0000-0000-00000000000B";
+	jellyfin
+		.refresh_item(&item_permit("main", &mock::id(11)), held, full, far())
+		.await?;
+	jellyfin
+		.refresh_item(
+			&item_permit("main", &mock::id(102)),
+			&mock::id(102),
+			ItemRefresh::IMAGES_ONLY,
+			far(),
+		)
+		.await?;
+
+	let writes: Vec<(String, String, String)> = rig
+		.mock
+		.writes()
+		.into_iter()
+		.map(|write| (write.method, write.path, write.query))
+		.collect();
+	assert_eq!(
+		writes,
+		[
+			(
+				"POST".to_owned(),
+				format!("/Items/{}/Refresh", mock::id(11)),
+				"metadataRefreshMode=Default&imageRefreshMode=ValidationOnly\
+				 &replaceAllMetadata=true&replaceAllImages=true"
+					.to_owned()
+			),
+			(
+				"POST".to_owned(),
+				format!("/Items/{}/Refresh", mock::id(102)),
+				"metadataRefreshMode=None&imageRefreshMode=FullRefresh\
+				 &replaceAllMetadata=false&replaceAllImages=false"
+					.to_owned()
+			),
+		]
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_refresh_of_the_images_brings_back_a_lost_poster_and_keeps_the_name() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	let id = mock::id(102);
+	rig.mock.state().items[2]["Name"] = json!("A Name A User Set");
+	let dropped = rig.mock.state().drop_primary_image(&id);
+	let before = jellyfin.item(&id, far()).await?.ok_or("no item")?;
+
+	jellyfin
+		.refresh_item(
+			&item_permit("main", &id),
+			&id,
+			ItemRefresh::IMAGES_ONLY,
+			far(),
+		)
+		.await?;
+	let after = jellyfin.item(&id, far()).await?.ok_or("no item")?;
+
+	assert!(dropped);
+	assert!(!before.has_primary_image());
+	assert!(after.has_primary_image());
+	assert_eq!(after.name.as_deref(), Some("A Name A User Set"));
+	assert_eq!(
+		Item {
+			image_tags: before.image_tags.clone(),
+			..after.clone()
+		},
+		before
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_refresh_of_the_metadata_alone_brings_back_no_poster() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	let id = mock::id(102);
+	rig.mock.state().drop_primary_image(&id);
+	let metadata = ItemRefresh {
+		metadata: RefreshMode::FullRefresh,
+		images: RefreshMode::None,
+		..ItemRefresh::IMAGES_ONLY
+	};
+
+	jellyfin
+		.refresh_item(&item_permit("main", &id), &id, metadata, far())
+		.await?;
+	let after = jellyfin.item(&id, far()).await?.ok_or("no item")?;
+
+	assert!(!after.has_primary_image());
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_refresh_drops_the_kept_walks() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(Options::default())?;
+	let id = mock::id(103);
+	rig.mock.state().drop_primary_image(&id);
+	let before = jellyfin.items(&movies(), &[ItemKind::Movie], far()).await?;
+
+	jellyfin
+		.refresh_item(
+			&item_permit("main", &id),
+			&id,
+			ItemRefresh::IMAGES_ONLY,
+			far(),
+		)
+		.await?;
+	let after = jellyfin.items(&movies(), &[ItemKind::Movie], far()).await?;
+
+	let poster = |library: &LibraryItems| library.by_id(&id).is_some_and(Item::has_primary_image);
+	assert!(!poster(&before));
+	assert!(poster(&after));
+	Ok(())
+}
+
+#[tokio::test]
+async fn forget_items_drops_every_kept_walk_and_sends_nothing() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(Options::default())?;
+	jellyfin.items(&movies(), &[ItemKind::Movie], far()).await?;
+	jellyfin.items(&shows(), &SHOW_KINDS, far()).await?;
+	rig.mock.state().hide("/media");
+
+	let kept_movies = jellyfin.items(&movies(), &[ItemKind::Movie], far()).await?;
+	let sent_before = rig.mock.requests().len();
+	jellyfin.forget_items();
+	let sent_by_forgetting = rig.mock.requests().len() - sent_before;
+	let movies_after = jellyfin.items(&movies(), &[ItemKind::Movie], far()).await?;
+	let shows_after = jellyfin.items(&shows(), &SHOW_KINDS, far()).await?;
+
+	assert_eq!(kept_movies.items().len(), 3);
+	assert_eq!(sent_by_forgetting, 0);
+	assert_eq!(movies_after.items(), []);
+	assert_eq!(shows_after.items(), []);
+	assert_eq!(rig.mock.requests().len(), sent_before + 2);
+	assert_eq!(rig.mock.writes(), []);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_write_whose_permit_is_for_something_else_sends_nothing() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	let id = mock::id(101);
+	let refresh = item_permit("main", &id);
+	let update = path_permit("main", MOVIE_ONE);
+
+	let results = [
+		// Another operation
+		jellyfin.media_updated(&refresh, MOVIE_ONE, far()).await,
+		jellyfin
+			.refresh_item(&update, &id, ItemRefresh::IMAGES_ONLY, far())
+			.await,
+		// Another app
+		jellyfin
+			.media_updated(&path_permit("another", MOVIE_ONE), MOVIE_ONE, far())
+			.await,
+		jellyfin
+			.refresh_item(
+				&item_permit("another", &id),
+				&id,
+				ItemRefresh::IMAGES_ONLY,
+				far(),
+			)
+			.await,
+		// Another target
+		jellyfin
+			.media_updated(&update, "/media/movies", far())
+			.await,
+		jellyfin
+			.refresh_item(&refresh, &mock::id(102), ItemRefresh::IMAGES_ONLY, far())
+			.await,
+	];
+
+	assert_eq!(
+		results,
+		[
+			Err(Error::Invalid("the write permit is for another operation")),
+			Err(Error::Invalid("the write permit is for another operation")),
+			Err(Error::Invalid("the write permit is for another app")),
+			Err(Error::Invalid("the write permit is for another app")),
+			Err(Error::Invalid("the write permit is for another target")),
+			Err(Error::Invalid("the write permit is for another target")),
+		]
+	);
+	assert_eq!(rig.mock.requests(), []);
+	assert_eq!((refresh.remaining(), update.remaining()), (1, 1));
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_write_of_an_input_that_is_not_one_sends_nothing() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	let permit = WritePermit::for_tests();
+
+	let results = [
+		jellyfin.media_updated(&permit, "", far()).await,
+		jellyfin
+			.media_updated(&permit, "media/movies/Example Movie One (2029)", far())
+			.await,
+		jellyfin
+			.refresh_item(&permit, "", ItemRefresh::IMAGES_ONLY, far())
+			.await,
+		jellyfin
+			.refresh_item(
+				&permit,
+				&format!("{},{}", mock::id(101), mock::id(102)),
+				ItemRefresh::IMAGES_ONLY,
+				far(),
+			)
+			.await,
+	];
+
+	assert_eq!(
+		results,
+		[
+			Err(Error::Invalid("the path is not an absolute path")),
+			Err(Error::Invalid("the path is not an absolute path")),
+			Err(Error::Invalid("the id is not a Jellyfin item id")),
+			Err(Error::Invalid("the id is not a Jellyfin item id")),
+		]
+	);
+	assert_eq!(rig.mock.requests(), []);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_refresh_of_an_item_jellyfin_does_not_have_is_its_404() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	let id = mock::id(4242);
+
+	let result = jellyfin
+		.refresh_item(
+			&item_permit("main", &id),
+			&id,
+			ItemRefresh::IMAGES_ONLY,
+			far(),
+		)
+		.await;
+
+	assert!(
+		matches!(result, Err(Error::Status { code: 404, .. })),
+		"{result:?}"
+	);
+	assert_eq!(rig.mock.writes().len(), 1);
 	Ok(())
 }

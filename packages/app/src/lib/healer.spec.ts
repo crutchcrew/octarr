@@ -2,18 +2,19 @@ import { describe, expect, it } from 'bun:test'
 
 import {
 	actionClass,
-	duration,
 	completenessEcho,
+	duration,
 	echoed,
 	explainEcho,
-	filtersEcho,
 	explainHref,
+	filtersEcho,
 	incidentHref,
 	incidentKey,
 	incidentState,
 	link,
 	nextPageHref,
 	permille,
+	proposalState,
 	reach,
 	season,
 	spoken,
@@ -129,5 +130,20 @@ describe('healer labels', () => {
 		expect(duration(125 * 60_000)).toBe('2 hours')
 		expect(duration(3 * 86_400_000 + 5)).toBe('3 days')
 		expect(duration(86_400_000)).toBe('1 day')
+	})
+
+	it('says where a proposal stands once its decision is answered', () => {
+		const words = [null, 'needs_decision', 'approved', 'denied', 'succeeded', 'something_new'].map(
+			(word) => proposalState(word),
+		)
+
+		expect(words).toEqual([
+			'Not proposed yet',
+			'Waits for your decision',
+			'Approved, not carried out yet',
+			'Denied: nothing was changed',
+			'Done',
+			'Something new',
+		])
 	})
 })

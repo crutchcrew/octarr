@@ -244,6 +244,11 @@ pub async fn run(
 				queue: Some(queue),
 				queue_cost,
 			});
+			// What followed the imports is checked against the library just read; a pass
+			// already running takes it in
+			let _ = context
+				.jobs()
+				.trigger(crate::playbooks::followup::OUTCOMES_JOB);
 			Ok(())
 		}
 		Err(error) => {

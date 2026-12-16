@@ -385,11 +385,26 @@ where
 		let slot = lock(&self.inner.slots).get(key).cloned();
 
 		if let Some(slot) = slot {
-			let mut state = lock(&slot.state);
-
-			state.fresh_until = None;
-			state.epoch += 1;
+			Self::stale(&slot);
 		}
+	}
+
+	/// Marks every key's value stale, as [`Cache::invalidate`] does one: for a write that can
+	/// change any of them and doesn't say which.
+	pub fn invalidate_all(&self) {
+		// Collected first, so no slot's lock is taken while the map's is held
+		let slots: Vec<_> = lock(&self.inner.slots).values().cloned().collect();
+
+		for slot in &slots {
+			Self::stale(slot);
+		}
+	}
+
+	fn stale(slot: &Slot<V>) {
+		let mut state = lock(&slot.state);
+
+		state.fresh_until = None;
+		state.epoch += 1;
 	}
 
 	/// A receiver of the version counter of `key`. The counter goes up each time a load finds a

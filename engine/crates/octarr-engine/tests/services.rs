@@ -39,13 +39,15 @@ fn text(status: StatusCode, body: impl Into<Bytes>) -> Response<Body> {
 	response
 }
 
-/// `POST /setup` hands the form to the engine as the real page does; `GET /env` answers with
-/// the child's environment; any other page answers with its path.
+/// `POST /setup` hands the form to the engine as the real page does; `POST /mint` asks it for an
+/// API token as the settings page does; `GET /env` answers with the child's environment; any
+/// other page answers with its path.
 async fn child_routes(request: Request<Incoming>) -> Result<Response<Body>, Infallible> {
 	let path = request.uri().path().to_owned();
 
 	Ok(match (request.method().as_str(), path.as_str()) {
 		("POST", "/setup") => set_up(request).await,
+		("POST", "/mint") => mint(request).await,
 		("GET", "/env") => {
 			let mut lines: Vec<String> = std::env::vars()
 				.map(|(name, value)| format!("{name}={value}"))
@@ -96,6 +98,28 @@ async fn set_up(request: Request<Incoming>) -> Response<Body> {
 	}
 
 	response
+}
+
+/// Asks the engine for a token that reads, for the signed-in owner, and answers with what it
+/// said.
+async fn mint(request: Request<Incoming>) -> Response<Body> {
+	let engine = std::env::var("OCTARR_ENGINE_URL").unwrap_or_else(|e| panic!("{e}"));
+	let secret = std::env::var("OCTARR_ENGINE_SECRET").unwrap_or_else(|e| panic!("{e}"));
+	let mut ask = Request::post(format!("{engine}/internal/auth/tokens/create"))
+		.header("x-octarr-engine", secret)
+		.header("content-type", "application/json");
+
+	if let Some(cookie) = request.headers().get("cookie") {
+		ask = ask.header("cookie", cookie);
+	}
+
+	let (status, _, answered) = send(
+		ask,
+		json!({ "name": "command line", "scopes": ["read"] }).to_string(),
+	)
+	.await;
+
+	text(status, answered)
 }
 
 /// The fake web process. It does nothing unless the engine started it.
@@ -1112,6 +1136,80 @@ async fn no_credential_leaves_the_engine() {
 
 	assert_hidden("/metrics", &engine.metrics().await, &hidden);
 	assert_hidden("the log", &engine.output(), &hidden);
+	drop(kept);
+}
+
+/// The command line asks the running engine with a token and nothing else: with every app's
+/// credential in its environment, no command prints one, nor the token.
+#[tokio::test]
+async fn the_command_line_reads_a_running_engine_and_prints_no_secret() {
+	let (kept, file) = every_kind().await;
+	let dir = scratch();
+	std::fs::write(dir.join("config/apps.toml"), file).unwrap_or_else(|e| panic!("{e}"));
+	let environment: Vec<(&str, &str)> = SECRETS
+		.iter()
+		.map(|(variable, secret, _)| (*variable, *secret))
+		.collect();
+	let mut engine = Engine::start(dir, &environment);
+	engine.until_ready().await;
+	let (status, _, minted) = send(
+		Request::post(engine.url("/mint"))
+			.header("origin", format!("http://127.0.0.1:{}", engine.port))
+			.header("cookie", engine.session.clone().unwrap_or_default()),
+		String::new(),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK, "{minted}");
+	let token = serde_json::from_str::<Value>(&minted)
+		.ok()
+		.and_then(|answer| answer["token"].as_str().map(str::to_owned))
+		.unwrap_or_else(|| panic!("no token: {minted}"));
+	let mut hidden: Vec<(&str, Option<&str>)> = SECRETS
+		.iter()
+		.map(|(_, secret, user)| (*secret, *user))
+		.collect();
+	hidden.push((&token, None));
+	let ask = |words: &[&str]| {
+		octarr(&engine.settings)
+			.args(words)
+			.env("OCTARR_URL", engine.url(""))
+			.env("OCTARR_TOKEN", &token)
+			.output()
+			.unwrap_or_else(|e| panic!("{e}"))
+	};
+
+	for words in [
+		&["status"][..],
+		&["status", "--json"],
+		&["incidents"],
+		&["decisions"],
+		&["actions"],
+		&["timeline"],
+		&["timeline", "--json"],
+		&["space"],
+		&["space", "--json"],
+	] {
+		let ran = ask(words);
+		let printed = String::from_utf8_lossy(&ran.stdout).into_owned();
+		let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+
+		assert!(ran.status.success(), "{words:?}: {printed}{said}");
+		assert!(!printed.is_empty(), "{words:?}");
+		assert_hidden(&format!("octarr {words:?}"), &printed, &hidden);
+		assert_hidden(&format!("octarr {words:?}'s errors"), &said, &hidden);
+	}
+
+	// A token the engine does not know is refused with its own exit code, and not repeated
+	let refused = octarr(&engine.settings)
+		.arg("status")
+		.env("OCTARR_URL", engine.url(""))
+		.env("OCTARR_TOKEN", "act:zz.a-token-nobody-made")
+		.output()
+		.unwrap_or_else(|e| panic!("{e}"));
+	let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+	assert_eq!(refused.status.code(), Some(4), "{said}");
+	assert!(!said.contains("a-token-nobody-made"), "{said}");
+	assert_hidden("a refused command", &said, &hidden);
 	drop(kept);
 }
 

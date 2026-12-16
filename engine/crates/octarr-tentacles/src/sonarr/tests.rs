@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use octarr_core::actions::Target;
 use octarr_mocks::Fault;
 use octarr_mocks::sonarr::{self as mock, MockSonarr, SonarrState};
 use serde_json::json;
@@ -920,11 +921,11 @@ async fn writes_only_what_the_permit_names_and_keeps_the_download() -> TestResul
 	let release = WritePermit::for_tests_of(operation::RELEASE, "main", target, 1);
 
 	let command = sonarr
-		.manual_import(&import, &download, &[file], ImportMode::Copy, far())
+		.manual_import(&import, Some(&download), &[file], ImportMode::Copy, far())
 		.await?;
 	// The import's permit is spent, and a release's permit sends no import
 	let again = sonarr
-		.manual_import(&import, &download, &[], ImportMode::Copy, far())
+		.manual_import(&import, Some(&download), &[], ImportMode::Copy, far())
 		.await
 		.err();
 	sonarr.release(&release, &download, 7, true, far()).await?;
@@ -1193,5 +1194,438 @@ async fn a_permit_for_another_target_sends_nothing() -> TestResult {
 	}
 	// The profile move reads the record first only when the permit covers it
 	assert_eq!(rig.mock.requests().len(), 0);
+	Ok(())
+}
+
+fn series_permit(operation: &str, instance: &str, series_id: i64) -> WritePermit {
+	WritePermit::for_tests_of(
+		operation,
+		instance,
+		Target::new(target::SERIES, series_id.to_string()),
+		1,
+	)
+}
+
+/// A file of the example's first series that holds its missing second episode.
+fn second_episode() -> ImportFile {
+	ImportFile {
+		path: "/example/downloads/Example.Show.S01E02.1080p-EXAMPLE/Example.Show.S01E02.mkv"
+			.to_owned(),
+		series_id: 1,
+		episode_ids: vec![102],
+		quality: Some(json!({
+			"quality": { "id": 3, "name": "WEBDL-1080p", "source": "web", "resolution": 1080 },
+			"revision": { "version": 1, "real": 0, "isRepack": false },
+		})),
+		languages: Some(json!([{ "id": 1, "name": "English" }])),
+		release_group: Some("EXAMPLE".to_owned()),
+	}
+}
+
+#[tokio::test]
+async fn a_manual_import_sends_one_command_with_every_file() -> TestResult {
+	let rig = Rig::start().await?;
+	let sonarr = rig.sonarr(no_cache())?;
+	let permit = series_permit(operation::MANUAL_IMPORT, "main", 1);
+	let bare = ImportFile {
+		path: "/example/downloads/Example.Show.S01E01/Example.Show.S01E01.mkv".to_owned(),
+		episode_ids: vec![101],
+		quality: None,
+		languages: None,
+		release_group: None,
+		..second_episode()
+	};
+
+	let command = sonarr
+		.manual_import(
+			&permit,
+			None,
+			&[second_episode(), bare],
+			ImportMode::Copy,
+			far(),
+		)
+		.await?;
+
+	let writes = rig.mock.writes();
+	assert_eq!(writes.len(), 1);
+	assert_eq!(
+		(writes[0].method.as_str(), writes[0].path.as_str()),
+		("POST", "/api/v3/command")
+	);
+	assert_eq!(
+		serde_json::from_slice::<serde_json::Value>(&writes[0].body)?,
+		json!({
+			"name": "ManualImport",
+			"importMode": "copy",
+			"files": [
+				{
+					"path": "/example/downloads/Example.Show.S01E02.1080p-EXAMPLE/Example.Show.S01E02.mkv",
+					"seriesId": 1,
+					"episodeIds": [102],
+					"quality": {
+						"quality": {
+							"id": 3, "name": "WEBDL-1080p", "source": "web", "resolution": 1080,
+						},
+						"revision": { "version": 1, "real": 0, "isRepack": false },
+					},
+					"languages": [{ "id": 1, "name": "English" }],
+					"releaseGroup": "EXAMPLE",
+				},
+				{
+					"path": "/example/downloads/Example.Show.S01E01/Example.Show.S01E01.mkv",
+					"seriesId": 1,
+					"episodeIds": [101],
+				},
+			],
+		})
+	);
+	assert_eq!(command.name.as_deref(), Some("ManualImport"));
+	assert_eq!(command.status, CommandStatus::Completed);
+	assert_eq!(command.result, CommandResult::Successful);
+	assert_eq!(sonarr.command(command.id, far()).await?, command);
+	assert_eq!(permit.remaining(), 0);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_move_is_sent_as_sonarr_writes_it() -> TestResult {
+	let rig = Rig::start().await?;
+	let sonarr = rig.sonarr(no_cache())?;
+
+	sonarr
+		.manual_import(
+			&series_permit(operation::MANUAL_IMPORT, "main", 1),
+			None,
+			&[second_episode()],
+			ImportMode::Move,
+			far(),
+		)
+		.await?;
+
+	let body: serde_json::Value = serde_json::from_slice(&rig.mock.writes()[0].body)?;
+	assert_eq!(body["importMode"], json!("move"));
+	assert_eq!(rig.mock.state().imported[0]["importMode"], json!("move"));
+	Ok(())
+}
+
+#[tokio::test]
+async fn an_imported_file_shows_in_the_next_read_and_the_source_stays() -> TestResult {
+	let rig = Rig::start().await?;
+	let sonarr = rig.sonarr(Options::default())?;
+	let file = second_episode();
+	let before = sonarr.episodes(1, far()).await?;
+	let missing_before = sonarr.wanted_missing(far()).await?;
+
+	sonarr
+		.manual_import(
+			&series_permit(operation::MANUAL_IMPORT, "main", 1),
+			None,
+			std::slice::from_ref(&file),
+			ImportMode::Copy,
+			far(),
+		)
+		.await?;
+	let after = sonarr.episodes(1, far()).await?;
+	let files = sonarr.episode_files(1, far()).await?;
+	let missing_after = sonarr.wanted_missing(far()).await?;
+
+	let second = |episodes: &[Episode]| {
+		episodes
+			.iter()
+			.find(|episode| episode.id == 102)
+			.map(|episode| (episode.has_file, episode.episode_file_id))
+	};
+	assert_eq!(second(&before), Some((false, 0)));
+	let (has_file, file_id) = second(&after).ok_or("no episode")?;
+	assert!(has_file);
+	let record = files
+		.iter()
+		.find(|record| record.id == file_id)
+		.ok_or("no file record")?;
+	assert_eq!(record.path.as_deref(), Some(file.path.as_str()));
+	assert_eq!(record.series_id, 1);
+	assert_eq!(record.release_group.as_deref(), Some("EXAMPLE"));
+	assert!(
+		missing_before
+			.records
+			.iter()
+			.any(|episode| episode.id == 102)
+	);
+	assert!(
+		!missing_after
+			.records
+			.iter()
+			.any(|episode| episode.id == 102)
+	);
+	let state = rig.mock.state();
+	assert_eq!(state.imported.len(), 1);
+	assert_eq!(state.imported[0]["path"], json!(file.path));
+	Ok(())
+}
+
+#[tokio::test]
+async fn an_import_of_no_file_or_of_two_series_sends_nothing() -> TestResult {
+	let rig = Rig::start().await?;
+	let sonarr = rig.sonarr(no_cache())?;
+	let permit = WritePermit::for_tests();
+	let other_series = ImportFile {
+		series_id: 2,
+		episode_ids: vec![202],
+		..second_episode()
+	};
+	let no_path = ImportFile {
+		path: String::new(),
+		..second_episode()
+	};
+	let no_episode = ImportFile {
+		episode_ids: Vec::new(),
+		..second_episode()
+	};
+	let no_series = ImportFile {
+		series_id: 0,
+		..second_episode()
+	};
+
+	let mut results = Vec::new();
+
+	for files in [
+		Vec::new(),
+		vec![second_episode(), other_series],
+		vec![no_path],
+		vec![no_episode],
+		vec![no_series],
+	] {
+		results.push(
+			sonarr
+				.manual_import(&permit, None, &files, ImportMode::Copy, far())
+				.await
+				.map(drop),
+		);
+	}
+
+	assert_eq!(
+		results,
+		[
+			Err(Error::Invalid("an import of no file")),
+			Err(Error::Invalid("an import of files of more than one series")),
+			Err(Error::Invalid("an import of a file without a path")),
+			Err(Error::Invalid("an import of a file of no episode")),
+			Err(Error::Invalid("an id is a positive number")),
+		]
+	);
+	assert_eq!(rig.mock.requests(), []);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_removal_sends_one_delete_that_keeps_the_files() -> TestResult {
+	let rig = Rig::start().await?;
+	let sonarr = rig.sonarr(no_cache())?;
+	let permit = series_permit(operation::REMOVE_SERIES_KEEP_FILES, "main", 2);
+
+	sonarr.remove_series_keep_files(&permit, 2, far()).await?;
+
+	let writes = rig.mock.writes();
+	assert_eq!(writes.len(), 1);
+	assert_eq!(
+		(
+			writes[0].method.as_str(),
+			writes[0].path.as_str(),
+			writes[0].query.as_str()
+		),
+		(
+			"DELETE",
+			"/api/v3/series/2",
+			"deleteFiles=false&addImportListExclusion=false"
+		)
+	);
+	assert_eq!(permit.remaining(), 0);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_removed_series_is_gone_from_the_next_read_and_its_files_stay_on_disk() -> TestResult {
+	let rig = Rig::start().await?;
+	let sonarr = rig.sonarr(Options::default())?;
+	let before = sonarr.series(far()).await?;
+	let files_before = sonarr.episode_files(2, far()).await?;
+
+	sonarr
+		.remove_series_keep_files(
+			&series_permit(operation::REMOVE_SERIES_KEEP_FILES, "main", 2),
+			2,
+			far(),
+		)
+		.await?;
+	let after = sonarr.series(far()).await?;
+	let episodes = sonarr.episodes(2, far()).await?;
+
+	let titles = |series: &[Series]| -> Vec<String> {
+		series.iter().map(|series| series.title.clone()).collect()
+	};
+	assert_eq!(titles(&before), ["Example Show", "Another Example Show"]);
+	assert_eq!(titles(&after), ["Example Show"]);
+	assert_eq!(*episodes, []);
+	let state = rig.mock.state();
+	assert_eq!(
+		state
+			.left_on_disk
+			.iter()
+			.map(|file| file["id"].as_i64())
+			.collect::<Vec<_>>(),
+		files_before
+			.iter()
+			.map(|file| Some(file.id))
+			.collect::<Vec<_>>()
+	);
+	assert_eq!(files_before.len(), 1);
+	assert_eq!(state.episodes.len(), 2);
+	Ok(())
+}
+
+#[tokio::test]
+async fn the_mock_refuses_a_removal_that_would_delete_files() -> TestResult {
+	let rig = Rig::start().await?;
+	let client = reqwest::Client::new();
+
+	// The tentacle can't send this, so the test sends it by hand to see what the mock does
+	let status = client
+		.delete(format!(
+			"{}/api/v3/series/2?deleteFiles=true",
+			rig.mock.url()
+		))
+		.header("x-api-key", KEY)
+		.send()
+		.await?
+		.status();
+
+	assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
+	assert_eq!(rig.mock.state().series.len(), 2);
+	assert_eq!(
+		rig.mock.state().left_on_disk,
+		Vec::<serde_json::Value>::new()
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_removal_of_a_series_sonarr_does_not_have_is_its_404() -> TestResult {
+	let rig = Rig::start().await?;
+	let sonarr = rig.sonarr(no_cache())?;
+
+	let result = sonarr
+		.remove_series_keep_files(
+			&series_permit(operation::REMOVE_SERIES_KEEP_FILES, "main", 9),
+			9,
+			far(),
+		)
+		.await;
+
+	assert!(
+		matches!(result, Err(Error::Status { code: 404, .. })),
+		"{result:?}"
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_write_whose_permit_is_for_something_else_sends_nothing() -> TestResult {
+	let rig = Rig::start().await?;
+	let sonarr = rig.sonarr(no_cache())?;
+	let import = series_permit(operation::MANUAL_IMPORT, "main", 1);
+	let removal = series_permit(operation::REMOVE_SERIES_KEEP_FILES, "main", 1);
+	let files = [second_episode()];
+
+	let results = [
+		// Another operation
+		sonarr
+			.manual_import(&removal, None, &files, ImportMode::Copy, far())
+			.await
+			.map(drop),
+		sonarr.remove_series_keep_files(&import, 1, far()).await,
+		// Another app
+		sonarr
+			.manual_import(
+				&series_permit(operation::MANUAL_IMPORT, "another", 1),
+				None,
+				&files,
+				ImportMode::Copy,
+				far(),
+			)
+			.await
+			.map(drop),
+		sonarr
+			.remove_series_keep_files(
+				&series_permit(operation::REMOVE_SERIES_KEEP_FILES, "another", 1),
+				1,
+				far(),
+			)
+			.await,
+		// Another series
+		sonarr
+			.manual_import(
+				&import,
+				None,
+				&[ImportFile {
+					series_id: 2,
+					episode_ids: vec![202],
+					..second_episode()
+				}],
+				ImportMode::Copy,
+				far(),
+			)
+			.await
+			.map(drop),
+		sonarr.remove_series_keep_files(&removal, 2, far()).await,
+		sonarr.remove_series_keep_files(&removal, 0, far()).await,
+	];
+
+	assert_eq!(
+		results,
+		[
+			Err(Error::Invalid("the write permit is for another operation")),
+			Err(Error::Invalid("the write permit is for another operation")),
+			Err(Error::Invalid("the write permit is for another app")),
+			Err(Error::Invalid("the write permit is for another app")),
+			Err(Error::Invalid("the write permit is for another target")),
+			Err(Error::Invalid("the write permit is for another target")),
+			Err(Error::Invalid("an id is a positive number")),
+		]
+	);
+	assert_eq!(rig.mock.requests(), []);
+	assert_eq!((import.remaining(), removal.remaining()), (1, 1));
+	Ok(())
+}
+
+#[tokio::test]
+async fn reads_a_series_its_metadata_source_removed() -> TestResult {
+	let rig = Rig::start().await?;
+	let sonarr = rig.sonarr(no_cache())?;
+	rig.mock.state().series[1]["status"] = json!("deleted");
+
+	let series = sonarr.series(far()).await?;
+
+	assert_eq!(series[1].status, SeriesStatus::Deleted);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_queue_now_reads_past_the_kept_queue_and_keeps_its_read() -> TestResult {
+	let rig = Rig::start().await?;
+	let sonarr = rig.sonarr(Options {
+		queue_ttl: Duration::from_mins(10),
+		..no_cache()
+	})?;
+
+	let before = sonarr.queue(far()).await?.records.len();
+	rig.mock.state().queue.clear();
+	let kept = sonarr.queue(far()).await?.records.len();
+	let now = sonarr.queue_now(far()).await?.records.len();
+	let after = sonarr.queue(far()).await?.records.len();
+
+	assert!(before > 0);
+	assert_eq!(kept, before);
+	assert_eq!(now, 0);
+	assert_eq!(after, 0);
 	Ok(())
 }

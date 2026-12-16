@@ -1,0 +1,131 @@
+---
+import { Alert } from '@octarr/ui/alert'
+import { Badge } from '@octarr/ui/badge'
+import { EmptyState } from '@octarr/ui/empty-state'
+import {
+	Table,
+	TableBody,
+	TableCaption,
+	TableCell,
+	TableHead,
+	TableHeader,
+	TableRow,
+} from '@octarr/ui/table'
+import { Time } from '@octarr/ui/time'
+
+import { ending, requestStage, steps } from '#/lib/outcomes'
+import type { TimelineAnswer } from '#/server/engine/api/healer-outcomes'
+import type { Answer } from '#/server/engine/client'
+
+interface Props {
+	/* Each request of the request app, from asked for to playable. */
+	timeline: Answer<TimelineAnswer>
+}
+
+const { timeline } = Astro.props
+---
+
+<div class="flex flex-col gap-6" data-healer-timeline>
+	{!timeline.ok && (
+		<Alert variant="destructive" title="The healer didn't answer">
+			{timeline.message}
+		</Alert>
+	)}
+	{timeline.ok && timeline.data.requests.length === 0 && (
+		<EmptyState
+			title="No requests followed yet"
+			description="With a request app among the apps, the healer follows each request on to the library after every pass."
+			class="rounded-2xl border border-dashed border-border"
+		/>
+	)}
+	{timeline.ok && timeline.data.requests.length > 0 && (
+		<section aria-labelledby="requests" class="flex flex-col gap-3">
+			<h2 id="requests" class="text-lg font-semibold">
+				Requests
+			</h2>
+			<Table label="Requests and their stages">
+				<TableCaption>
+					The newest first. Each stage shows when the healer first saw the request reach it.
+				</TableCaption>
+				<TableHeader>
+					<TableRow>
+						<TableHead>Request</TableHead>
+						<TableHead>Now</TableHead>
+						<TableHead>Stages</TableHead>
+						<TableHead>Next</TableHead>
+					</TableRow>
+				</TableHeader>
+				<TableBody>
+					{timeline.data.requests.map((request) => (
+						<TableRow data-request={request.request} data-stage={request.stage ?? undefined}>
+							<TableHead scope="row" class="align-top">
+								{request.title}
+								<span class="block text-xs font-normal text-muted-foreground">
+									{request.mediaType === 'movie' ? 'Movie' : 'Series'} · request{' '}
+									<span class="tabular-nums">{request.request}</span>
+								</span>
+							</TableHead>
+							<TableCell class="align-top">
+								<div class="flex flex-col items-start gap-1">
+									{request.stage === null ? (
+										<Badge>Not started</Badge>
+									) : (
+										<Badge variant={requestStage(request.stage).variant} data-current-stage>
+											{requestStage(request.stage).label}
+										</Badge>
+									)}
+									{request.ending !== null && (
+										<Badge variant={ending(request.ending).variant} data-ending={request.ending}>
+											{ending(request.ending).label}
+											{request.endingAt !== null && (
+												<>
+													{' '}
+													<Time datetime={request.endingAt} />
+												</>
+											)}
+										</Badge>
+									)}
+									{request.held && (
+										<span class="text-xs text-warning" data-held>
+											Held while the media server can't be read
+										</span>
+									)}
+								</div>
+							</TableCell>
+							<TableCell class="align-top">
+								<ol class="flex flex-col gap-0.5 text-xs" aria-label={`Stages of ${request.title}`}>
+									{steps(request.stages).map((step) => (
+										<li
+											class:list={[
+												'flex gap-2',
+												step.at === null ? 'text-muted-foreground' : 'text-foreground',
+											]}
+											data-step={step.stage}
+											data-reached={step.at !== null || undefined}
+										>
+											<span class="min-w-24">{requestStage(step.stage).label}</span>
+											{step.at === null ? <span>–</span> : <Time datetime={step.at} />}
+										</li>
+									))}
+								</ol>
+							</TableCell>
+							<TableCell class="align-top text-sm">
+								<p data-next-step>{request.nextStep}</p>
+								{request.findings.length > 0 && (
+									<ul class="mt-1 list-inside list-disc text-xs text-warning" data-findings>
+										{request.findings.map((finding) => (
+											<li>{finding}</li>
+										))}
+									</ul>
+								)}
+								<p class="mt-1 text-xs text-muted-foreground">
+									Seen <Time datetime={request.updatedAt} />
+								</p>
+							</TableCell>
+						</TableRow>
+					))}
+				</TableBody>
+			</Table>
+		</section>
+	)}
+</div>

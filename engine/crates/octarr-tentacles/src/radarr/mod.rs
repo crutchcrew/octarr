@@ -222,8 +222,9 @@ impl Radarr {
 		self.queue.get(&(), deadline).await
 	}
 
-	/// The whole queue as the app has it now, read past any copy kept: what a write is checked
-	/// against before it is sent and read back with after.
+	/// The whole queue as Radarr has it now, read past any copy kept: what a write is checked
+	/// against before it is sent and read back with after. The read is kept for the next
+	/// [`Self::queue`].
 	///
 	/// # Errors
 	///

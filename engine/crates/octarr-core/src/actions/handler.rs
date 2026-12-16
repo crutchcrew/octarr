@@ -200,6 +200,8 @@ pub struct Playbook {
 	/// Only its own service proposes its actions: a person or a script asks through the routes
 	/// the service opens for them, which check who is asking.
 	pub(super) service_only: bool,
+	/// An approval of one of its actions is given in person, by an admin signed in on a page.
+	pub(super) in_person: bool,
 	/// How many write requests one action's permit allows.
 	pub(super) calls: u32,
 	/// The one operation its permit allows a tentacle to send.
@@ -211,8 +213,6 @@ pub struct Playbook {
 	pub(super) removes: bool,
 	/// The mode it follows until the owner sets one for it.
 	pub(super) starts_in: Option<PlaybookMode>,
-	/// Only its own service approves a decision about one of its actions.
-	pub(super) approved_by_service: bool,
 	pub(super) handler: Arc<dyn Handler>,
 }
 
@@ -232,12 +232,12 @@ impl fmt::Debug for Playbook {
 			.field("replaces", &self.replaces)
 			.field("retries", &self.retries)
 			.field("service_only", &self.service_only)
+			.field("in_person", &self.in_person)
 			.field("calls", &self.calls)
 			.field("operation", &self.operation)
 			.field("inverse", &self.inverse)
 			.field("removes", &self.removes)
 			.field("starts_in", &self.starts_in)
-			.field("approved_by_service", &self.approved_by_service)
 			.finish_non_exhaustive()
 	}
 }
@@ -252,12 +252,12 @@ impl Playbook {
 			replaces: false,
 			retries: false,
 			service_only: false,
+			in_person: false,
 			calls: 1,
 			operation: None,
 			inverse: None,
 			removes: false,
 			starts_in: None,
-			approved_by_service: false,
 			handler: Arc::new(handler),
 		}
 	}
@@ -348,13 +348,14 @@ impl Playbook {
 		self
 	}
 
-	/// Only its own service approves a decision about one of its actions: through
-	/// [`ServiceActions::answer`](super::ServiceActions::answer), on a page of the service's that
-	/// checks what the owner approves first. An answer from the decisions' own routes that would
-	/// run it is refused; one that declines stands.
+	/// An approval of one of its actions is given in person: by an admin signed in, on the
+	/// decisions page or on a page of its own service through
+	/// [`ServiceActions::answer`](super::ServiceActions::answer), as a destructive choice is,
+	/// though it destroys nothing. No token approves one, no one-tap link is offered for it, and no
+	/// standing Always rule answers for the owner. Denying stays open to anyone who may answer.
 	#[must_use]
-	pub fn approved_by_service(mut self) -> Self {
-		self.approved_by_service = true;
+	pub fn approved_in_person(mut self) -> Self {
+		self.in_person = true;
 		self
 	}
 

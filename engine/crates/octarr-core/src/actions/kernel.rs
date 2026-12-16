@@ -745,6 +745,8 @@ impl Kernel {
 						title: playbook.title.clone(),
 						class: playbook.class,
 						destructive: playbook.destructive,
+						service_only: playbook.service_only,
+						in_person: playbook.in_person,
 						service,
 						playbook: name,
 					}
@@ -845,8 +847,24 @@ impl Kernel {
 		actor: Actor,
 		authority: Authority,
 	) -> Result<Outcome, ActionError> {
+		self.may_propose(service, &proposal.playbook, &actor)?;
 		self.run(service, proposal, actor, authority, None, None)
 			.await
+	}
+
+	/// Refuses `actor` a proposal of `service`'s playbook `name` when only the service itself
+	/// proposes its actions, before anything is recorded.
+	fn may_propose(&self, service: &str, name: &str, actor: &Actor) -> Result<(), ActionError> {
+		if self.playbook(service, name)?.service_only && actor.kind != ActorKind::Playbook {
+			return Err(ActionError::Forbidden(
+				"service_only",
+				format!(
+					"Only the {service} service proposes actions of its playbook \"{name}\": no token, person or agent does."
+				),
+			));
+		}
+
+		Ok(())
 	}
 
 	/// Proposes each of `items`, one by one, each with its own outcome. A list longer than
@@ -866,7 +884,7 @@ impl Kernel {
 		actor: &Actor,
 		authority: Authority,
 	) -> Result<Vec<Outcome>, ActionError> {
-		self.list_limits(&items)?;
+		self.list_limits(service, &items, actor)?;
 
 		if let Some(over) = self.over_the_library(service, &items).await? {
 			self.escalate(super::decisions::Escalation {
@@ -903,8 +921,13 @@ impl Kernel {
 	/// # Errors
 	///
 	/// As [`propose_each`](Self::propose_each), before any item is proposed.
-	pub async fn check_each(&self, service: &str, items: &[Proposal]) -> Result<(), ActionError> {
-		self.list_limits(items)?;
+	pub async fn check_each(
+		&self,
+		service: &str,
+		items: &[Proposal],
+		actor: &Actor,
+	) -> Result<(), ActionError> {
+		self.list_limits(service, items, actor)?;
 
 		match self.over_the_library(service, items).await? {
 			Some(over) => Err(ActionError::Conflict("library_blast_radius", over.why)),
@@ -912,8 +935,14 @@ impl Kernel {
 		}
 	}
 
-	/// A list's own limits: not empty, not too long, and every item concrete.
-	fn list_limits(&self, items: &[Proposal]) -> Result<(), ActionError> {
+	/// A list's own limits: not empty, not too long, and every item concrete and of a playbook
+	/// `actor` may propose.
+	fn list_limits(
+		&self,
+		service: &str,
+		items: &[Proposal],
+		actor: &Actor,
+	) -> Result<(), ActionError> {
 		if items.is_empty() {
 			return Err(ActionError::Invalid("The list names no items.".to_owned()));
 		}
@@ -930,6 +959,7 @@ impl Kernel {
 		// is refused whole
 		for item in items {
 			guards::concrete(&item.target).map_err(not_concrete)?;
+			self.may_propose(service, &item.playbook, actor)?;
 		}
 
 		Ok(())
@@ -1181,6 +1211,7 @@ impl Kernel {
 			actor: &actor,
 			classified: &classified,
 			destructive,
+			in_person: playbook.in_person,
 			replaced_decision: approval
 				.as_ref()
 				.and_then(|approval| approval.decision_id.clone()),
@@ -1220,7 +1251,7 @@ impl Kernel {
 			ask: proposal.ask,
 			approved,
 			authority,
-			standing_allowed: classified.class <= Class::A2 && !destructive,
+			standing_allowed: classified.class <= Class::A2 && !destructive && !playbook.in_person,
 			sensitive_to_outage: classified.class >= Class::A2 || destructive || playbook.retries,
 			removes: playbook.removes,
 			starts_in: playbook.starts_in,
@@ -1413,6 +1444,7 @@ impl Kernel {
 			proposal: asking.proposal,
 			class: asking.classified.class,
 			destructive: asking.destructive,
+			in_person: asking.in_person,
 			preview: asking.classified.preview.clone(),
 			actor: asking.actor,
 			escalated: why,
@@ -1883,6 +1915,8 @@ struct Asking<'a> {
 	actor: &'a Actor,
 	classified: &'a Classified,
 	destructive: bool,
+	/// Whether an approval is given in person only.
+	in_person: bool,
 	/// The decision whose approval no longer holds, when there is one.
 	replaced_decision: Option<String>,
 }
@@ -1923,7 +1957,7 @@ struct Judged {
 	approved: bool,
 	authority: Authority,
 	/// Whether an Always rule may stand in for the owner's answer: only for A1 and A2 that
-	/// destroy and replace nothing.
+	/// destroy and replace nothing, of a playbook whose approvals aren't given in person.
 	standing_allowed: bool,
 	/// Whether an outage stops it: of class A2 and up, destructive, or a retry.
 	sensitive_to_outage: bool,

@@ -141,7 +141,7 @@ fn approve(via: Via) -> Answer {
 }
 
 #[tokio::test]
-async fn a_mapping_decision_is_approved_on_the_review_page_alone() -> TestResult {
+async fn a_token_never_approves_a_mapping_and_the_review_page_does() -> TestResult {
 	let input = titleless();
 	let download = download(&input, &[]);
 	let id = draft(&crate::import::plan(&input), &input, &download).id();
@@ -154,16 +154,10 @@ async fn a_mapping_decision_is_approved_on_the_review_page_alone() -> TestResult
 	let asked = rig.act(&input, &download).await?;
 	let decision = asked[0].decision_id.clone().unwrap_or_default();
 
-	// A script with a token, and the inbox, each approve the decision straight away
 	let by_token = rig
 		.kernel
 		.0
 		.answer(&decision, approve(Via::Api), Actor::token("agent", "owner"))
-		.await;
-	let by_inbox = rig
-		.kernel
-		.0
-		.answer(&decision, approve(Via::Page), Actor::user("owner"))
 		.await;
 	let waiting = rig.kernel.0.decision(&decision).await?;
 	let answered = submit_with(&rig, &desk(&rig), &id, &["601", "602", "604"]).await?;
@@ -172,13 +166,36 @@ async fn a_mapping_decision_is_approved_on_the_review_page_alone() -> TestResult
 		by_token,
 		Err(octarr_core::actions::ActionError::Forbidden(..))
 	));
-	assert!(matches!(
-		by_inbox,
-		Err(octarr_core::actions::ActionError::Forbidden(..))
-	));
 	assert_eq!(waiting.status, octarr_core::actions::DecisionStatus::Open);
 	assert_eq!(ran(&answered), Some(OutcomeKind::Succeeded));
 	assert_eq!(rig.arr.state().imports.len(), 1);
+	Ok(())
+}
+
+#[tokio::test]
+async fn an_approval_given_before_the_review_imports_nothing() -> TestResult {
+	let input = titleless();
+	let download = download(&input, &[]);
+	let rig = Rig::in_mode(
+		state(&input, &download),
+		ImportPolicy::default(),
+		PlaybookMode::Auto,
+	)
+	.await?;
+	let asked = rig.act(&input, &download).await?;
+	let decision = asked[0].decision_id.clone().unwrap_or_default();
+
+	let by_inbox = rig
+		.kernel
+		.0
+		.answer(&decision, approve(Via::Page), Actor::user("owner"))
+		.await?;
+
+	assert_ne!(
+		by_inbox.outcome.map(|outcome| outcome.result),
+		Some(OutcomeKind::Succeeded)
+	);
+	assert_eq!(rig.arr.state().imports.len(), 0);
 	Ok(())
 }
 

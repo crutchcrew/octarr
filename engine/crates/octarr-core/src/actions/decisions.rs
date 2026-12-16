@@ -109,19 +109,21 @@ impl Answer {
 	}
 }
 
-fn choices(destructive: bool) -> Vec<Choice> {
+fn choices(destructive: bool, in_person: bool) -> Vec<Choice> {
 	vec![
 		Choice {
 			id: APPROVE.to_owned(),
 			label: "Approve".to_owned(),
 			executes: true,
 			destructive,
+			in_person,
 		},
 		Choice {
 			id: DENY.to_owned(),
 			label: "Deny".to_owned(),
 			executes: false,
 			destructive: false,
+			in_person: false,
 		},
 	]
 }
@@ -136,6 +138,7 @@ fn told(reset: bool) -> Vec<Choice> {
 			label: "Let it try again".to_owned(),
 			executes: false,
 			destructive: false,
+			in_person: false,
 		});
 	}
 
@@ -144,6 +147,7 @@ fn told(reset: bool) -> Vec<Choice> {
 		label: "Got it".to_owned(),
 		executes: false,
 		destructive: false,
+		in_person: false,
 	});
 	choices
 }
@@ -426,6 +430,8 @@ pub(super) struct Asked<'a> {
 	pub(super) proposal: &'a Proposal,
 	pub(super) class: Class,
 	pub(super) destructive: bool,
+	/// Whether its playbook's approvals are given in person.
+	pub(super) in_person: bool,
 	/// What its handler read it would replace.
 	pub(super) preview: Option<Preview>,
 	pub(super) actor: &'a Actor,
@@ -464,7 +470,8 @@ impl Kernel {
 			.map_or(limits.decision_deadline_ms, |ms| {
 				ms.clamp(limits.min_deadline_ms, MAX_DEADLINE_MS)
 			});
-		let one_tap = matches!(asked.class, Class::A1 | Class::A2) && !asked.destructive;
+		let one_tap =
+			matches!(asked.class, Class::A1 | Class::A2) && !asked.destructive && !asked.in_person;
 		let mut nonce = [0_u8; 16];
 
 		if one_tap {
@@ -473,7 +480,7 @@ impl Kernel {
 		}
 
 		let id = uuid::Uuid::new_v4().to_string();
-		let choices = choices(asked.destructive);
+		let choices = choices(asked.destructive, asked.in_person);
 		let summary = draft
 			.summary
 			.clone()
@@ -516,7 +523,7 @@ impl Kernel {
 				let links: Vec<OneTapLink> = if row.one_tap_hash.is_some() {
 					choices
 						.iter()
-						.filter(|choice| !choice.destructive)
+						.filter(|choice| !choice.destructive && !choice.in_person)
 						.map(|choice| OneTapLink {
 							choice: choice.id.clone(),
 							path: format!(
@@ -915,13 +922,11 @@ impl Kernel {
 		answer: Answer,
 		answerer: Actor,
 	) -> Result<AnswerOutcome, ActionError> {
-		self.answer_with(id, answer, answerer, None, None).await
+		self.answer_with(id, answer, answerer, None).await
 	}
 
-	/// Answers decision `id` as `answerer` on behalf of `service`, which prepared it: the one way
-	/// to approve a decision of a playbook only its service approves
-	/// ([`Playbook::approved_by_service`](super::Playbook::approved_by_service)), once its own page
-	/// checked what the owner approves.
+	/// Answers decision `id` as `answerer` on behalf of `service`, which prepared it, from a page
+	/// of the service's that checked what the owner approves first.
 	///
 	/// # Errors
 	///
@@ -938,8 +943,7 @@ impl Kernel {
 			return Err(ActionError::NotFound);
 		}
 
-		self.answer_with(id, answer, answerer, None, Some(service))
-			.await
+		self.answer_with(id, answer, answerer, None).await
 	}
 
 	async fn answer_with(
@@ -948,32 +952,18 @@ impl Kernel {
 		answer: Answer,
 		answerer: Actor,
 		nonce_hash: Option<String>,
-		service: Option<&str>,
 	) -> Result<AnswerOutcome, ActionError> {
 		let lookup = id.to_owned();
-		let (stored, _) = self
+		let (mut stored, _) = self
 			.inner
 			.db
 			.read(move |connection| load(connection, &lookup))
 			.await?
 			.ok_or(ActionError::NotFound)?;
+		self.held_to_its_playbook(&mut stored);
 		let decision = &stored.view;
 
 		let choice = may_answer(decision, &answer, &answerer)?;
-
-		// What runs a playbook only its service approves is approved on the service's page, after
-		// the service checked it: an answer from anywhere else may only decline
-		let own = self
-			.playbook(&decision.service, &decision.playbook)
-			.is_ok_and(|playbook| playbook.approved_by_service);
-
-		if own && choice.executes && service != Some(decision.service.as_str()) {
-			return Err(ActionError::Forbidden(
-				"approved_by_service",
-				"This decision is approved on its own page, which checks what is approved first."
-					.to_owned(),
-			));
-		}
 
 		let scope = match answer.remember {
 			Some(policy) => Some(self.rule_for(&stored, policy, &answerer)?),
@@ -1048,7 +1038,10 @@ impl Kernel {
 			));
 		}
 
-		let confirms = decision.choices.iter().any(|choice| choice.destructive);
+		let confirms = decision
+			.choices
+			.iter()
+			.any(|choice| choice.destructive || choice.in_person);
 
 		if decision.class == Class::Esc
 			|| (policy == Policy::Always && (decision.class > Class::A2 || confirms))
@@ -1196,9 +1189,10 @@ impl Kernel {
 				"This link doesn't answer anything any more. Open the decisions page.".to_owned(),
 			)
 		};
-		let Some((opened, (stored, hash))) = found else {
+		let Some((opened, (mut stored, hash))) = found else {
 			return Err(refused());
 		};
+		self.held_to_its_playbook(&mut stored);
 
 		let fresh = hash
 			.as_deref()
@@ -1216,7 +1210,8 @@ impl Kernel {
 					&& stored.view.status == DecisionStatus::Open
 					&& stored.view.deadline_at > now
 					&& stored.view.one_tap_allowed
-					&& !choice.destructive =>
+					&& !choice.destructive
+					&& !choice.in_person =>
 			{
 				Ok((
 					OneTapAnswer {
@@ -1227,6 +1222,21 @@ impl Kernel {
 				))
 			}
 			_ => Err(refused()),
+		}
+	}
+
+	/// Marks the answers of `stored` that run its action as given in person when its playbook,
+	/// as registered now, says so: a decision kept from before the playbook said it is held to
+	/// what it says now, not to what its row recorded.
+	fn held_to_its_playbook(&self, stored: &mut Stored) {
+		let in_person = self
+			.playbook(&stored.view.service, &stored.proposal.playbook)
+			.is_ok_and(|playbook| playbook.in_person);
+
+		if in_person {
+			for choice in &mut stored.view.choices {
+				choice.in_person |= choice.executes;
+			}
 		}
 	}
 
@@ -1253,7 +1263,6 @@ impl Kernel {
 			},
 			answerer,
 			Some(nonce_hash),
-			None,
 		)
 		.await
 	}
@@ -1384,7 +1393,9 @@ fn may_answer(
 		)));
 	};
 
-	if answer.via == Via::OneTap && (!decision.one_tap_allowed || choice.destructive) {
+	if answer.via == Via::OneTap
+		&& (!decision.one_tap_allowed || choice.destructive || choice.in_person)
+	{
 		return Err(ActionError::Forbidden(
 			"one_tap_refused",
 			"This answer destroys or replaces something: give it on the decisions page.".to_owned(),
@@ -1397,6 +1408,16 @@ fn may_answer(
 		return Err(ActionError::Forbidden(
 			"page_only",
 			"This answer destroys or replaces something: an admin gives it on the decisions page."
+				.to_owned(),
+		));
+	}
+
+	// An approval its playbook wants given in person is a person's too, on the page, though it
+	// destroys nothing and needs no confirmation
+	if choice.in_person && !answer.in_person(answerer) {
+		return Err(ActionError::Forbidden(
+			"page_only",
+			"This playbook's actions are approved in person: an admin gives this answer on the decisions page."
 				.to_owned(),
 		));
 	}

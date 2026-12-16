@@ -1,6 +1,7 @@
 //! The healer as a service of the head: what it needs, its tables, its routes, its jobs, its page
-//! and what it says on Home. It observes and explains, and every write it makes is an action of
-//! one of its playbooks, through the action kernel, which alone lets a write reach an app.
+//! and what it says on Home. It observes and explains, and sends no write to any app itself:
+//! every write it makes is an action of one of its playbooks, through the action kernel, which
+//! alone lets a write reach an app.
 
 pub(crate) mod heal;
 mod reconcile;
@@ -34,6 +35,9 @@ use crate::observe::inspect::DownloadFacts;
 use crate::observe::model::{Library, QueueRead};
 use crate::observe::pass::Memory;
 use crate::observe::read::ReadBudgets;
+use crate::playbooks::followup::settings::OutcomeSettings;
+use crate::playbooks::followup::verdicts::HealerVerdicts;
+use crate::playbooks::followup::{self, Outcomes};
 use crate::reconcile::{RUNTIME_EVERY, RUNTIME_JOB, RUNTIME_TIMEOUT, Runtime};
 use crate::settings::Settings;
 use crate::store;
@@ -62,6 +66,7 @@ pub(crate) const MIGRATIONS: MigrationSet = MigrationSet::new(
 		octarr_core::migration!("migrations/0003_holds.sql"),
 		octarr_core::migration!("migrations/0004_import_reviews.sql"),
 		octarr_core::migration!("migrations/0005_releases_runtime.sql"),
+		octarr_core::migration!("migrations/0006_outcomes.sql"),
 	],
 );
 
@@ -69,18 +74,26 @@ pub(crate) const MIGRATIONS: MigrationSet = MigrationSet::new(
 #[derive(Debug, Clone, Default)]
 pub struct Healer {
 	shared: Arc<Shared>,
+	outcomes: Arc<Outcomes>,
 }
 
 impl Healer {
 	/// The healer with `settings`.
 	#[must_use]
 	pub fn new(settings: Settings) -> Self {
+		Self::with_outcomes(settings, OutcomeSettings::default())
+	}
+
+	/// The healer with `settings`, following imports up with `outcomes`.
+	#[must_use]
+	pub fn with_outcomes(settings: Settings, outcomes: OutcomeSettings) -> Self {
 		Self {
 			shared: Arc::new(Shared {
 				runtime: runtime_of(&settings),
 				settings,
 				..Shared::default()
 			}),
+			outcomes: Arc::new(Outcomes::new(outcomes)),
 		}
 	}
 
@@ -117,13 +130,14 @@ impl Healer {
 				pacer: QueuePacer(pacer),
 				..Shared::default()
 			}),
+			outcomes: Arc::default(),
 		}
 	}
 
 	/// The healer with the settings of the process's environment.
 	#[must_use]
 	pub fn from_process() -> Self {
-		Self::new(Settings::from_process())
+		Self::with_outcomes(Settings::from_process(), OutcomeSettings::from_process())
 	}
 }
 
@@ -466,6 +480,20 @@ async fn beat(db: ServiceDatabase, beats: Counter<0>, now: i64) -> Result<(), Jo
 	Ok(())
 }
 
+/// One pass of the import playbooks over the arrs' stuck downloads.
+async fn import_pass(context: Context, shared: Arc<Shared>) -> Result<(), JobError> {
+	use crate::playbooks::m4::{enrich, live, reviews::DbReviews};
+
+	let reviews = DbReviews(context.db().clone());
+	let arrs = Arc::new(live::ContextArrs(
+		context.clone(),
+		Arc::new(shared.settings.clone()),
+	));
+	let enricher = enrich::live(&shared.settings.import, arrs);
+	live::pass(&context, &shared.settings, &reviews, enricher.as_ref()).await;
+	Ok(())
+}
+
 impl Service for Healer {
 	fn id(&self) -> &'static str {
 		ID
@@ -508,10 +536,15 @@ impl Service for Healer {
 			.runtime
 			.register(context.actions())
 			.map_err(MountError)?;
+		followup::register(context, &self.shared, &self.outcomes)?;
+		context
+			.verdicts()
+			.provide(ID, HealerVerdicts::new(context.clone()));
 		let import = crate::playbooks::m4::live::mount(context, &self.shared.settings)?;
 		let router = crate::web::routes(context, &self.shared)
 			.merge(crate::explain::routes(context))
 			.merge(crate::reconcile::web::routes(context, &self.shared.runtime))
+			.merge(followup::web::routes(context))
 			.merge(import.router);
 		let context = context.clone();
 		let router = router.merge(crate::playbooks::m3::proposals::routes(
@@ -582,27 +615,27 @@ impl Service for Healer {
 		let import = {
 			let context = context.clone();
 			let shared = Arc::clone(&self.shared);
-			move |_job| {
-				let (context, shared) = (context.clone(), Arc::clone(&shared));
-				async move {
-					use crate::playbooks::m4::{enrich, live, reviews::DbReviews};
-
-					let reviews = DbReviews(context.db().clone());
-					let arrs = Arc::new(live::ContextArrs(
-						context.clone(),
-						Arc::new(shared.settings.clone()),
-					));
-					let enricher = enrich::live(&shared.settings.import, arrs);
-					live::pass(&context, &shared.settings, &reviews, enricher.as_ref()).await;
-					Ok::<(), JobError>(())
-				}
-			}
+			move |_job| import_pass(context.clone(), Arc::clone(&shared))
 		};
 
 		let runtime = {
 			let context = context.clone();
 			let runtime = Arc::clone(&self.shared.runtime);
 			move |job| crate::reconcile::run(context.clone(), Arc::clone(&runtime), job)
+		};
+
+		let outcomes = {
+			let context = context.clone();
+			let shared = Arc::clone(&self.shared);
+			let outcomes = Arc::clone(&self.outcomes);
+			move |job| {
+				followup::job::run(
+					context.clone(),
+					Arc::clone(&shared),
+					Arc::clone(&outcomes),
+					job,
+				)
+			}
 		};
 
 		Ok(vec![
@@ -619,6 +652,13 @@ impl Service for Healer {
 			context
 				.job(RECONCILE_JOB, RECONCILE_EVERY, reconcile)
 				.timeout(reconcile::TIMEOUT),
+			context
+				.job(
+					followup::OUTCOMES_JOB,
+					followup::job::OUTCOMES_EVERY,
+					outcomes,
+				)
+				.timeout(followup::job::OUTCOMES_TIMEOUT),
 		])
 	}
 

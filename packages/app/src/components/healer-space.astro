@@ -1,0 +1,138 @@
+---
+import { Alert } from '@octarr/ui/alert'
+import { Badge } from '@octarr/ui/badge'
+import { Card } from '@octarr/ui/card'
+import { EmptyState } from '@octarr/ui/empty-state'
+import {
+	Table,
+	TableBody,
+	TableCaption,
+	TableCell,
+	TableHead,
+	TableHeader,
+	TableRow,
+} from '@octarr/ui/table'
+
+import { proposalState } from '#/lib/healer'
+import { reclaim } from '#/lib/outcomes'
+import type { SpaceAnswer } from '#/server/engine/api/healer-outcomes'
+import type { Answer } from '#/server/engine/client'
+
+import { formatBytes, transferHref } from '#/components/downloads/format'
+
+interface Props {
+	/* The transfers whose space could be given back. */
+	space: Answer<SpaceAnswer>
+}
+
+const { space } = Astro.props
+---
+
+<div class="flex flex-col gap-6" data-healer-space>
+	{!space.ok && (
+		<Alert variant="destructive" title="The healer didn't answer">
+			{space.message}
+		</Alert>
+	)}
+	{space.ok && (
+		<Card class="flex flex-col gap-3" data-space-totals>
+			<dl class="grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
+				<div class="flex flex-col" data-total="reclaimable">
+					<dt class="text-muted-foreground">Could be given back</dt>
+					<dd class="text-2xl font-semibold tabular-nums">
+						{formatBytes(space.data.reclaimableBytes)}
+					</dd>
+				</div>
+				<div class="flex flex-col" data-total="held">
+					<dt class="text-muted-foreground">Transfers kept back</dt>
+					<dd class="text-2xl font-semibold tabular-nums">{space.data.held}</dd>
+				</div>
+				<div class="flex flex-col" data-total="copies">
+					<dt class="text-muted-foreground">Imported as copies</dt>
+					<dd class="text-2xl font-semibold tabular-nums">{space.data.copies}</dd>
+				</div>
+			</dl>
+			<p class="text-xs text-muted-foreground">
+				A transfer is kept back while it is recent, seeds to a goal, or holds the last copy of
+				something. Removing one is a proposal, and runs only once the owner allows it.
+			</p>
+		</Card>
+	)}
+	{space.ok && space.data.candidates.length === 0 && (
+		<EmptyState
+			title="Nothing to give back"
+			description="Every finished transfer still feeds the library, or is kept back for now."
+			class="rounded-2xl border border-dashed border-border"
+		/>
+	)}
+	{space.ok && space.data.candidates.length > 0 && (
+		<section aria-labelledby="candidates" class="flex flex-col gap-3">
+			<h2 id="candidates" class="text-lg font-semibold">
+				Candidates
+			</h2>
+			<Table label="Transfers whose space could be given back">
+				<TableCaption>The library no longer needs any file of these transfers.</TableCaption>
+				<TableHeader>
+					<TableRow>
+						<TableHead>Transfer</TableHead>
+						<TableHead class="text-end">Size</TableHead>
+						<TableHead>Why</TableHead>
+						<TableHead>Decision</TableHead>
+					</TableRow>
+				</TableHeader>
+				<TableBody>
+					{space.data.candidates.map((candidate) => (
+						<TableRow data-candidate={candidate.hash} data-reason={candidate.reason}>
+							<TableHead scope="row" class="align-top">
+								<a
+									href={transferHref(candidate.client, candidate.hash)}
+									class="font-medium break-all hover:underline"
+								>
+									{candidate.name}
+								</a>
+								<span class="block text-xs font-normal text-muted-foreground">
+									{candidate.client}
+								</span>
+							</TableHead>
+							<TableCell class="text-end align-top whitespace-nowrap tabular-nums">
+								{formatBytes(candidate.bytes)}
+							</TableCell>
+							<TableCell class="align-top">
+								<div class="flex flex-col items-start gap-1">
+									<Badge variant={reclaim(candidate.reason).variant}>
+										{reclaim(candidate.reason).label}
+									</Badge>
+									{candidate.pack !== null && (
+										<span class="text-xs break-all" data-pack>
+											By the pack {candidate.pack}
+										</span>
+									)}
+									<span class="text-sm text-muted-foreground">{candidate.explanation}</span>
+								</div>
+							</TableCell>
+							<TableCell class="align-top text-sm">
+								<div class="flex flex-col gap-1">
+									<span
+										class="text-muted-foreground"
+										data-candidate-proposal={candidate.proposal ?? undefined}
+									>
+										{proposalState(candidate.proposal)}
+									</span>
+									{candidate.decision !== null && (
+										<a
+											href={candidate.decision.href}
+											class="text-accent hover:underline"
+											data-candidate-decision
+										>
+											{candidate.decision.label}
+										</a>
+									)}
+								</div>
+							</TableCell>
+						</TableRow>
+					))}
+				</TableBody>
+			</Table>
+		</section>
+	)}
+</div>

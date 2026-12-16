@@ -82,6 +82,10 @@ pub struct PlaybookView {
 	pub title: String,
 	pub class: Class,
 	pub destructive: bool,
+	/// Only its own service proposes its actions.
+	pub service_only: bool,
+	/// An approval of its actions is given in person, on the page.
+	pub in_person: bool,
 	/// The mode it follows now.
 	pub mode: PlaybookMode,
 	/// Its own mode, when it has one.
@@ -256,6 +260,10 @@ pub struct Choice {
 	pub executes: bool,
 	/// Whether that action deletes or replaces something: confirmed on the page, never one tap.
 	pub destructive: bool,
+	/// Whether it is given in person only, on the page, never one tap or over the API: its
+	/// playbook's approvals are. A decision kept from before this was recorded has none.
+	#[serde(default)]
+	pub in_person: bool,
 }
 
 /// What the owner is told about the inbox, waiting in the outbox for a notification channel.

@@ -1,13 +1,13 @@
 //! What octarr may change in Sonarr, each behind a `WritePermit`: a manual import of a download's
-//! files, the release of a queue row with its data kept, a search for one episode and a refresh
-//! of one series. And the reads those writes lean on, which are never cached: a caller asks them
+//! files or of one series' files, the release of a queue row with its data kept, a search for one
+//! episode and a refresh of one series. And the reads those writes lean on, which are never cached: a caller asks them
 //! right before or right after a write, to see the app as it is.
 
 use octarr_core::actions::{WritePermit, WriteSpend};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use super::{Episode, QueueItem, Sonarr};
+use super::{Episode, QueueItem, Sonarr, positive};
 use crate::Instant;
 use crate::arr::Command;
 use crate::http::{Error, Method, Request, or_default};
@@ -16,8 +16,10 @@ use crate::http::{Error, Method, Request, or_default};
 pub mod operation {
 	pub use crate::arr::operation::{GRAB, MONITOR_SEASON, REMOVE_FROM_QUEUE};
 
-	/// A manual import of files of one download.
+	/// A manual import of files of one download, or of one series.
 	pub const MANUAL_IMPORT: &str = "manual_import";
+	/// Taking a series out of Sonarr, its files left on disk.
+	pub const REMOVE_SERIES_KEEP_FILES: &str = "remove_series_keep_files";
 	/// The removal of one queue row, its data kept in the download client.
 	pub const RELEASE: &str = "release";
 	/// A search for one episode.
@@ -36,7 +38,7 @@ pub mod target {
 	pub const SERIES: &str = "series";
 }
 
-/// How a manual import brings the files into the library.
+/// How a manual import brings the files into the library. `ImportMode` in the source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportMode {
 	/// As Sonarr does for a finished download: a move, or a hardlink while it seeds.
@@ -44,13 +46,18 @@ pub enum ImportMode {
 	/// A copy, which Sonarr makes as a hardlink where it is set to: the download keeps its files
 	/// and goes on downloading or seeding.
 	Copy,
+	/// A move into the series' folder.
+	Move,
 }
 
 impl ImportMode {
-	const fn as_str(self) -> &'static str {
+	/// The word Sonarr reads.
+	#[must_use]
+	pub const fn as_str(self) -> &'static str {
 		match self {
 			Self::Auto => "auto",
 			Self::Copy => "copy",
+			Self::Move => "move",
 		}
 	}
 }
@@ -131,6 +138,7 @@ pub struct ManualImportItem {
 }
 
 /// One file of a manual import: which episodes it is, with what Sonarr read about it.
+/// `ManualImportFile` of the command in the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportFile {
 	/// The full path, as Sonarr sees it.
@@ -139,9 +147,11 @@ pub struct ImportFile {
 	pub series_id: i64,
 	/// The episodes the file is.
 	pub episode_ids: Vec<i64>,
-	/// The quality, as Sonarr wrote it for the candidate.
+	/// The quality, as Sonarr's manual import read it (`QualityModel`). Sonarr reads the file
+	/// for one when `None`.
 	pub quality: Option<Value>,
-	/// The languages, as Sonarr wrote them for the candidate.
+	/// The languages, as Sonarr's manual import read them. Sonarr reads the file for them when
+	/// `None`.
 	pub languages: Option<Value>,
 	/// The group that released it.
 	pub release_group: Option<String>,
@@ -149,7 +159,7 @@ pub struct ImportFile {
 
 impl Sonarr {
 	/// Takes one request off `permit` for `operation` at this Sonarr, aimed at `kind`'s `id`.
-	fn spend(
+	pub(super) fn spend(
 		&self,
 		permit: &WritePermit,
 		operation: &str,
@@ -272,58 +282,53 @@ impl Sonarr {
 		})
 	}
 
-	/// Starts a manual import of `files` of the download `download_id`. The permit is for that
-	/// download. Sonarr answers with the command it queued; whether the files landed is read
-	/// from the episodes after.
+	/// Queues one `ManualImport` command for `files`, which all belong to one series: one `POST
+	/// /api/v3/command`. With `download_id` the files are of that download and the permit is for
+	/// it ([`target::DOWNLOAD`]); without, the permit is for the series ([`target::SERIES`]).
+	/// Sonarr answers with the command as queued; whether the files landed is read from the
+	/// episodes after, or [`Sonarr::command`] follows it.
+	///
+	/// The kept episodes and episode files of the series, and the kept missing episodes, are
+	/// dropped.
 	///
 	/// # Errors
 	///
-	/// [`Error::Invalid`] when the permit refuses or `files` is empty, or any [`Error`] of the
-	/// request.
+	/// [`Error::Invalid`], and nothing sent, when `files` is empty, its files name more than one
+	/// series or an id that is not positive, a file has no path or no episode, or the permit
+	/// refuses. Any [`Error`] of the request.
 	pub async fn manual_import(
 		&self,
 		permit: &WritePermit,
-		download_id: &str,
+		download_id: Option<&str>,
 		files: &[ImportFile],
 		mode: ImportMode,
 		deadline: Instant,
 	) -> Result<Command, Error> {
-		if files.is_empty() {
-			return Err(Error::Invalid("a manual import names no file"));
-		}
-
+		let series_id = one_series(files)?;
+		let series = series_id.to_string();
+		let spend = match download_id {
+			Some(download) => self.spend(
+				permit,
+				operation::MANUAL_IMPORT,
+				(target::DOWNLOAD, download),
+			)?,
+			None => self.spend(permit, operation::MANUAL_IMPORT, (target::SERIES, &series))?,
+		};
 		let files: Vec<Value> = files
 			.iter()
-			.map(|file| {
-				json!({
-					"path": file.path,
-					"seriesId": file.series_id,
-					"episodeIds": file.episode_ids,
-					"quality": file.quality,
-					"languages": file.languages.clone().unwrap_or_else(|| json!([])),
-					"releaseGroup": file.release_group,
-					"downloadId": download_id,
-				})
-			})
+			.map(|file| import_file(file, download_id))
 			.collect();
-		let body = json!({
+		let request = Request::write(spend, Method::POST, "/api/v3/command").json(&json!({
 			"name": "ManualImport",
 			"importMode": mode.as_str(),
 			"files": files,
-		});
-		let spend = self.spend(
-			permit,
-			operation::MANUAL_IMPORT,
-			(target::DOWNLOAD, download_id),
-		)?;
+		}));
+		let queued = self.base.client().json(request, deadline).await;
 
-		self.base
-			.client()
-			.json(
-				Request::write(spend, Method::POST, "/api/v3/command").json(&body),
-				deadline,
-			)
-			.await
+		self.episodes.invalidate(&series_id);
+		self.episode_files.invalidate(&series_id);
+		self.missing.invalidate(&());
+		queued
 	}
 
 	/// Removes the queue row `queue_id` of the download `download_id` from Sonarr's queue and
@@ -419,4 +424,60 @@ impl Sonarr {
 			)
 			.await
 	}
+}
+
+/// The one series every file of an import belongs to. An import is admitted for one series, so
+/// a list that names two, or none, is refused whole.
+fn one_series(files: &[ImportFile]) -> Result<i64, Error> {
+	let first = files
+		.first()
+		.ok_or(Error::Invalid("an import of no file"))?;
+	let series_id = positive(first.series_id)?;
+
+	for file in files {
+		if file.series_id != series_id {
+			return Err(Error::Invalid("an import of files of more than one series"));
+		}
+
+		if file.path.is_empty() {
+			return Err(Error::Invalid("an import of a file without a path"));
+		}
+
+		if file.episode_ids.is_empty() {
+			return Err(Error::Invalid("an import of a file of no episode"));
+		}
+
+		for &episode_id in &file.episode_ids {
+			positive(episode_id)?;
+		}
+	}
+
+	Ok(series_id)
+}
+
+/// One file of the command, with only the fields it has, and the download it is of.
+fn import_file(file: &ImportFile, download_id: Option<&str>) -> Value {
+	let mut fields = Map::new();
+
+	fields.insert("path".to_owned(), json!(file.path));
+	fields.insert("seriesId".to_owned(), json!(file.series_id));
+	fields.insert("episodeIds".to_owned(), json!(file.episode_ids));
+
+	if let Some(quality) = &file.quality {
+		fields.insert("quality".to_owned(), quality.clone());
+	}
+
+	if let Some(languages) = &file.languages {
+		fields.insert("languages".to_owned(), languages.clone());
+	}
+
+	if let Some(group) = &file.release_group {
+		fields.insert("releaseGroup".to_owned(), json!(group));
+	}
+
+	if let Some(download) = download_id {
+		fields.insert("downloadId".to_owned(), json!(download));
+	}
+
+	Value::Object(fields)
 }

@@ -371,7 +371,9 @@ pub async fn settle(
 	// A preview shows only a list a submission would be let through with
 	if preview {
 		let proposals: Vec<_> = steps.into_iter().map(|step| step.proposal).collect();
-		actions.check_each(&proposals).await?;
+		actions
+			.check_each(&proposals, &Actor::of(principal))
+			.await?;
 
 		return Ok(Expansion {
 			preview,

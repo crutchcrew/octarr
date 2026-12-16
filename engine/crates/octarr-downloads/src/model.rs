@@ -7,6 +7,7 @@ mod tests;
 use std::cmp::Ordering;
 
 use octarr_core::apps::Kind;
+use octarr_core::service::verdicts::TransferVerdict;
 use octarr_tentacles::download::{
 	Capabilities, ClientStatus, Connectability, FilePriority, Peer, Tracker, TrackerStatus,
 	Transfer, TransferDetail, TransferFile, TransferState,
@@ -692,6 +693,9 @@ pub struct TransfersAnswer {
 	pub upload_speed: u64,
 	/// When the newest list came, in Unix milliseconds; `null` before any client was asked.
 	pub polled_at: Option<i64>,
+	/// What other services say about the transfers of this page, such as healer's verdict, by
+	/// the transfer's id in lower case. Empty when no service keeps verdicts.
+	pub verdicts: Vec<TransferVerdict>,
 }
 
 /// The page of `rows` that `query` asks for. `rows` is every transfer of every client.
@@ -742,6 +746,7 @@ pub fn page(
 		transfers,
 		query,
 		polled_at,
+		verdicts: Vec::new(),
 	}
 }
 
@@ -900,6 +905,8 @@ pub struct TransferAnswer {
 	/// The topic the service publishes when this transfer's details change, or it is gone: what
 	/// its page watches.
 	pub topic: String,
+	/// What other services say about it, such as healer's verdict. Empty when none does.
+	pub verdicts: Vec<TransferVerdict>,
 }
 
 impl TransferAnswer {
@@ -927,6 +934,7 @@ impl TransferAnswer {
 			client: panel,
 			fetched_at,
 			topic,
+			verdicts: Vec::new(),
 		}
 	}
 }

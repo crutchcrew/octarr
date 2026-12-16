@@ -1,9 +1,14 @@
-//! A mock Bazarr: the read side of its API that octarr's tentacle uses.
+//! A mock Bazarr: the read side of its API that octarr's tentacle uses, and the search for one
+//! subtitle it sends.
 //!
 //! The records are JSON values in Bazarr's own shape, so a test can bend one any way it likes:
 //! `episode["subtitles"] = json!([])`. The functions below build records that hold every field
 //! the real app sends for them, with invented content. The shapes follow the response models
 //! under `bazarr/api` in Bazarr's source at the tag `v1.6.3`.
+//!
+//! A search finds a subtitle only where the state [offers](BazarrState::offer) one: then the
+//! episode or the movie has it and no longer lacks it. Like the real app, the mock answers 204
+//! whether it found one or not.
 
 use std::io;
 use std::net::SocketAddr;
@@ -14,7 +19,7 @@ use axum::extract::{Extension, Query, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, patch};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,9 +52,22 @@ pub struct BazarrState {
 	/// What Bazarr did to the subtitles of movies, newest first, as `history_movies_data_model`
 	/// values.
 	pub movie_history: Vec<Value>,
+	/// The subtitles a search would find, each for one episode or movie and one language code.
+	/// A search that finds one takes it from here.
+	pub offers: Vec<(Offer, String)>,
 	/// How far the wanted lists have been moved by [`Fault::ReorderPages`].
 	#[serde(skip)]
 	moved: usize,
+}
+
+/// What a subtitle [offered](BazarrState::offer) to a search is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Offer {
+	/// The episode with this Sonarr id.
+	Episode(i64),
+	/// The movie with this Radarr id.
+	Movie(i64),
 }
 
 impl BazarrState {
@@ -110,6 +128,55 @@ impl BazarrState {
 		state.movies = vec![film];
 
 		state
+	}
+
+	/// Makes a search for `language`, a code such as `fr`, find a subtitle for `to`: the next
+	/// search for it saves one beside the file.
+	pub fn offer(&mut self, to: Offer, language: &str) {
+		self.offers.push((to, language.to_owned()));
+	}
+
+	/// Takes the offer of a subtitle in `language` for `to`, if there is one.
+	fn take_offer(&mut self, to: Offer, language: &str) -> bool {
+		let at = self
+			.offers
+			.iter()
+			.position(|(offered, code)| *offered == to && code == language);
+
+		at.map(|at| self.offers.remove(at)).is_some()
+	}
+}
+
+/// `record` with a subtitle in `language` saved beside its file, and that language, without
+/// flags, gone from what it lacks.
+fn found(record: &mut Value, language: &str) {
+	let video = record["path"].as_str().unwrap_or_default();
+	let stem = video.rsplit_once('.').map_or(video, |(stem, _)| stem);
+	let path = format!("{stem}.{language}.srt");
+	let name = name_of(language);
+
+	if let Some(subtitles) = record["subtitles"].as_array_mut() {
+		subtitles.push(subtitle(language, name, Some(&path)));
+	} else {
+		record["subtitles"] = json!([subtitle(language, name, Some(&path))]);
+	}
+
+	if let Some(missing) = record["missing_subtitles"].as_array_mut() {
+		missing.retain(|lacked| {
+			lacked["code2"] != json!(language)
+				|| lacked["forced"] == json!(true)
+				|| lacked["hi"] == json!(true)
+		});
+	}
+}
+
+/// The English name of the few languages the fixtures use.
+fn name_of(code2: &str) -> &'static str {
+	match code2 {
+		"en" => "English",
+		"fr" => "French",
+		"de" => "German",
+		_ => "Unknown",
 	}
 }
 
@@ -324,6 +391,8 @@ pub async fn start_on(listen: SocketAddr, state: BazarrState) -> io::Result<Mock
 		.route("/api/movies/wanted", get(wanted_movies))
 		.route("/api/episodes/history", get(episode_history))
 		.route("/api/movies/history", get(movie_history))
+		.route("/api/episodes/subtitles", patch(search_episode))
+		.route("/api/movies/subtitles", patch(search_movie))
 		.fallback(not_found)
 		.with_state(Arc::clone(&state));
 	let app = App {
@@ -538,4 +607,116 @@ async fn episode_history(State(state): Shared, Query(params): Params) -> Json<Va
 
 async fn movie_history(State(state): Shared, Query(params): Params) -> Json<Value> {
 	history(&lock(&state).movie_history, &params, "radarrid", "radarrId")
+}
+
+/// The text of the parameter `name`, the first time it was given.
+fn text<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> {
+	params
+		.iter()
+		.find(|(key, _)| key == name)
+		.map(|(_, value)| value.as_str())
+}
+
+/// What the real app's parser answers for a required parameter that is missing.
+fn missing(name: &str) -> Response {
+	(
+		StatusCode::BAD_REQUEST,
+		Json(
+			json!({ "message": { name: "Missing required parameter in the JSON body or the \
+			post body or the query string" } }),
+		),
+	)
+		.into_response()
+}
+
+/// The parameters of a search after the ids: the language, and the two flags the real app
+/// requires.
+fn search_language(params: &[(String, String)]) -> Result<String, Response> {
+	for name in ["forced", "hi"] {
+		if text(params, name).is_none() {
+			return Err(missing(name));
+		}
+	}
+
+	text(params, "language")
+		.map(str::to_owned)
+		.ok_or_else(|| missing("language"))
+}
+
+/// `PATCH /api/episodes/subtitles`: a search for one language of one episode.
+async fn search_episode(State(state): Shared, Query(params): Params) -> Response {
+	let Some(&series_id) = numbers(&params, "seriesid").first() else {
+		return missing("seriesid");
+	};
+	let Some(&episode_id) = numbers(&params, "episodeid").first() else {
+		return missing("episodeid");
+	};
+	let language = match search_language(&params) {
+		Ok(language) => language,
+		Err(refusal) => return refusal,
+	};
+	let mut state = lock(&state);
+	let Some(at) = state.episodes.iter().position(|record| {
+		record["sonarrEpisodeId"] == json!(episode_id)
+			&& record["sonarrSeriesId"] == json!(series_id)
+	}) else {
+		return (StatusCode::NOT_FOUND, "Episode not found").into_response();
+	};
+
+	if state.take_offer(Offer::Episode(episode_id), &language) {
+		found(&mut state.episodes[at], &language);
+		let lacked = state.episodes[at]["missing_subtitles"].clone();
+
+		for wanted in &mut state.wanted_episodes {
+			if wanted["sonarrEpisodeId"] == json!(episode_id) {
+				wanted["missing_subtitles"] = lacked.clone();
+			}
+		}
+
+		state.wanted_episodes.retain(|wanted| {
+			wanted["missing_subtitles"]
+				.as_array()
+				.is_some_and(|lacked| !lacked.is_empty())
+		});
+	}
+
+	StatusCode::NO_CONTENT.into_response()
+}
+
+/// `PATCH /api/movies/subtitles`: a search for one language of one movie.
+async fn search_movie(State(state): Shared, Query(params): Params) -> Response {
+	let Some(&radarr_id) = numbers(&params, "radarrid").first() else {
+		return missing("radarrid");
+	};
+	let language = match search_language(&params) {
+		Ok(language) => language,
+		Err(refusal) => return refusal,
+	};
+	let mut state = lock(&state);
+	let Some(at) = state
+		.movies
+		.iter()
+		.position(|record| record["radarrId"] == json!(radarr_id))
+	else {
+		return (StatusCode::NOT_FOUND, "Movie not found").into_response();
+	};
+
+	if state.take_offer(Offer::Movie(radarr_id), &language) {
+		found(&mut state.movies[at], &language);
+		let lacked = state.movies[at]["missing_subtitles"].clone();
+
+		for wanted in &mut state.wanted_movies {
+			if wanted["radarrId"] == json!(radarr_id) {
+				wanted["missing_subtitles"] = lacked.clone();
+			}
+		}
+
+		state.wanted_movies.retain(|wanted| {
+			wanted["missing_subtitles"]
+				.as_array()
+				.is_some_and(|lacked| !lacked.is_empty())
+		});
+	}
+
+	StatusCode::NO_CONTENT.into_response()
 }

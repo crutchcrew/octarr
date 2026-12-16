@@ -139,7 +139,7 @@ impl ImportArr for SonarrArr {
 		Box::pin(async move {
 			Ok(self
 				.0
-				.manual_import(permit, download, files, mode, deadline())
+				.manual_import(permit, Some(download), files, mode, deadline())
 				.await?
 				.id)
 		})

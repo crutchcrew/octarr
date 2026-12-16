@@ -137,9 +137,9 @@ pub fn command(id: i64, name: &str, status: &str) -> Value {
 	})
 }
 
-/// The command a `POST` to the command route starts, added to `commands`. No tentacle sends one
-/// yet: the route is there so that a write that should not have been sent has an effect a test
-/// can see.
+/// The command a `POST` to the command route starts, added to `commands` as queued and nothing
+/// more. A command a mock runs, such as Sonarr's `ManualImport`, is handled by that mock; any
+/// other is here so that a write that should not have been sent has an effect a test can see.
 pub(crate) fn start_command(commands: &mut Vec<Value>, body: &Value) -> Response {
 	let id = i64::try_from(commands.len())
 		.unwrap_or(i64::MAX)

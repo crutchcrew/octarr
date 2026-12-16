@@ -65,6 +65,10 @@ fn write_the_api_types() -> Result<(), Box<dyn std::error::Error>> {
 	octarr_healer::AliasesView::export_all(&config)?;
 	octarr_healer::ReleasesView::export_all(&config)?;
 	octarr_healer::AskAnswer::export_all(&config)?;
+	octarr_healer::playbooks::followup::web::TimelineAnswer::export_all(&config)?;
+	octarr_healer::playbooks::followup::web::MergesAnswer::export_all(&config)?;
+	octarr_healer::playbooks::followup::web::SpaceAnswer::export_all(&config)?;
+	octarr_healer::playbooks::followup::web::OutcomesAnswer::export_all(&config)?;
 	octarr_downloads::DownloadsStatus::export_all(&config)?;
 	octarr_downloads::model::TransfersAnswer::export_all(&config)?;
 	octarr_downloads::model::TransferAnswer::export_all(&config)?;

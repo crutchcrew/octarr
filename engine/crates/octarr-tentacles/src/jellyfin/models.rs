@@ -509,6 +509,10 @@ pub struct Item {
 	/// The season's number, for an episode.
 	#[serde(default)]
 	pub parent_index_number: Option<i64>,
+	/// The tag of each image it has, by the image's type, such as `Primary`. `ImageTags` in the
+	/// API. Empty when it has none, or when the read did not ask for images.
+	#[serde(default, deserialize_with = "present")]
+	pub image_tags: BTreeMap<String, String>,
 }
 
 impl Item {
@@ -519,6 +523,14 @@ impl Item {
 			.iter()
 			.find(|(name, _)| name.eq_ignore_ascii_case(provider))
 			.map(|(_, id)| id.as_str())
+	}
+
+	/// Whether it has a primary image: the poster of a movie or a show, the still of an episode.
+	#[must_use]
+	pub fn has_primary_image(&self) -> bool {
+		self.image_tags
+			.iter()
+			.any(|(kind, tag)| kind.eq_ignore_ascii_case("Primary") && !tag.is_empty())
 	}
 
 	/// Its running time.

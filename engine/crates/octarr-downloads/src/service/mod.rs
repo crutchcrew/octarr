@@ -2,7 +2,8 @@
 //! its page and what it says on Home. It reads every download client through the one
 //! [`DownloadClient`](octarr_tentacles::download::DownloadClient) trait, so a new client needs
 //! nothing here. No route or job of it changes anything in a client: a change is a playbook of
-//! [`crate::actions`], proposed to the action kernel.
+//! [`crate::actions`], proposed to the action kernel. What another service says about a transfer
+//! comes from the head's shared verdicts, never from that service's tables.
 
 #[cfg(test)]
 mod tests;
@@ -209,11 +210,15 @@ fn raw_query(query: Option<&str>) -> RawQuery {
 async fn transfers(context: Context, poller: Arc<Poller>, request: Request) -> Response {
 	let query = ListQuery::from(raw_query(request.uri().query()));
 	let look = poller.view(&context, Instant::now() + POLL_DEADLINE).await;
+	let mut answer = model::page(query, &look.rows(), look.panels(), look.at());
+	let ids: Vec<String> = answer
+		.transfers
+		.iter()
+		.map(|transfer| transfer.id.clone())
+		.collect();
+	answer.verdicts = context.verdicts().of(&ids).await;
 
-	json(
-		StatusCode::OK,
-		&model::page(query, &look.rows(), look.panels(), look.at()),
-	)
+	json(StatusCode::OK, &answer)
 }
 
 /// `GET /transfers/{client}/{id}`: one transfer with its files, trackers and peers.
@@ -225,17 +230,22 @@ async fn transfer(
 	let deadline = Instant::now() + POLL_DEADLINE;
 
 	match poller.transfer(&context, &name, &id, deadline).await {
-		Ok(look) => json(
-			StatusCode::OK,
-			&TransferAnswer::new(
+		Ok(look) => {
+			let mut answer = TransferAnswer::new(
 				&look.client.name,
 				look.client.kind,
 				&look.detail,
 				Some(look.panel),
 				look.at,
 				transfer_topic(&name, &id),
-			),
-		),
+			);
+			answer.verdicts = context
+				.verdicts()
+				.of(std::slice::from_ref(&answer.transfer.id))
+				.await;
+
+			json(StatusCode::OK, &answer)
+		}
 		Err(Missing::NoClient) => refusal(
 			StatusCode::NOT_FOUND,
 			"not_found",

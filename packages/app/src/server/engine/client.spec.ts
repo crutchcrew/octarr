@@ -33,6 +33,9 @@ describe('createEngineApi', () => {
 		await api.healerOverview(reader)
 		await api.healerLibrary(reader)
 		await api.healerQueue(reader)
+		await api.healerTimeline(reader)
+		await api.healerMerges(reader)
+		await api.healerSpace(reader)
 		await api.downloadsStatus(reader)
 
 		expect(asked).toEqual([
@@ -44,10 +47,13 @@ describe('createEngineApi', () => {
 			'/api/v1/healer/overview',
 			'/api/v1/healer/library',
 			'/api/v1/healer/queue',
+			'/api/v1/healer/timeline',
+			'/api/v1/healer/merges',
+			'/api/v1/healer/space',
 			'/api/v1/downloads/status',
 		])
 		expect(sent.map((headers) => headers.get(ENGINE_HEADER))).toEqual(
-			Array.from({ length: 9 }, () => SETTINGS.secret),
+			Array.from({ length: 12 }, () => SETTINGS.secret),
 		)
 		expect(sent[0]?.get('Cookie')).toBe('octarr_session=t')
 	})

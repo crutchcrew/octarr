@@ -3,6 +3,7 @@ import type { ExplainAnswer } from './api/healer-explain'
 import type { IncidentDetail, IncidentsAnswer } from './api/healer-incidents'
 import type { LibraryAnswer } from './api/healer-library'
 import type { MappingAnswer, MappingView } from './api/healer-mapping'
+import type { MergesAnswer, SpaceAnswer, TimelineAnswer } from './api/healer-outcomes'
 import type { OverviewAnswer } from './api/healer-overview'
 import type { QueueAnswer } from './api/healer-queue'
 import type { AliasesView, AskAnswer, ReleasesView } from './api/healer-releases'
@@ -26,6 +27,12 @@ export interface HealerApi {
 	healerLibrary: (request: Request) => Promise<Answer<LibraryAnswer>>
 	/** Every queue row with the transfer it is joined to, or why it has none. */
 	healerQueue: (request: Request) => Promise<Answer<QueueAnswer>>
+	/** Each request of the request app, from asked for to playable, newest first. */
+	healerTimeline: (request: Request) => Promise<Answer<TimelineAnswer>>
+	/** The series folded into another upstream, and the migration prepared for each. */
+	healerMerges: (request: Request) => Promise<Answer<MergesAnswer>>
+	/** The transfers whose space could be given back, and those kept back. */
+	healerSpace: (request: Request) => Promise<Answer<SpaceAnswer>>
 	/** The incidents on record that match the page's filters, and what each would get done. */
 	healerIncidents: (request: Request, filter: URLSearchParams) => Promise<Answer<IncidentsAnswer>>
 	/** One incident with its evidence, its items and what octarr would do about it. */
@@ -97,6 +104,9 @@ export function healerApi({ get, post, call }: Transport): HealerApi {
 		healerOverview: async (request) => get(request, 'healer/overview'),
 		healerLibrary: async (request) => get(request, 'healer/library'),
 		healerQueue: async (request) => get(request, 'healer/queue'),
+		healerTimeline: async (request) => get(request, 'healer/timeline'),
+		healerMerges: async (request) => get(request, 'healer/merges'),
+		healerSpace: async (request) => get(request, 'healer/space'),
 		healerIncidents: async (request, filter) => get(request, withQuery('healer/incidents', filter)),
 		healerIncident: async (request, key) =>
 			get(request, `healer/incidents/${encodeURIComponent(key)}`),

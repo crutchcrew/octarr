@@ -14,7 +14,12 @@ use octarr_core::db::{Database, DbOptions};
 use octarr_core::events::{Events, Watch};
 use octarr_core::jobs::{Job, JobContext};
 use octarr_core::metrics::Registry;
-use octarr_core::service::{Head, Registrar, Services, SummaryOutcome, SummaryThreads};
+use octarr_core::service::verdicts::{
+	StrikeCount, TransferVerdict, VerdictKind, VerdictLink, VerdictSource,
+};
+use octarr_core::service::{
+	Head, RegisterError, Registrar, Services, SummaryOutcome, SummaryThreads,
+};
 use octarr_mocks::Fault;
 use octarr_mocks::qbittorrent::{self as qmock, MockQBittorrent, QBittorrentState};
 use octarr_mocks::transmission::{self as tmock, MockTransmission, TransmissionState};
@@ -113,11 +118,22 @@ impl Rig {
 		downloads: Downloads,
 		qbittorrent: QBittorrentState,
 	) -> Result<Self, Box<dyn std::error::Error>> {
+		Self::start_beside(name, downloads, qbittorrent, |_| Ok(())).await
+	}
+
+	/// The rig, with whatever other services `others` registers beside the downloads service.
+	async fn start_beside(
+		name: &str,
+		downloads: Downloads,
+		qbittorrent: QBittorrentState,
+		others: impl FnOnce(&mut Registrar) -> Result<(), RegisterError>,
+	) -> Result<Self, Box<dyn std::error::Error>> {
 		let dir = Scratch::new(name)?;
 		let db = Database::open(dir.0.join("octarr.db"), DbOptions::default()).await?;
 		let events = Events::new(0);
 		let mut registrar = Registrar::new().telling(events.clone());
 		registrar.register(downloads.clone())?;
+		others(&mut registrar)?;
 		db.migrate(&registrar.migrations()).await?;
 		let registry = Registry::new();
 		let (services, jobs) = registrar.mount(&Head {
@@ -1401,6 +1417,145 @@ async fn four_clients_that_hang_do_not_keep_a_fifth_from_being_asked() -> TestRe
 	assert_ne!(rig.qbittorrent.requests().len(), 0, "never asked");
 	assert!(waited <= 20, "{waited} s");
 	assert!(hanging.iter().all(|mock| !mock.requests().is_empty()));
+	rig.db.close().await?;
+	Ok(())
+}
+
+/// A service that keeps verdicts on two of the qBittorrent's transfers, as healer would, and
+/// shares them through the head while it mounts.
+struct Judge {
+	superseded: String,
+	dead: String,
+}
+
+impl VerdictSource for Judge {
+	fn transfers<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, Vec<TransferVerdict>> {
+		Box::pin(async move {
+			let mut superseded = TransferVerdict::new(
+				&self.superseded,
+				VerdictKind::Superseded,
+				"Replaced by pack Example.Show.S01.",
+			);
+			superseded.decision = VerdictLink::new("Decision", "/decisions/?id=action-1");
+			let mut dead = TransferVerdict::new(&self.dead, VerdictKind::Dead, "No seeds.");
+			dead.strikes = Some(StrikeCount {
+				count: 2,
+				deadline_at: 1_900_000_000_000,
+			});
+			dead.incident = VerdictLink::new("Incident", "/healer/queue?incident=7");
+
+			[superseded, dead]
+				.into_iter()
+				.filter(|verdict| ids.contains(&verdict.id))
+				.collect()
+		})
+	}
+}
+
+struct Judging(Arc<std::sync::Mutex<Option<Judge>>>);
+
+impl Service for Judging {
+	fn id(&self) -> &'static str {
+		"judge"
+	}
+
+	fn title(&self) -> &'static str {
+		"Judge"
+	}
+
+	fn needs(&self) -> Needs {
+		Needs::new()
+	}
+
+	fn migrations(&self) -> MigrationSet {
+		MigrationSet::new("judge", &[])
+	}
+
+	fn navigation(&self) -> Vec<NavEntry> {
+		Vec::new()
+	}
+
+	fn jobs(&self, _context: &Context) -> Result<Vec<Job>, MountError> {
+		Ok(Vec::new())
+	}
+
+	fn routes(&self, context: &Context) -> Result<Router, MountError> {
+		if let Some(judge) = self
+			.0
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.take()
+		{
+			context.verdicts().provide("judge", judge);
+		}
+
+		Ok(Router::new())
+	}
+
+	fn summary<'a>(
+		&'a self,
+		_context: &'a Context,
+		_deadline: Instant,
+	) -> BoxFuture<'a, Result<Summary, SummaryError>> {
+		Box::pin(async { Ok(Summary::new(SummaryStatus::Ok, "Judging")) })
+	}
+}
+
+#[tokio::test]
+async fn the_list_and_a_transfer_carry_the_verdicts_another_service_shares() -> TestResult {
+	let plain = Rig::start("verdicts-none").await?;
+	plain.with_qbittorrent()?;
+	let (_, before) = plain
+		.get("/api/v1/downloads/transfers?client=torrents")
+		.await?;
+	let ids: Vec<String> = before["transfers"]
+		.as_array()
+		.ok_or("no transfers")?
+		.iter()
+		.filter_map(|transfer| transfer["id"].as_str().map(str::to_owned))
+		.collect();
+	let [superseded, dead, ..] = ids.as_slice() else {
+		return Err("fewer than two transfers".into());
+	};
+	plain.db.close().await?;
+	let judge = Judge {
+		superseded: superseded.clone(),
+		dead: dead.clone(),
+	};
+	let slot = Arc::new(std::sync::Mutex::new(Some(judge)));
+	let rig = Rig::start_beside(
+		"verdicts",
+		Downloads::polling_every(QUICK),
+		QBittorrentState::example(KEY),
+		|registrar| registrar.register(Judging(Arc::clone(&slot))),
+	)
+	.await?;
+	rig.with_qbittorrent()?;
+
+	let (status, list) = rig
+		.get("/api/v1/downloads/transfers?client=torrents")
+		.await?;
+	forget_charges().await;
+	let (_, detail) = rig
+		.get(&format!("/api/v1/downloads/transfers/torrents/{dead}"))
+		.await?;
+
+	// Without a service that keeps verdicts there are none, and the list is the same
+	assert_eq!(before["verdicts"], json!([]));
+	assert_eq!(status, 200);
+	let verdicts = list["verdicts"].as_array().ok_or("no verdicts")?;
+	assert_eq!(verdicts.len(), 2);
+	let of = |id: &str| verdicts.iter().find(|verdict| verdict["id"] == id);
+	let first = of(superseded).ok_or("no verdict on the superseded transfer")?;
+	assert_eq!(first["verdict"], "superseded");
+	assert_eq!(first["decision"]["href"], "/decisions/?id=action-1");
+	assert_eq!(first["by"], "judge");
+	let second = of(dead).ok_or("no verdict on the dead transfer")?;
+	assert_eq!(second["strikes"]["count"], 2);
+	assert_eq!(second["incident"]["href"], "/healer/queue?incident=7");
+	assert_eq!(detail["verdicts"][0]["verdict"], "dead");
+	assert_eq!(detail["verdicts"].as_array().map(Vec::len), Some(1));
+	rig.assert_no_write();
 	rig.db.close().await?;
 	Ok(())
 }

@@ -7,6 +7,7 @@ import { Progress } from '@octarr/ui/progress'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@octarr/ui/table'
 import { Time } from '@octarr/ui/time'
 
+import { verdictsById, verdictsOf } from '#/lib/verdicts'
 import type { TransfersAnswer } from '#/server/engine/api/downloads-transfers'
 import type { ClientView } from '#/server/engine/api/healer-runtime'
 import type { Answer } from '#/server/engine/client'
@@ -23,6 +24,7 @@ import {
 	listHref,
 	transferHref,
 } from './format'
+import TransferVerdicts from './transfer-verdicts.astro'
 
 interface Props {
 	/* One page of every client's transfers, and the clients. */
@@ -42,6 +44,9 @@ const data = answer.ok ? answer.data : undefined
 // A client not asked yet is no trouble: it is asked as the page is drawn
 const troubled =
 	data?.clients.filter((client) => client.health !== 'ok' && client.health !== 'unknown') ?? []
+
+// Each row finds what the other services say about it by its id in lower case
+const verdicts = verdictsById(data?.verdicts ?? [])
 
 const stateCount = (data?.counts ?? []).reduce((sum, count) => sum + count.count, 0)
 ---
@@ -165,6 +170,7 @@ const stateCount = (data?.counts ?? []).reduce((sum, count) => sum + count.count
 										<p class="text-xs break-words text-muted-foreground">
 											{[row.category, row.savePath].filter((part) => part !== null).join(' · ')}
 										</p>
+										<TransferVerdicts verdicts={verdictsOf(verdicts, row.id)} compact />
 									</TableCell>
 									<TableCell class="whitespace-nowrap">{row.client}</TableCell>
 									<TableCell>

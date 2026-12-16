@@ -205,8 +205,8 @@ export function decisionAnswerOf(form: FormData): Read<{ id: string; answer: Dec
 
 /**
  * The standing rule an answer may also be kept as, or none. The engine refuses the rest: no rule
- * about an escalation, and no Always for what only the owner runs (A3) or what is confirmed
- * first, since a rule must never stand in for either.
+ * about an escalation, and no Always for what only the owner runs (A3), what is confirmed first
+ * or what is approved in person, since a rule must never stand in for any of them.
  */
 export function ruleOffer(
 	decision: Pick<DecisionView, 'class' | 'choices'>,
@@ -220,7 +220,7 @@ export function ruleOffer(
 		return 'never'
 	}
 
-	const confirmed = decision.choices.some((choice) => choice.destructive)
+	const confirmed = decision.choices.some((choice) => choice.destructive || choice.inPerson)
 
 	return decision.class === 'a3' || confirmed ? null : 'always'
 }

@@ -1476,7 +1476,7 @@ async fn a_refused_notification_waits_longer_each_time_and_leaves_room_for_the_r
 }
 
 #[tokio::test]
-async fn a_playbook_its_service_keeps_takes_no_proposal_or_approval_from_outside() {
+async fn a_playbook_its_service_keeps_takes_no_proposal_from_outside_and_no_token_approval() {
 	let rig = Rig::new().await;
 	let script = Actor::token("agent", "alice");
 
@@ -1490,29 +1490,26 @@ async fn a_playbook_its_service_keeps_takes_no_proposal_or_approval_from_outside
 		.kernel
 		.answer(&id, approve(true, Via::Api), script.clone())
 		.await);
-	let by_page = err(rig
+	let still = ok(rig.kernel.decision(&id).await);
+	let in_person = ok(rig
 		.kernel
 		.answer(&id, approve(true, Via::Page), Actor::user("owner"))
 		.await);
-	let still = ok(rig.kernel.decision(&id).await);
 
 	assert!(matches!(
 		proposed,
 		ActionError::Forbidden("service_only", _)
 	));
 	assert_eq!(outcome.result, OutcomeKind::NeedsDecision);
-	assert!(matches!(
-		by_token,
-		ActionError::Forbidden("approved_by_service", _)
-	));
-	assert!(matches!(
-		by_page,
-		ActionError::Forbidden("approved_by_service", _)
-	));
-	// Nothing was recorded or run: the decision waits as it did
+	assert!(matches!(by_token, ActionError::Forbidden("page_only", _)));
+	// The token's answer recorded and ran nothing: the decision waited for a person
 	assert_eq!(still.status, DecisionStatus::Open);
 	assert_eq!(still.chosen, None);
-	assert_eq!(rig.app.executed(), 0);
+	assert_eq!(
+		in_person.outcome.map(|outcome| outcome.result),
+		Some(OutcomeKind::Succeeded)
+	);
+	assert_eq!(rig.app.executed(), 1);
 }
 
 #[tokio::test]

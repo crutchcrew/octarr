@@ -1689,6 +1689,7 @@ dependencies = [
  "octarr-healer",
  "octarr-mocks",
  "octarr-tentacles",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",
@@ -1707,6 +1708,7 @@ dependencies = [
  "octarr-mocks",
  "octarr-tentacles",
  "proptest",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1716,6 +1718,7 @@ dependencies = [
  "tower",
  "ts-rs",
  "unicode-normalization",
+ "url",
  "uuid",
 ]
 

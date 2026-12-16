@@ -3,10 +3,14 @@
 //!
 //! Sonarr 3 and Sonarr 4 both serve API v3, and every path and field here was checked against
 //! the OpenAPI file in Sonarr's source. The reads change nothing in Sonarr. Every write takes a
-//! `WritePermit` aimed at the one thing it changes: grabbing one release, taking one row out of
-//! the queue and monitoring one season here, the import's writes in `writes.rs`, and the settings
-//! writes (a config section, an indexer, a series' quality profile, the webhook), which send back
-//! what was read with only that change in it.
+//! `WritePermit` the action kernel lent for it, aimed at the one thing it changes:
+//!
+//! - grabbing one release, taking one row out of the queue and monitoring one season;
+//! - the import's writes, in `writes.rs`;
+//! - [`Sonarr::remove_series_keep_files`], which takes a series out of Sonarr and leaves its files
+//!   on disk. No call here deletes files: the parameter that would is always sent as `false`;
+//! - the settings writes (a config section, an indexer, a series' quality profile, the webhook),
+//!   which send back what was read with only that change in it.
 //!
 //! This is the tentacle to copy for a new app:
 //!
@@ -231,8 +235,9 @@ impl Sonarr {
 	}
 
 	/// The whole queue as Sonarr has it now, read past any copy kept: what a write is checked
-	/// against before it is sent and read back with after. [`Paged::shift_seen`] tells, as for
-	/// [`Sonarr::queue`], a read that may have missed a row.
+	/// against before it is sent and read back with after. The read is kept for the next
+	/// [`Self::queue`]. [`Paged::shift_seen`] tells, as for [`Sonarr::queue`], a read that may have
+	/// missed a row.
 	///
 	/// # Errors
 	///
@@ -634,6 +639,52 @@ impl Sonarr {
 			deadline,
 		)
 		.await
+	}
+
+	/// Takes the series `series_id` out of Sonarr, with its episodes and their records, and
+	/// leaves every file on disk: one `DELETE /api/v3/series/{id}` with `deleteFiles=false`. Nor
+	/// does it put the series on the import list exclusions.
+	///
+	/// The kept series and the kept lists of the series are dropped.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`], and nothing sent, for an id that is not positive or a permit that is
+	/// not for [`operation::REMOVE_SERIES_KEEP_FILES`] at this instance on
+	/// `(`[`target::SERIES`]`, series_id)`. Any [`Error`] of the request: Sonarr answers 404 for
+	/// a series it does not have.
+	pub async fn remove_series_keep_files(
+		&self,
+		permit: &WritePermit,
+		series_id: i64,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let series_id = positive(series_id)?;
+		let spend = self.spend(
+			permit,
+			operation::REMOVE_SERIES_KEEP_FILES,
+			(target::SERIES, &series_id.to_string()),
+		)?;
+		let request = Request::write(spend, Method::DELETE, format!("/api/v3/series/{series_id}"))
+			.query("deleteFiles", false)
+			.query("addImportListExclusion", false);
+		let sent = self.base.client().send(request, deadline).await.map(drop);
+
+		self.series.invalidate(&());
+		self.episodes.invalidate(&series_id);
+		self.episode_files.invalidate(&series_id);
+		self.missing.invalidate(&());
+		self.queue.invalidate(&());
+		sent
+	}
+}
+
+/// `id`, when it can name a record.
+pub(super) fn positive(id: i64) -> Result<i64, Error> {
+	if id > 0 {
+		Ok(id)
+	} else {
+		Err(Error::Invalid("an id is a positive number"))
 	}
 }
 

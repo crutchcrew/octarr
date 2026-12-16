@@ -20,6 +20,7 @@ use tokio::time::Instant;
 use super::context::{Context, Live, Runtime, pinned};
 use super::isolate::{Failure, isolated};
 use super::open::OpenPattern;
+use super::verdicts::Verdicts;
 use super::{
 	API_PREFIX, APPS_PAGE, INTERNAL_PREFIX, MountError, NavEntry, Needs, Off, Service,
 	ServiceError, ServiceErrorCode, State, Summary, SummaryError,
@@ -250,6 +251,7 @@ impl Registrar {
 		let kernel = self
 			.actions
 			.unwrap_or_else(|| Kernel::new(head.db.clone(), Events::new(0)));
+		let verdicts = Verdicts::default();
 
 		for (index, service) in self.services.into_iter().enumerate() {
 			let id = service.id();
@@ -264,6 +266,7 @@ impl Registrar {
 				Arc::clone(&jobs_handle),
 				events.clone(),
 				ServiceActions::new(id, kernel.clone()),
+				verdicts.clone(),
 			);
 			let routes = service
 				.routes(&context)

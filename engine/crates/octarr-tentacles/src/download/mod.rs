@@ -630,7 +630,8 @@ pub trait DownloadClient: Tentacle {
 	fn list(&self, deadline: Instant) -> BoxFuture<'_, Result<Vec<Transfer>, Error>>;
 
 	/// Every transfer as the client has it now, read past any copy kept: what a write that
-	/// could lose data is checked against, before it is sent and after.
+	/// could lose data is checked against, before it is sent and after. The read is kept for the
+	/// next [`DownloadClient::list`].
 	fn list_now(&self, deadline: Instant) -> BoxFuture<'_, Result<Vec<Transfer>, Error>>;
 
 	/// One transfer with its files, trackers and peers. A transfer the client does not have is

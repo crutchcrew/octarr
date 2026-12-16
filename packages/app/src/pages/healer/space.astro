@@ -1,0 +1,39 @@
+---
+import { Live } from '@octarr/ui/live'
+
+import App from '#/layouts/app.astro'
+import { isFragment, signedOut } from '#/lib/fragment'
+import { engineApi } from '#/server/engine/client'
+
+import HealerNav from '#/components/healer-nav.astro'
+import HealerSpace from '#/components/healer-space.astro'
+
+const space = await engineApi().healerSpace(Astro.request)
+
+// A session that ended goes back to sign in, and the live region's fetch is told so
+if (!space.ok && space.status === 401) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return signedOut(Astro.request)
+}
+
+// A service that went off since the engine let the request through sends the page to Apps
+if (!space.ok && space.status === 404 && !isFragment(Astro.request)) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return Astro.redirect('/apps?service=healer', 303)
+}
+
+// The live region asks for this very page again, its query included
+const src = Astro.url.pathname + Astro.url.search
+
+// The outcome pass runs as a job, and publishes what it changed
+const topics = ['core.jobs', 'healer']
+---
+
+<App title="Space · Healer">
+	<h1 class="text-2xl font-semibold tracking-tight">Healer</h1>
+	<HealerNav here="space" />
+	<Live topic={topics} src={src}>
+		<HealerSpace space={space} />
+	</Live>
+	<HealerSpace slot="fragment" space={space} />
+</App>

@@ -56,6 +56,14 @@ export interface PlaybookView {
 	class: Class
 	destructive: boolean
 	/**
+	 * Only its own service proposes its actions.
+	 */
+	serviceOnly: boolean
+	/**
+	 * An approval of its actions is given in person, on the page.
+	 */
+	inPerson: boolean
+	/**
 	 * The mode it follows now.
 	 */
 	mode: PlaybookMode

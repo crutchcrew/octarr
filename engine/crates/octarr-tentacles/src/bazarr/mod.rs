@@ -1,12 +1,18 @@
 //! The Bazarr tentacle: reads of which subtitles a file has, which it lacks and what Bazarr did
-//! about it.
+//! about it, and a search for one missing subtitle.
 //!
 //! Every path, parameter and field here was checked against the handlers under `bazarr/api` in
 //! Bazarr's source at the tag `v1.6.3`, and the paths and parameters against `v1.4.0` and
-//! `v1.5.2` too. Each request is a `GET`, and each was read in the handler that serves it: all
-//! of them only query Bazarr's database. Some of the same paths take a `POST` or a `PATCH` that
-//! changes a languages profile or starts a search, which this tentacle never sends: it only
-//! reads and has no method that takes a `WritePermit`.
+//! `v1.5.2` too. Each read is a `GET`, and each was read in the handler that serves it: all of
+//! them only query Bazarr's database. Some of the same paths take a `POST` that changes a
+//! languages profile, which this tentacle never sends.
+//!
+//! It writes one thing: the `PATCH` of `/api/episodes/subtitles` or `/api/movies/subtitles`,
+//! which has Bazarr search its providers for one language of one episode or movie and save what
+//! it finds beside the file. Each takes a `WritePermit` the action kernel lent for that one
+//! request, spent for [`operation::SEARCH_SUBTITLES`], this instance and the one episode
+//! ([`EPISODE_TARGET`]) or movie ([`MOVIE_TARGET`]). Bazarr answers once the search is over,
+//! with 204 whether or not it found a subtitle: a read afterwards says which.
 //!
 //! The healer reads the subtitles of a series or a movie after an import, to check that the
 //! file got the subtitles its languages profile asks for.
@@ -30,7 +36,9 @@ use serde::de::DeserializeOwned;
 use crate::cache::Cache;
 use crate::contract::{Contract, Drift, VersionRange};
 use crate::health::{Base, Health, Kind, Tentacle, TentacleId};
-use crate::http::{Client, Connector, Credential, Error, Request, Secret, Settings};
+use octarr_core::actions::{WritePermit, WriteSpend};
+
+use crate::http::{Client, Connector, Credential, Error, Method, Request, Secret, Settings};
 use crate::paging::{self, Page, Paged, Walk};
 use crate::{BoxFuture, Instant};
 
@@ -40,6 +48,18 @@ pub use models::{
 };
 
 use models::{Listed, Wrapped};
+
+/// The operations of a Bazarr, by what its write methods do: what a playbook declares with
+/// `Playbook::writes`, and what a permit allows.
+pub mod operation {
+	pub const SEARCH_SUBTITLES: &str = "search_subtitles";
+}
+
+/// The kind of target a write permit names an episode by: Sonarr's id of the episode.
+pub const EPISODE_TARGET: &str = "bazarr_episode";
+
+/// The kind of target a write permit names a movie by: Radarr's id of the movie.
+pub const MOVIE_TARGET: &str = "bazarr_movie";
 
 /// The versions of Bazarr that serve the API this tentacle was written for.
 const VERSIONS: VersionRange = VersionRange {
@@ -309,6 +329,91 @@ impl Bazarr {
 		Ok(page.records)
 	}
 
+	/// Has Bazarr search its providers for a subtitle in `language` for the episode with Sonarr's
+	/// id `episode_id` of the series `series_id`, and save the best it finds: one `PATCH
+	/// /api/episodes/subtitles`. Neither forced nor for the hearing impaired. Bazarr answers when
+	/// the search is over, found or not; [`Bazarr::episodes`] then says which.
+	///
+	/// The kept subtitles of the series and the kept list of wanted episodes are dropped.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`], and nothing sent, for an id that is not positive, a `language` that
+	/// is not a code of two or three lower-case letters, such as `en`, or a permit that is not
+	/// for [`operation::SEARCH_SUBTITLES`] at this instance on `(`[`EPISODE_TARGET`]`,
+	/// episode_id)`. Any [`Error`] of the request: Bazarr answers 404 for an episode it does not
+	/// know.
+	pub async fn search_episode_subtitles(
+		&self,
+		permit: &WritePermit,
+		series_id: i64,
+		episode_id: i64,
+		language: &str,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let series_id = positive(series_id)?;
+		let episode_id = positive(episode_id)?;
+		let language = language_code(language)?;
+		let spend = self.spend(permit, (EPISODE_TARGET, &episode_id.to_string()))?;
+		let request = searched(
+			Request::write(spend, Method::PATCH, "/api/episodes/subtitles")
+				.query("seriesid", series_id)
+				.query("episodeid", episode_id),
+			language,
+		);
+		let sent = self.base.client().send(request, deadline).await.map(drop);
+
+		self.episodes.invalidate(&series_id);
+		self.wanted_episodes.invalidate(&());
+		sent
+	}
+
+	/// Has Bazarr search its providers for a subtitle in `language` for the movie with Radarr's
+	/// id `radarr_id`, and save the best it finds: one `PATCH /api/movies/subtitles`. Neither
+	/// forced nor for the hearing impaired. Bazarr answers when the search is over, found or
+	/// not; [`Bazarr::movie`] then says which.
+	///
+	/// The kept subtitles of the movie and the kept list of wanted movies are dropped.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`], and nothing sent, for an id that is not positive, a `language` that
+	/// is not a code of two or three lower-case letters, or a permit that is not for
+	/// [`operation::SEARCH_SUBTITLES`] at this instance on `(`[`MOVIE_TARGET`]`, radarr_id)`.
+	/// Any [`Error`] of the request: Bazarr answers 404 for a movie it does not know.
+	pub async fn search_movie_subtitles(
+		&self,
+		permit: &WritePermit,
+		radarr_id: i64,
+		language: &str,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let radarr_id = positive(radarr_id)?;
+		let language = language_code(language)?;
+		let spend = self.spend(permit, (MOVIE_TARGET, &radarr_id.to_string()))?;
+		let request = searched(
+			Request::write(spend, Method::PATCH, "/api/movies/subtitles")
+				.query("radarrid", radarr_id),
+			language,
+		);
+		let sent = self.base.client().send(request, deadline).await.map(drop);
+
+		self.movies.invalidate(&radarr_id);
+		self.wanted_movies.invalidate(&());
+		sent
+	}
+
+	/// One search's spend from `permit`, refused before anything is built.
+	fn spend(&self, permit: &WritePermit, target: (&str, &str)) -> Result<WriteSpend, Error> {
+		permit
+			.take(
+				operation::SEARCH_SUBTITLES,
+				&self.base.id().instance,
+				target,
+			)
+			.map_err(|refusal| Error::Invalid(refusal.as_str()))
+	}
+
 	/// Reads a history: one window of it, or all of it for the one record `only` names.
 	async fn history<T: DeserializeOwned>(
 		&self,
@@ -351,6 +456,29 @@ fn positive(id: i64) -> Result<i64, Error> {
 	} else {
 		Err(Error::Invalid("an id is a positive number"))
 	}
+}
+
+/// `language` when it is a code Bazarr knows a language by: two or three lower-case letters, as
+/// it writes `code2` and `code3`. Anything else could name no language, or bend the query.
+fn language_code(language: &str) -> Result<&str, Error> {
+	if (2..=3).contains(&language.len())
+		&& language.bytes().all(|letter| letter.is_ascii_lowercase())
+	{
+		Ok(language)
+	} else {
+		Err(Error::Invalid(
+			"the language is not a code of two or three letters",
+		))
+	}
+}
+
+/// `request` with the language and the two flags of a search. Bazarr requires both flags and
+/// reads them as the words Python writes a boolean as.
+fn searched(request: Request, language: &str) -> Request {
+	request
+		.query("language", language)
+		.query("forced", "False")
+		.query("hi", "False")
 }
 
 /// A cache of one of the wanted lists, which Bazarr returns in windows of `start` and `length`.

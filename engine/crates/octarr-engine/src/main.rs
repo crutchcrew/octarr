@@ -43,8 +43,13 @@ fn main() -> ExitCode {
 			with_config(Launch::Serve, |config| block_on(false, healthcheck(config)))
 		}
 		Command::ConfigCheck(launch) => with_config(launch, |config| config_check(&config)),
+		Command::Remote(remote) => block_on(false, remote_command(remote)),
 		Command::Version => print(&format!("octarr {}\n", boot::VERSION)),
 		Command::Help => print(cli::USAGE),
+		Command::Misused(problem) => {
+			eprintln!("octarr: {problem}\nRun `octarr --help` for the usage.");
+			ExitCode::from(cli::remote::EXIT_USAGE)
+		}
 		Command::Unknown(words) => {
 			eprintln!("octarr: unknown command \"{words}\"\n\n{}", cli::USAGE);
 			ExitCode::from(2)
@@ -138,6 +143,25 @@ async fn healthcheck(config: Config) -> ExitCode {
 			ExitCode::FAILURE
 		}
 	}
+}
+
+/// Asks a running octarr over its API. Reads only the environment, never the configuration.
+async fn remote_command(remote: cli::Remote) -> ExitCode {
+	let env = |name: &str| std::env::var(name).ok();
+	let surroundings = cli::remote::Surroundings {
+		env: &env,
+		now: octarr_core::db::unix_ms(),
+	};
+
+	ExitCode::from(
+		cli::remote::run(
+			remote,
+			&surroundings,
+			&mut std::io::stdout(),
+			&mut std::io::stderr(),
+		)
+		.await,
+	)
 }
 
 /// A boot step that failed: said once, then the process ends.

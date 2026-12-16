@@ -3351,7 +3351,7 @@ fn assert_refused_to_boot(code: Option<i32>, output: &str, parts: &[&str]) {
 }
 
 /// Every table a fresh database holds once the head and every service migrated it.
-const TABLES: [&str; 58] = [
+const TABLES: [&str; 70] = [
 	"action_attempt_resets",
 	"action_ledger",
 	"action_modes",
@@ -3376,6 +3376,7 @@ const TABLES: [&str; 58] = [
 	"healer_heartbeat",
 	"healer_held_items",
 	"healer_holds",
+	"healer_import_hooks",
 	"healer_import_plans",
 	"healer_import_reviews",
 	"healer_import_runs",
@@ -3383,7 +3384,13 @@ const TABLES: [&str; 58] = [
 	"healer_import_steps",
 	"healer_incidents",
 	"healer_items",
+	"healer_merges",
 	"healer_movies",
+	"healer_outcome_files",
+	"healer_outcome_findings",
+	"healer_outcome_grabs",
+	"healer_outcome_meta",
+	"healer_outcome_proposals",
 	"healer_outside_changes",
 	"healer_own_created",
 	"healer_passes",
@@ -3392,7 +3399,12 @@ const TABLES: [&str; 58] = [
 	"healer_seasons",
 	"healer_series",
 	"healer_settings_snapshots",
+	"healer_space",
 	"healer_stopgaps",
+	"healer_swaps",
+	"healer_swarm_watch",
+	"healer_timelines",
+	"healer_transfer_verdicts",
 	"healer_transfers",
 	"healer_unknown_messages",
 	"healer_wanted",
@@ -3428,13 +3440,13 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 				"[engine] database {} open, migrations applied: core 0001_init, core 0002_auth, \
 				 core 0003_api_tokens, core 0004_action_kernel, core 0005_decision_successor, healer \
 				 0001_heartbeat, healer 0002_observe, healer 0003_holds, healer 0004_import_reviews, \
-				 healer 0005_releases_runtime, downloads 0001_heartbeat\n",
+				 healer 0005_releases_runtime, healer 0006_outcomes, downloads 0001_heartbeat\n",
 				database.display()
 			),
 			"[engine] jobs scheduled: core/actions-sweep, core/actions-watch, core/apps-health, \
 			 core/db-maintenance, core/job-runs-prune, core/notify, core/sessions-sweep, \
-			 downloads/heartbeat, healer/heal, healer/heartbeat, healer/import, healer/reconcile, \
-			 healer/runtime\n",
+			 downloads/heartbeat, healer/heal, healer/heartbeat, healer/import, healer/outcomes, \
+			 healer/reconcile, healer/runtime\n",
 			"fake-child: listening on ",
 		],
 	);

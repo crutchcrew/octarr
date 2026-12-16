@@ -1705,3 +1705,24 @@ async fn a_list_read_now_sees_a_change_a_kept_one_does_not() -> TestResult {
 	assert_eq!(category(&now), Some("kept".to_owned()));
 	Ok(())
 }
+
+#[tokio::test]
+async fn a_list_now_reads_past_the_kept_list_and_keeps_its_read() -> TestResult {
+	let rig = Rig::start().await?;
+	let client = rig.client(Options {
+		transfers_ttl: Duration::from_mins(10),
+		client_ttl: Duration::from_mins(10),
+	})?;
+
+	let before = client.list(far()).await?.len();
+	rig.mock.state().torrents.clear();
+	let kept = client.list(far()).await?.len();
+	let now = client.list_now(far()).await?.len();
+	let after = client.list(far()).await?.len();
+
+	assert!(before > 0);
+	assert_eq!(kept, before);
+	assert_eq!(now, 0);
+	assert_eq!(after, 0);
+	Ok(())
+}

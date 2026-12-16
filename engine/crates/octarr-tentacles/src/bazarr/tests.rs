@@ -4,8 +4,9 @@
 
 use std::time::Duration;
 
+use octarr_core::actions::Target;
 use octarr_mocks::Fault;
-use octarr_mocks::bazarr::{self as mock, BazarrState, MockBazarr};
+use octarr_mocks::bazarr::{self as mock, BazarrState, MockBazarr, Offer};
 use octarr_mocks::radarr as radarr_mock;
 use serde_json::json;
 
@@ -867,5 +868,323 @@ async fn no_error_or_debug_output_holds_the_key() -> TestResult {
 			.all(|output| !output.contains(KEY)),
 		"{outputs:?} {echoes:?}"
 	);
+	Ok(())
+}
+
+fn search_permit(instance: &str, kind: &str, id: i64) -> WritePermit {
+	WritePermit::for_tests_of(
+		operation::SEARCH_SUBTITLES,
+		instance,
+		Target::new(kind, id.to_string()),
+		1,
+	)
+}
+
+/// The language codes of what `subtitles` holds, in order.
+fn codes(subtitles: &[Subtitle]) -> Vec<&str> {
+	subtitles
+		.iter()
+		.map(|subtitle| subtitle.code2.as_str())
+		.collect()
+}
+
+#[tokio::test]
+async fn an_episode_search_sends_one_patch_for_the_one_language() -> TestResult {
+	let rig = Rig::start().await?;
+	let bazarr = rig.bazarr(no_cache())?;
+	let permit = search_permit("main", EPISODE_TARGET, 102);
+
+	bazarr
+		.search_episode_subtitles(&permit, 1, 102, "en", far())
+		.await?;
+
+	let writes = rig.mock.writes();
+	assert_eq!(writes.len(), 1);
+	assert_eq!(
+		(
+			writes[0].method.as_str(),
+			writes[0].path.as_str(),
+			writes[0].query.as_str()
+		),
+		(
+			"PATCH",
+			"/api/episodes/subtitles",
+			"seriesid=1&episodeid=102&language=en&forced=False&hi=False"
+		)
+	);
+	assert!(writes[0].authorized);
+	assert_eq!(writes[0].body, b"");
+	assert_eq!(permit.remaining(), 0);
+	assert_eq!(rig.connector.audit().snapshot().writes_sent(), 1);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_movie_search_sends_one_patch_for_the_one_language() -> TestResult {
+	let rig = Rig::start().await?;
+	let bazarr = rig.bazarr(no_cache())?;
+	let permit = search_permit("main", MOVIE_TARGET, 7);
+
+	bazarr
+		.search_movie_subtitles(&permit, 7, "fr", far())
+		.await?;
+
+	let writes = rig.mock.writes();
+	assert_eq!(writes.len(), 1);
+	assert_eq!(
+		(
+			writes[0].method.as_str(),
+			writes[0].path.as_str(),
+			writes[0].query.as_str()
+		),
+		(
+			"PATCH",
+			"/api/movies/subtitles",
+			"radarrid=7&language=fr&forced=False&hi=False"
+		)
+	);
+	assert_eq!(permit.remaining(), 0);
+	Ok(())
+}
+
+#[tokio::test]
+async fn an_episode_search_that_finds_a_subtitle_shows_in_the_next_read() -> TestResult {
+	let rig = Rig::start().await?;
+	let bazarr = rig.bazarr(Options::default())?;
+	rig.mock.state().offer(Offer::Episode(102), "en");
+	let before = bazarr.episodes(1, far()).await?;
+	let wanted_before = bazarr.wanted_episodes(far()).await?;
+
+	bazarr
+		.search_episode_subtitles(
+			&search_permit("main", EPISODE_TARGET, 102),
+			1,
+			102,
+			"en",
+			far(),
+		)
+		.await?;
+	let after = bazarr.episodes(1, far()).await?;
+	let wanted_after = bazarr.wanted_episodes(far()).await?;
+
+	assert_eq!(codes(&before[1].subtitles), Vec::<&str>::new());
+	assert_eq!(codes(&after[1].subtitles), ["en"]);
+	assert_eq!(
+		after[1].subtitles[0].path.as_deref(),
+		Some("/tv/Example Show/Season 01/Example Show - S01E02.en.srt")
+	);
+	// Only the forced French is still missing
+	assert_eq!(
+		after[1]
+			.missing_subtitles
+			.iter()
+			.map(|language| (language.code2.as_str(), language.forced))
+			.collect::<Vec<_>>(),
+		[("fr", true)]
+	);
+	assert_eq!(wanted_before.records[0].missing_subtitles.len(), 2);
+	assert_eq!(wanted_after.records[0].missing_subtitles.len(), 1);
+	assert_eq!(rig.mock.state().offers, []);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_movie_search_that_finds_a_subtitle_shows_in_the_next_read() -> TestResult {
+	let rig = Rig::start().await?;
+	let bazarr = rig.bazarr(Options::default())?;
+	rig.mock.state().offer(Offer::Movie(7), "fr");
+	let before = bazarr.movie(7, far()).await?.ok_or("no movie")?;
+
+	bazarr
+		.search_movie_subtitles(&search_permit("main", MOVIE_TARGET, 7), 7, "fr", far())
+		.await?;
+	let after = bazarr.movie(7, far()).await?.ok_or("no movie")?;
+	let wanted = bazarr.wanted_movies(far()).await?;
+
+	assert_eq!(codes(&before.subtitles), ["en"]);
+	assert_eq!(codes(&after.subtitles), ["en", "fr"]);
+	assert_eq!(after.missing_subtitles, []);
+	assert_eq!(wanted.records, []);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_search_that_finds_nothing_changes_nothing() -> TestResult {
+	let rig = Rig::start().await?;
+	let bazarr = rig.bazarr(no_cache())?;
+	// An offer for another language and one for another episode
+	rig.mock.state().offer(Offer::Episode(102), "de");
+	rig.mock.state().offer(Offer::Episode(101), "en");
+	rig.mock.state().offer(Offer::Movie(102), "en");
+	let before = bazarr.episodes(1, far()).await?;
+
+	bazarr
+		.search_episode_subtitles(
+			&search_permit("main", EPISODE_TARGET, 102),
+			1,
+			102,
+			"en",
+			far(),
+		)
+		.await?;
+	let after = bazarr.episodes(1, far()).await?;
+
+	assert_eq!(after, before);
+	assert_eq!(rig.mock.state().offers.len(), 3);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_search_whose_permit_is_for_something_else_sends_nothing() -> TestResult {
+	let rig = Rig::start().await?;
+	let bazarr = rig.bazarr(no_cache())?;
+	let episode = search_permit("main", EPISODE_TARGET, 102);
+	let movie = search_permit("main", MOVIE_TARGET, 7);
+	let other_operation = WritePermit::for_tests_of(
+		"refresh_item",
+		"main",
+		Target::new(EPISODE_TARGET, "102"),
+		1,
+	);
+
+	let results = [
+		bazarr
+			.search_episode_subtitles(&other_operation, 1, 102, "en", far())
+			.await,
+		bazarr
+			.search_episode_subtitles(
+				&search_permit("another", EPISODE_TARGET, 102),
+				1,
+				102,
+				"en",
+				far(),
+			)
+			.await,
+		bazarr
+			.search_episode_subtitles(&episode, 1, 101, "en", far())
+			.await,
+		// A movie's permit for an episode of the same number, and the other way
+		bazarr
+			.search_episode_subtitles(
+				&search_permit("main", MOVIE_TARGET, 102),
+				1,
+				102,
+				"en",
+				far(),
+			)
+			.await,
+		bazarr
+			.search_movie_subtitles(&episode, 102, "en", far())
+			.await,
+		bazarr
+			.search_movie_subtitles(&search_permit("another", MOVIE_TARGET, 7), 7, "en", far())
+			.await,
+		bazarr.search_movie_subtitles(&movie, 8, "en", far()).await,
+	];
+
+	assert_eq!(
+		results,
+		[
+			Err(Error::Invalid("the write permit is for another operation")),
+			Err(Error::Invalid("the write permit is for another app")),
+			Err(Error::Invalid("the write permit is for another target")),
+			Err(Error::Invalid("the write permit is for another target")),
+			Err(Error::Invalid("the write permit is for another target")),
+			Err(Error::Invalid("the write permit is for another app")),
+			Err(Error::Invalid("the write permit is for another target")),
+		]
+	);
+	assert_eq!(rig.mock.requests(), []);
+	assert_eq!((episode.remaining(), movie.remaining()), (1, 1));
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_search_for_a_language_or_an_id_that_is_not_one_sends_nothing() -> TestResult {
+	let rig = Rig::start().await?;
+	let bazarr = rig.bazarr(no_cache())?;
+	let permit = WritePermit::for_tests();
+	let not_a_code = Err(Error::Invalid(
+		"the language is not a code of two or three letters",
+	));
+	let not_an_id = Err(Error::Invalid("an id is a positive number"));
+
+	let mut results = Vec::new();
+
+	for language in ["", "e", "EN", "engl", "en&hi=True", "e1", "pt-BR"] {
+		results.push(
+			bazarr
+				.search_episode_subtitles(&permit, 1, 102, language, far())
+				.await,
+		);
+		results.push(
+			bazarr
+				.search_movie_subtitles(&permit, 7, language, far())
+				.await,
+		);
+	}
+
+	let ids = [
+		bazarr
+			.search_episode_subtitles(&permit, 0, 102, "en", far())
+			.await,
+		bazarr
+			.search_episode_subtitles(&permit, 1, -1, "en", far())
+			.await,
+		bazarr.search_movie_subtitles(&permit, 0, "en", far()).await,
+	];
+
+	assert!(
+		results.iter().all(|result| *result == not_a_code),
+		"{results:?}"
+	);
+	assert_eq!(ids, [not_an_id.clone(), not_an_id.clone(), not_an_id]);
+	assert_eq!(rig.mock.requests(), []);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_three_letter_code_is_sent_as_it_is() -> TestResult {
+	let rig = Rig::start().await?;
+	let bazarr = rig.bazarr(no_cache())?;
+
+	bazarr
+		.search_movie_subtitles(&search_permit("main", MOVIE_TARGET, 7), 7, "fra", far())
+		.await?;
+
+	assert_eq!(
+		rig.mock.writes()[0].query,
+		"radarrid=7&language=fra&forced=False&hi=False"
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_search_for_what_bazarr_does_not_know_is_its_404() -> TestResult {
+	let rig = Rig::start().await?;
+	let bazarr = rig.bazarr(no_cache())?;
+
+	let episode = bazarr
+		.search_episode_subtitles(
+			&search_permit("main", EPISODE_TARGET, 999),
+			1,
+			999,
+			"en",
+			far(),
+		)
+		.await;
+	let movie = bazarr
+		.search_movie_subtitles(&search_permit("main", MOVIE_TARGET, 999), 999, "en", far())
+		.await;
+
+	assert!(
+		matches!(episode, Err(Error::Status { code: 404, .. })),
+		"{episode:?}"
+	);
+	assert!(
+		matches!(movie, Err(Error::Status { code: 404, .. })),
+		"{movie:?}"
+	);
+	assert_eq!(rig.mock.writes().len(), 2);
 	Ok(())
 }

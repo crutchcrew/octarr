@@ -11,6 +11,8 @@ import {
 	HEALER,
 	HEALER_INCIDENTS,
 	mockBinary,
+	OUTCOME_PATHS,
+	OUTCOMES,
 	port,
 	SERVICES,
 } from './tests/e2e/apps'
@@ -150,6 +152,23 @@ const desiredMocks = {
 	port: DESIRED.ports.qbittorrent,
 } as const
 
+/** The healer outcomes spec's own mock apps, up before its engine. */
+const outcomeMocks = {
+	reuseExistingServer: false,
+	stdout: 'pipe',
+	stderr: 'pipe',
+	command: `"${mockBinary}" "${join(OUTCOMES.dir, 'mocks.json')}"`,
+	port: OUTCOMES.ports.seerr,
+} as const
+
+// The healer follows a request, prepares a merge and finds a transfer a pack replaced, reading
+// the transfers' files on disk through its path maps
+const outcomes = server(15, {
+	OCTARR_CONFIG_DIR: join(OUTCOMES.dir, 'config'),
+	...OUTCOMES.keys,
+	...OUTCOME_PATHS,
+})
+
 /** The mock apps, up before the engines that read them. */
 const mocks = {
 	reuseExistingServer: false,
@@ -219,6 +238,11 @@ export default defineConfig({
 			use: { ...devices['Desktop Chrome'], baseURL: healerIncidents.origin },
 		},
 		{
+			name: 'outcomes',
+			testMatch: 'healer-outcomes.spec.ts',
+			use: { ...devices['Desktop Chrome'], baseURL: outcomes.origin },
+		},
+		{
 			name: 'actions',
 			testMatch: 'actions.spec.ts',
 			use: { ...devices['Desktop Chrome'], baseURL: actions.origin },
@@ -265,5 +289,7 @@ export default defineConfig({
 		desiredMocks,
 		desired.webServer,
 		apps.webServer,
+		outcomeMocks,
+		outcomes.webServer,
 	],
 })

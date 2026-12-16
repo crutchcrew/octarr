@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use super::{Rig, SERVICE, session, token};
-use crate::actions::routes;
+use crate::actions::{ActionError, Actor, Authority, OutcomeKind, ServiceActions, routes};
 use crate::auth::{Role, Scope, Session, TokenGrant};
 use crate::db::testing::ok;
 
@@ -982,5 +982,200 @@ async fn a_removal_asked_about_still_takes_act_a2_from_a_token() {
 	assert_eq!(refused, StatusCode::FORBIDDEN);
 	assert_eq!(body["scope"], "act:a2");
 	assert_eq!(decisions.open.len(), 0);
+	assert_eq!(rig.app.executed(), 0);
+}
+
+#[tokio::test]
+async fn a_service_only_playbook_is_proposed_by_its_service_and_no_one_else() {
+	let rig = Rig::new().await;
+	// A list this large of what the playbook keeps track of would tell the owner, so a refusal
+	// that came after that check would leave a decision behind
+	rig.app.set_library(Some(1));
+
+	let (by_token, body) = call(
+		&rig,
+		"POST",
+		"/api/v1/core/actions",
+		&Who::Token(token(&[Scope::Read, Scope::ActA1, Scope::ActA2])),
+		Some(items("own", &["a"])),
+	)
+	.await;
+	let by_user = rig
+		.kernel
+		.propose_as(
+			SERVICE,
+			super::proposal("own", "a"),
+			Actor::user("owner"),
+			Authority::FULL,
+		)
+		.await;
+	let by_agent = rig
+		.kernel
+		.propose_as(
+			SERVICE,
+			super::proposal("own", "a"),
+			Actor::token("tok1", "helper"),
+			Authority::FULL,
+		)
+		.await;
+	let recorded = (
+		rig.count("SELECT count(*) FROM action_ledger").await,
+		rig.count("SELECT count(*) FROM decisions").await,
+	);
+	let by_service = ok(ServiceActions::new(SERVICE, rig.kernel.clone())
+		.propose(super::proposal("own", "a"))
+		.await);
+
+	assert_eq!(by_token, StatusCode::FORBIDDEN);
+	assert_eq!(body["code"], "service_only");
+	assert!(matches!(
+		by_user,
+		Err(ActionError::Forbidden("service_only", _))
+	));
+	assert!(matches!(
+		by_agent,
+		Err(ActionError::Forbidden("service_only", _))
+	));
+	assert_eq!(recorded, (0, 0));
+	assert_eq!(by_service.result, OutcomeKind::Succeeded);
+	assert_eq!(rig.app.executed(), 1);
+}
+
+#[tokio::test]
+async fn an_approval_given_in_person_is_never_a_tokens_nor_over_the_api() {
+	let rig = Rig::new().await;
+	let approving = Who::Token(token(&[Scope::Read, Scope::Approve]));
+	let approve = || Some(json!({ "choice": "approve" }));
+	let approved = rig.propose("personal", "a").await;
+	let denied = rig.propose("personal", "b").await;
+	let id = approved.decision_id.clone().unwrap_or_default();
+	let other = denied.decision_id.clone().unwrap_or_default();
+
+	let (_, view) = call(
+		&rig,
+		"GET",
+		&format!("/api/v1/core/decisions/{id}"),
+		&Who::Session(session(Role::Admin)),
+		None,
+	)
+	.await;
+	let (by_token, token_body) = call(
+		&rig,
+		"POST",
+		&format!("/api/v1/core/decisions/{id}/answer"),
+		&approving,
+		approve(),
+	)
+	.await;
+	let (by_admin_over_the_api, api_body) = call(
+		&rig,
+		"POST",
+		&format!("/api/v1/core/decisions/{id}/answer"),
+		&Who::Session(session(Role::Admin)),
+		approve(),
+	)
+	.await;
+	let (token_on_the_page, _) = call(
+		&rig,
+		"POST",
+		&format!("/internal/core/decisions/{id}/answer"),
+		&approving,
+		approve(),
+	)
+	.await;
+	let untouched = rig.app.executed();
+	let (on_the_page, page_body) = call(
+		&rig,
+		"POST",
+		&format!("/internal/core/decisions/{id}/answer"),
+		&Who::Session(session(Role::Admin)),
+		approve(),
+	)
+	.await;
+	let (deny_by_token, _) = call(
+		&rig,
+		"POST",
+		&format!("/api/v1/core/decisions/{other}/answer"),
+		&approving,
+		Some(json!({ "choice": "deny" })),
+	)
+	.await;
+
+	assert_eq!(view["choices"][0]["id"], "approve");
+	assert_eq!(view["choices"][0]["inPerson"], true);
+	assert_eq!(view["choices"][0]["destructive"], false);
+	assert_eq!(view["choices"][1]["inPerson"], false);
+	assert_eq!(by_token, StatusCode::FORBIDDEN);
+	assert_eq!(token_body["code"], "page_only");
+	assert_eq!(by_admin_over_the_api, StatusCode::FORBIDDEN);
+	assert_eq!(api_body["code"], "page_only");
+	assert_eq!(token_on_the_page, StatusCode::FORBIDDEN);
+	assert_eq!(untouched, 0);
+	// Nothing is destroyed, so no confirmation is asked: an answer given in person suffices
+	assert_eq!(on_the_page, StatusCode::OK);
+	assert_eq!(page_body["outcome"]["result"], "succeeded");
+	assert_eq!(deny_by_token, StatusCode::OK);
+	assert_eq!(rig.app.executed(), 1);
+}
+
+#[tokio::test]
+async fn an_approval_given_in_person_has_no_one_tap_link_and_no_standing_rule() {
+	let rig = Rig::new().await;
+	let outcome = ok(rig
+		.kernel
+		.propose(
+			SERVICE,
+			super::proposal("heed", "a").ask(crate::actions::DecisionDraft::default()),
+			Actor::playbook(),
+		)
+		.await);
+	let id = outcome.decision_id.clone().unwrap_or_default();
+
+	let (_, outbox) = call(
+		&rig,
+		"GET",
+		"/api/v1/core/decisions/notifications",
+		&Who::Session(session(Role::Admin)),
+		None,
+	)
+	.await;
+	let links = outbox["notifications"]
+		.as_array()
+		.into_iter()
+		.flatten()
+		.find(|notification| notification["decisionId"] == json!(id))
+		.map(|notification| notification["links"].clone());
+	let (_, view) = call(
+		&rig,
+		"GET",
+		&format!("/api/v1/core/decisions/{id}"),
+		&Who::Session(session(Role::Admin)),
+		None,
+	)
+	.await;
+	let (by_token, token_body) = call(
+		&rig,
+		"POST",
+		&format!("/api/v1/core/decisions/{id}/answer"),
+		&Who::Token(token(&[Scope::Read, Scope::Approve])),
+		Some(json!({ "choice": "approve" })),
+	)
+	.await;
+	let (always, always_body) = call(
+		&rig,
+		"POST",
+		&format!("/internal/core/decisions/{id}/answer"),
+		&Who::Session(session(Role::Admin)),
+		Some(json!({ "choice": "approve", "remember": "always" })),
+	)
+	.await;
+
+	assert_eq!(outcome.result, OutcomeKind::NeedsDecision);
+	assert_eq!(links, Some(json!([])));
+	assert_eq!(view["oneTapAllowed"], false);
+	assert_eq!(by_token, StatusCode::FORBIDDEN);
+	assert_eq!(token_body["code"], "page_only");
+	assert_eq!(always, StatusCode::FORBIDDEN);
+	assert_eq!(always_body["code"], "rule_refused");
 	assert_eq!(rig.app.executed(), 0);
 }

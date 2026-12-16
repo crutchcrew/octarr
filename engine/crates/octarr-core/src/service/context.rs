@@ -16,6 +16,7 @@ use crate::jobs::{Job, JobContext, JobError, JobSnapshot, JobsHandle, TriggerErr
 use crate::metrics::{Counter, Gauge, Histogram, RegisterError, Registry};
 
 use super::State;
+use super::verdicts::Verdicts;
 
 /// What the services run with now: the configured apps and every service's state, by the order
 /// the services were registered in. A reload builds a new one and swaps it in whole, so nothing
@@ -114,6 +115,7 @@ struct Inner {
 	jobs: ServiceJobs,
 	events: Events,
 	actions: ServiceActions,
+	verdicts: Verdicts,
 }
 
 impl fmt::Debug for Context {
@@ -140,6 +142,7 @@ impl Context {
 		jobs: Arc<OnceLock<JobsHandle>>,
 		events: Events,
 		actions: ServiceActions,
+		verdicts: Verdicts,
 	) -> Self {
 		Self {
 			inner: Arc::new(Inner {
@@ -152,6 +155,7 @@ impl Context {
 				jobs: ServiceJobs { id, jobs },
 				events,
 				actions,
+				verdicts,
 			}),
 		}
 	}
@@ -203,6 +207,13 @@ impl Context {
 	#[must_use]
 	pub fn actions(&self) -> &ServiceActions {
 		&self.inner.actions
+	}
+
+	/// The verdicts the services share on transfers: one that keeps them provides its own, one
+	/// that lists transfers reads them. Never another service's tables.
+	#[must_use]
+	pub fn verdicts(&self) -> &Verdicts {
+		&self.inner.verdicts
 	}
 
 	/// The service's own jobs, once the runner started.

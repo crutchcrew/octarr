@@ -1,9 +1,17 @@
-//! A mock Sonarr: the read side of API v3 that octarr's tentacle uses, and the few writes it
-//! makes, which change the state as the real app would.
+//! A mock Sonarr: the read side of API v3 that octarr's tentacle uses, and the writes it makes,
+//! which change the state as the real app would.
 //!
 //! The records are JSON values in Sonarr's own shape, so a test can bend one any way it likes:
-//! `series["status"] = json!("somethingNew")`. The functions below build records that hold every
+//! `series["status"] = json!("deleted")`. The functions below build records that hold every
 //! field the real app sends for them, with invented content.
+//!
+//! A `ManualImport` command imports at once: each file becomes an episode file of its series at
+//! the path it names, its episodes have a file, and the command answers as completed. The
+//! source is never moved or deleted, and every file the mock got is kept in
+//! [`SonarrState::imported`]. A `DELETE` of a series with `deleteFiles=false` takes the series
+//! and its episodes away and keeps the records of its files in
+//! [`SonarrState::left_on_disk`]; with `deleteFiles=true` the mock answers 400, so a test sees
+//! such a request in the log and nothing gone.
 
 use std::collections::HashMap;
 use std::io;
@@ -20,8 +28,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::arr::{
-	Settings, authorized, by_id, grab_release, moved, not_found, of_parent, page, releases_for,
-	remove_queue_row, settings_routes, start_command,
+	Settings, authorized, bad_request, by_id, grab_release, moved, not_found, of_parent, page,
+	releases_for, remove_queue_row, settings_routes, start_command,
 };
 pub use crate::arr::{command, download_client_config, indexer, indexer_config, release};
 use crate::server::{self, App, Fault, Mock, lock};
@@ -81,6 +89,12 @@ pub struct SonarrState {
 	pub indexer_config: Value,
 	/// The release profiles, as `ReleaseProfileResource` values.
 	pub release_profiles: Vec<Value>,
+	/// Every file a `ManualImport` command named, as the command sent it, with the command's
+	/// `importMode` added to each.
+	pub imported: Vec<Value>,
+	/// The episode files of the series a `DELETE` took away with `deleteFiles=false`: Sonarr
+	/// forgot them, and they are still on disk.
+	pub left_on_disk: Vec<Value>,
 	/// How far a paged list has been moved by [`Fault::ReorderPages`].
 	#[serde(skip)]
 	moved: usize,
@@ -427,7 +441,10 @@ pub async fn start_on(listen: SocketAddr, state: SonarrState) -> io::Result<Mock
 	let routes = settings_routes(Router::new())
 		.route("/api/v3/system/status", get(system_status))
 		.route("/api/v3/series", get(all_series))
-		.route("/api/v3/series/{id}", get(one_series).put(update_series))
+		.route(
+			"/api/v3/series/{id}",
+			get(one_series).put(update_series).delete(remove_series),
+		)
 		.route("/api/v3/episode", get(episodes))
 		.route("/api/v3/episodefile", get(episode_files))
 		.route("/api/v3/queue", get(queue))
@@ -641,10 +658,141 @@ async fn media_management_config(State(state): Shared) -> Json<Value> {
 	Json(lock(&state).media_management.clone())
 }
 
-/// Starts a command, as the real app does on this route. octarr's tentacle never calls it: it is
-/// here so that a write that should not have been sent has an effect a test can see.
+/// Starts a command, as the real app does on this route. A `ManualImport` runs at once; any
+/// other command is only queued, so that a write that should not have been sent has an effect a
+/// test can see.
 async fn start_command_route(State(state): Shared, Json(body): Json<Value>) -> Response {
-	start_command(&mut lock(&state).commands, &body)
+	let mut state = lock(&state);
+
+	if body["name"] != json!("ManualImport") {
+		return start_command(&mut state.commands, &body);
+	}
+
+	let Some(files) = body["files"].as_array() else {
+		return bad_request("Files must not be empty");
+	};
+
+	for file in files {
+		let mut kept = file.clone();
+
+		kept["importMode"] = body["importMode"].clone();
+		state.imported.push(kept);
+		state.import(file);
+	}
+
+	let id = state
+		.commands
+		.iter()
+		.filter_map(|command| command["id"].as_i64())
+		.max()
+		.unwrap_or(0)
+		+ 1;
+	let mut done = command(id, "ManualImport", "completed");
+
+	done["result"] = json!("successful");
+	done["trigger"] = json!("manual");
+	done["body"] = body;
+	state.commands.push(done.clone());
+
+	(StatusCode::CREATED, Json(done)).into_response()
+}
+
+impl SonarrState {
+	/// One file of a manual import: an episode file at its path, under its series, for each of
+	/// its episodes that belongs to that series. A file whose series Sonarr does not have, or
+	/// that names none of its episodes, imports nothing.
+	fn import(&mut self, file: &Value) {
+		let series_id = &file["seriesId"];
+		let Some(series) = self.series.iter().find(|series| series["id"] == *series_id) else {
+			return;
+		};
+		let path = file["path"].as_str().unwrap_or_default();
+		let folder = series["path"].as_str().unwrap_or_default();
+		let relative = path
+			.strip_prefix(folder)
+			.and_then(|rest| rest.strip_prefix('/'))
+			.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path))
+			.to_owned();
+		let wanted: &[Value] = file["episodeIds"].as_array().map_or(&[], Vec::as_slice);
+		let episodes: Vec<&mut Value> = self
+			.episodes
+			.iter_mut()
+			.filter(|episode| episode["seriesId"] == *series_id && wanted.contains(&episode["id"]))
+			.collect();
+
+		let Some(season) = episodes
+			.first()
+			.map(|episode| episode["seasonNumber"].clone())
+		else {
+			return;
+		};
+		let id = self
+			.episode_files
+			.iter()
+			.chain(&self.left_on_disk)
+			.filter_map(|record| record["id"].as_i64())
+			.max()
+			.unwrap_or(0)
+			+ 1;
+
+		for episode in episodes {
+			episode["hasFile"] = json!(true);
+			episode["episodeFileId"] = json!(id);
+		}
+
+		let mut record = episode_file(id, series_id.as_i64().unwrap_or(0), 0);
+
+		record["seasonNumber"] = season;
+		record["path"] = json!(path);
+		record["relativePath"] = json!(relative);
+
+		for field in ["quality", "languages", "releaseGroup"] {
+			if !file[field].is_null() {
+				record[field] = file[field].clone();
+			}
+		}
+
+		self.episode_files.push(record);
+	}
+}
+
+/// `DELETE /api/v3/series/{id}`. Sonarr reads a missing `deleteFiles` as `false`.
+async fn remove_series(
+	State(state): Shared,
+	Path(id): Path<i64>,
+	Query(params): Params,
+) -> Response {
+	if params
+		.get("deleteFiles")
+		.is_some_and(|value| value.eq_ignore_ascii_case("true"))
+	{
+		return bad_request("The mock never deletes files: a request that would was sent");
+	}
+
+	let mut state = lock(&state);
+	let state = &mut *state;
+	let Some(at) = state
+		.series
+		.iter()
+		.position(|series| series["id"] == json!(id))
+	else {
+		// The same answer as the read of a series it does not have
+		return by_id(&[], id);
+	};
+
+	state.series.remove(at);
+	state
+		.episodes
+		.retain(|episode| episode["seriesId"] != json!(id));
+
+	let (left, kept) = std::mem::take(&mut state.episode_files)
+		.into_iter()
+		.partition::<Vec<_>, _>(|file| file["seriesId"] == json!(id));
+
+	state.episode_files = kept;
+	state.left_on_disk.extend(left);
+
+	Json(json!({})).into_response()
 }
 
 async fn releases(State(state): Shared, Query(params): Params) -> Json<Value> {

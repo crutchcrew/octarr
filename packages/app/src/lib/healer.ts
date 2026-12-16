@@ -17,6 +17,34 @@ export function spoken(word: string): string {
 	return `${words.charAt(0).toUpperCase()}${words.slice(1)}`
 }
 
+/** Where a proposal of the healer stands, as the kernel has it now. */
+const proposalStates = new Map<string, string>([
+	['shadow', 'Recorded in shadow: nothing is sent while the playbook observes'],
+	['needs_decision', 'Waits for your decision'],
+	['approved', 'Approved, not carried out yet'],
+	['denied', 'Denied: nothing was changed'],
+	['expired', 'Expired unanswered: nothing was changed'],
+	['cancelled', 'Cancelled: nothing was changed'],
+	['pending', 'Approved, about to run'],
+	['executing', 'Running'],
+	['succeeded', 'Done'],
+	['already_done', 'Already done: nothing was sent'],
+	['failed', 'Failed'],
+	['blocked', 'Blocked before anything was sent'],
+	['refused', 'Refused before anything was sent'],
+	['undone', 'Done, then undone'],
+	['needs_reverify', 'Being checked again after a restart'],
+])
+
+/** Where a proposal stands, in words; `null` when nothing was proposed yet. */
+export function proposalState(word: string | null): string {
+	if (word === null) {
+		return 'Not proposed yet'
+	}
+
+	return proposalStates.get(word) ?? spoken(word)
+}
+
 /** How each answer of an app reads, and the badge it gets. */
 const reaches = new Map<string, Label>([
 	['up', { label: 'Answers', variant: 'success' }],

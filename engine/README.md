@@ -57,6 +57,22 @@ octarr dev config check   # check the settings for that
 octarr --version
 ```
 
+A few commands ask a running octarr over its API instead, with an API token. They read
+`OCTARR_URL` and `OCTARR_TOKEN` (or `--url` and `--token`), never the config directory, print a
+table, or the API's JSON with `--json`, and exit 0, or 2 to 5 for a usage error, no connection, a
+refused token or a 404 (`octarr --help` has the list):
+
+```sh
+octarr status             # services, apps and the healer's counts
+octarr incidents          # open incidents
+octarr decisions          # the decision inbox
+octarr actions --limit 20 # the action ledger
+octarr timeline           # requests on their way to playable
+octarr space              # what can be deleted, and why
+octarr explain tv:41      # why an item is where it is
+octarr completeness       # how much of what is wanted is there
+```
+
 The checks, from `engine/`:
 
 ```sh

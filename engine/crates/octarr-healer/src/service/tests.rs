@@ -20,7 +20,9 @@ use tower::ServiceExt as _;
 
 use super::*;
 
+mod outcomes;
 mod replay;
+mod transfers;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

@@ -1,4 +1,4 @@
-//! A mock Jellyfin: the reads octarr's tentacle uses.
+//! A mock Jellyfin: the reads octarr's tentacle uses, and the two writes it sends.
 //!
 //! The records are JSON values in Jellyfin's own shape, so a test can bend one any way it likes:
 //! `item["Type"] = json!("Hologram")`. The functions below build records that hold the fields the
@@ -8,8 +8,13 @@
 //! `Authorization` header in the `MediaBrowser` scheme, and sends an item's path, provider ids,
 //! streams, date and parent only to a request that names them in `fields`. A library is its own
 //! item: what is in it is every item whose chain of `ParentId` leads to it.
+//!
+//! The writes change the state as far as a test can read it back: an item [hidden](JellyfinState::hide)
+//! under a path is listed again once `/Library/Media/Updated` names that path, and an item whose
+//! primary image was [dropped](JellyfinState::drop_primary_image) gets it back from a refresh of
+//! its images. Nothing else of an item changes.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::net::SocketAddr;
 use std::ops::Deref;
@@ -62,6 +67,12 @@ pub struct JellyfinState {
 	/// Leaves `TotalRecordCount` out of every page of items, as a server that does not count
 	/// them does.
 	pub no_total_record_count: bool,
+	/// Items Jellyfin has not found yet: on disk, but not listed until a media update names a
+	/// path they are at or under. [`JellyfinState::hide`] puts them here.
+	pub hidden: Vec<Value>,
+	/// The tag of each primary image [`JellyfinState::drop_primary_image`] took away, by the
+	/// item's id, for a refresh of the images to bring back.
+	pub dropped_images: BTreeMap<String, String>,
 	/// How far the item list has been moved by [`Fault::ReorderPages`].
 	#[serde(skip)]
 	moved: usize,
@@ -140,6 +151,45 @@ impl JellyfinState {
 }
 
 impl JellyfinState {
+	/// Takes every item at or under `path` out of the listing, as files Jellyfin has not scanned
+	/// yet. A `POST /Library/Media/Updated` that names `path`, or a folder above it, lists them
+	/// again. Returns how many it took.
+	pub fn hide(&mut self, path: &str) -> usize {
+		let (hidden, kept) = std::mem::take(&mut self.items)
+			.into_iter()
+			.partition::<Vec<_>, _>(|item| item_is_under(item, path));
+		let count = hidden.len();
+
+		self.items = kept;
+		self.hidden.extend(hidden);
+
+		count
+	}
+
+	/// Takes the primary image of the item `id` away, as when its file on disk was lost. A
+	/// `POST /Items/{id}/Refresh` with `imageRefreshMode=FullRefresh` brings it back. Returns
+	/// whether the item had one.
+	pub fn drop_primary_image(&mut self, id: &str) -> bool {
+		let Some(item) = self
+			.items
+			.iter_mut()
+			.find(|item| item["Id"].as_str() == Some(id))
+		else {
+			return false;
+		};
+		let Some(tag) = item["ImageTags"]
+			.as_object_mut()
+			.and_then(|tags| tags.remove("Primary"))
+		else {
+			return false;
+		};
+
+		self.dropped_images
+			.insert(id.to_owned(), tag.as_str().unwrap_or_default().to_owned());
+
+		true
+	}
+
 	/// Whether `id` is the id of a library or of an item.
 	fn has(&self, id: &str) -> bool {
 		let libraries = self.virtual_folders.iter().map(|folder| &folder["ItemId"]);
@@ -149,6 +199,18 @@ impl JellyfinState {
 			.chain(items)
 			.any(|other| other.as_str() == Some(id))
 	}
+}
+
+/// Whether the file or folder of `item` is `path` or under it.
+fn item_is_under(item: &Value, path: &str) -> bool {
+	let path = path.trim_end_matches('/');
+
+	item["Path"].as_str().is_some_and(|own| {
+		own == path
+			|| own
+				.strip_prefix(path)
+				.is_some_and(|rest| rest.starts_with('/'))
+	})
 }
 
 /// An id as Jellyfin writes one: 32 hex digits.
@@ -371,6 +433,17 @@ fn item(id: &str, parent_id: &str, name: &str, kind: &str) -> Value {
 	})
 }
 
+/// `record` with a primary image, whose tag is made from its id as Jellyfin makes one from the
+/// image's file.
+fn with_image(mut record: Value) -> Value {
+	let order =
+		u64::from_str_radix(record["Id"].as_str().unwrap_or_default(), 16).unwrap_or_default();
+
+	record["ImageTags"] = json!({ "Primary": format!("{:032x}", order ^ 0x1a2b_3c4d) });
+
+	record
+}
+
 /// `record` as a file: a container, a running time and three streams, one of each kind.
 fn with_file(mut record: Value, path: &str) -> Value {
 	record["Path"] = json!(path);
@@ -404,7 +477,7 @@ pub fn folder(id: &str, parent_id: &str, path: &str) -> Value {
 #[must_use]
 pub fn movie(id: &str, parent_id: &str, name: &str, tmdb_id: i64) -> Value {
 	let mut movie = with_file(
-		item(id, parent_id, name, "Movie"),
+		with_image(item(id, parent_id, name, "Movie")),
 		&format!("/media/movies/{name} (2029)/{name} (2029).mkv"),
 	);
 
@@ -421,7 +494,7 @@ pub fn movie(id: &str, parent_id: &str, name: &str, tmdb_id: i64) -> Value {
 /// A show, known at TMDB and TVDB.
 #[must_use]
 pub fn series(id: &str, parent_id: &str, name: &str, tmdb_id: i64) -> Value {
-	let mut series = item(id, parent_id, name, "Series");
+	let mut series = with_image(item(id, parent_id, name, "Series"));
 
 	series["Path"] = json!(format!("/media/shows/{name}"));
 	series["ProviderIds"] = json!({
@@ -458,7 +531,12 @@ pub fn episode(id: &str, season: &Value, number: i64) -> Value {
 	let season_number = season["IndexNumber"].as_i64().unwrap_or_default();
 	let show = season["SeriesName"].as_str().unwrap_or_default();
 	let mut episode = with_file(
-		item(id, parent, &format!("Example Episode {number}"), "Episode"),
+		with_image(item(
+			id,
+			parent,
+			&format!("Example Episode {number}"),
+			"Episode",
+		)),
 		&format!(
 			"{}/{show} - S{season_number:02}E{number:02}.mkv",
 			season["Path"].as_str().unwrap_or_default()
@@ -518,6 +596,8 @@ pub async fn start_on(listen: SocketAddr, state: JellyfinState) -> io::Result<Mo
 			post(set_library_options),
 		)
 		.route("/Items", get(items))
+		.route("/Library/Media/Updated", post(media_updated))
+		.route("/Items/{id}/Refresh", post(refresh_item))
 		.fallback(not_found)
 		.with_state(Arc::clone(&state));
 	let app = App {
@@ -778,19 +858,12 @@ async fn items(State(state): Shared, Query(params): Params, fault: Injected) -> 
 		records.rotate_left(state.moved % total);
 	}
 
+	let images = (param("enableImages") != Some("false")).then(|| list("enableImageTypes"));
 	let page: Vec<Value> = records
 		.into_iter()
 		.skip(number("startIndex", 0))
 		.take(number("limit", NO_LIMIT))
-		.map(|mut item| {
-			for field in ASKED_FIELDS {
-				if !fields.contains(&field) {
-					remove(&mut item, field);
-				}
-			}
-
-			item
-		})
+		.map(|item| asked_of(item, &fields, images.as_deref()))
 		.collect();
 
 	let mut answer = json!({
@@ -865,6 +938,90 @@ async fn set_library_options(State(state): Shared, Json(body): Json<Value>) -> R
 		}
 		None => StatusCode::NOT_FOUND.into_response(),
 	}
+}
+
+/// `item` with the fields a request did not ask for taken out. `images` is `None` when the
+/// request asked for no images, or the types it asked for, all of them when it named none: the
+/// real app fills the tags only when images are asked for, and then only of those types.
+fn asked_of(mut item: Value, fields: &[&str], images: Option<&[&str]>) -> Value {
+	for field in ASKED_FIELDS {
+		if !fields.contains(&field) {
+			remove(&mut item, field);
+		}
+	}
+
+	match images {
+		None => remove(&mut item, "ImageTags"),
+		Some(types) if !types.is_empty() => {
+			if let Some(tags) = item["ImageTags"].as_object_mut() {
+				tags.retain(|kind, _| types.contains(&kind.as_str()));
+			}
+		}
+		Some(_) => {}
+	}
+
+	item
+}
+
+/// `POST /Library/Media/Updated`: every hidden item at or under a path it names is listed
+/// again. The real app answers 204 before it scans, and 400 for a body it can't read.
+async fn media_updated(State(state): Shared, body: Option<Json<Value>>) -> Response {
+	let Some(Json(body)) = body else {
+		return StatusCode::BAD_REQUEST.into_response();
+	};
+	let Some(updates) = body["Updates"].as_array() else {
+		return StatusCode::BAD_REQUEST.into_response();
+	};
+	let paths: Vec<&str> = updates
+		.iter()
+		.filter_map(|update| update["Path"].as_str())
+		.filter(|path| !path.is_empty())
+		.collect();
+	let mut state = lock(&state);
+	let (found, still) = std::mem::take(&mut state.hidden)
+		.into_iter()
+		.partition::<Vec<_>, _>(|item| paths.iter().any(|path| item_is_under(item, path)));
+
+	state.hidden = still;
+	state.items.extend(found);
+
+	StatusCode::NO_CONTENT.into_response()
+}
+
+/// `POST /Items/{id}/Refresh`: a refresh of the images brings back a primary image that was
+/// dropped. Nothing else of the item changes. The real app answers 204, and 404 for an item it
+/// does not have.
+async fn refresh_item(
+	State(state): Shared,
+	Path(raw): Path<String>,
+	Query(params): Params,
+) -> Response {
+	let id = match guid(&raw) {
+		Ok(id) => id,
+		Err(refusal) => return refusal,
+	};
+	let mut state = lock(&state);
+	let state = &mut *state;
+
+	let Some(item) = state
+		.items
+		.iter_mut()
+		.find(|item| item["Id"].as_str() == Some(id.as_str()))
+	else {
+		return StatusCode::NOT_FOUND.into_response();
+	};
+
+	if params.get("imageRefreshMode").map(String::as_str) == Some("FullRefresh")
+		&& let Some(tag) = state.dropped_images.remove(&id)
+	{
+		if !item["ImageTags"].is_object() {
+			item["ImageTags"] = json!({});
+		}
+
+		item["ImageTags"]["Primary"] = json!(tag);
+	}
+
+	StatusCode::NO_CONTENT.into_response()
 }
 
 #[cfg(test)]

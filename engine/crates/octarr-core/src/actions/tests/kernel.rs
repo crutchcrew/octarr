@@ -652,13 +652,25 @@ async fn the_settings_show_the_budgets_and_the_playbooks() {
 		Some((10, 1))
 	);
 	assert_eq!(settings.attempts, 3);
-	assert_eq!(settings.playbooks.len(), 11);
+	assert_eq!(settings.playbooks.len(), 15);
 	assert!(
 		settings
 			.playbooks
 			.iter()
 			.any(|playbook| playbook.playbook == "remove" && playbook.destructive)
 	);
+	assert!(settings.playbooks.iter().any(|playbook| {
+		playbook.playbook == "own" && playbook.service_only && !playbook.in_person
+	}));
+	assert!(settings.playbooks.iter().any(|playbook| {
+		playbook.playbook == "personal" && playbook.in_person && !playbook.service_only
+	}));
+	// A playbook that starts in observe shows the mode it follows, not the global one
+	assert!(settings.playbooks.iter().any(|playbook| {
+		playbook.playbook == "fresh"
+			&& playbook.mode == PlaybookMode::Observe
+			&& playbook.own.is_none()
+	}));
 }
 
 #[tokio::test]
@@ -748,6 +760,23 @@ async fn assist_runs_a1_and_asks_for_a2_and_auto_runs_both() {
 	assert_eq!(auto_a3.result, OutcomeKind::NeedsDecision);
 	assert_eq!(narrowed.result, OutcomeKind::NeedsDecision);
 	assert_eq!(rig.app.executed(), 2);
+}
+
+#[tokio::test]
+async fn a_new_playbook_observes_until_the_owner_gives_it_a_mode_of_its_own() {
+	let rig = Rig::new().await;
+	let owner = Actor::user("owner");
+
+	let before = rig.propose("fresh", "a").await;
+	ok(rig
+		.kernel
+		.set_playbook_mode(SERVICE, Some("fresh"), Some(PlaybookMode::Auto), &owner)
+		.await);
+	let after = rig.propose("fresh", "b").await;
+
+	assert_eq!(before.result, OutcomeKind::Shadow);
+	assert_eq!(after.result, OutcomeKind::Succeeded);
+	assert_eq!(rig.app.executed(), 1);
 }
 
 #[tokio::test]
@@ -1286,9 +1315,18 @@ async fn a_list_is_checked_as_it_would_be_proposed_and_nothing_is_written() {
 		.map(|n| proposal("fix", &format!("other{n}")))
 		.collect();
 
-	let too_much = err(rig.kernel.check_each(SERVICE, &over).await);
-	let too_long = err(rig.kernel.check_each(SERVICE, &long).await);
-	ok(rig.kernel.check_each(SERVICE, &fewer).await);
+	let too_much = err(rig
+		.kernel
+		.check_each(SERVICE, &over, &Actor::playbook())
+		.await);
+	let too_long = err(rig
+		.kernel
+		.check_each(SERVICE, &long, &Actor::playbook())
+		.await);
+	ok(rig
+		.kernel
+		.check_each(SERVICE, &fewer, &Actor::playbook())
+		.await);
 	let written = rig
 		.count("SELECT (SELECT count(*) FROM action_ledger) + (SELECT count(*) FROM decisions)")
 		.await;

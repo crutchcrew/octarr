@@ -7,11 +7,13 @@ import { Progress } from '@octarr/ui/progress'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@octarr/ui/table'
 import { Time } from '@octarr/ui/time'
 
+import { verdictsById, verdictsOf } from '#/lib/verdicts'
 import type { FileWant, TrackerState, TransferAnswer } from '#/server/engine/api/downloads-transfer'
 import type { Answer } from '#/server/engine/client'
 
 import ClientPanel from './client-panel.astro'
 import { STATES, formatBytes, formatEta, formatPercent, formatRate, formatRatio } from './format'
+import TransferVerdicts from './transfer-verdicts.astro'
 
 interface Props {
 	/* The transfer with everything its client knows, or why there is none. */
@@ -25,6 +27,9 @@ interface Props {
 const { answer, gone = false, busy = false } = Astro.props
 
 const data = answer.ok ? answer.data : undefined
+
+// The answer is about this one transfer, but a verdict still has to name it to be shown here
+const verdicts = data ? verdictsOf(verdictsById(data.verdicts), data.transfer.id) : []
 
 const wants: Record<FileWant, string> = {
 	skip: 'Skipped',
@@ -96,6 +101,14 @@ function yesNo(value: boolean | null): string {
 					<Time datetime={data.fetchedAt} />.
 				</p>
 			</div>
+			{verdicts.length > 0 && (
+				<section aria-labelledby="verdicts" class="flex flex-col gap-3" data-verdicts>
+					<h2 id="verdicts" class="text-lg font-semibold">
+						What octarr makes of it
+					</h2>
+					<TransferVerdicts verdicts={verdicts} />
+				</section>
+			)}
 			<Card class="p-5">
 				<dl class="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3" data-facts>
 					<div class="flex flex-col">

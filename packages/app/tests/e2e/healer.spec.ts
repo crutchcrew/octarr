@@ -67,6 +67,9 @@ test.describe('healer', () => {
 			'Library',
 			'Queue',
 			'Why missing?',
+			'Requests',
+			'Merges',
+			'Space',
 			'Aliases',
 			'Settings',
 		])

@@ -138,6 +138,12 @@ pub struct Series {
 	/// The language it was made in, as the app names it.
 	#[serde(default)]
 	pub original_language: Option<OriginalLanguage>,
+	/// Its id at TMDB, zero when Sonarr has none.
+	#[serde(default)]
+	pub tmdb_id: i64,
+	/// Its id at IMDb, when Sonarr has one.
+	#[serde(default, deserialize_with = "or_default")]
+	pub imdb_id: Option<String>,
 	/// Its folder on disk.
 	#[serde(default)]
 	pub path: Option<String>,

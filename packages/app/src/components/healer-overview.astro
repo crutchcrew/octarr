@@ -128,7 +128,11 @@ const numbers = overview.ok
 						</TableHeader>
 						<TableBody>
 							{overview.data.incidents.map((incident) => (
-								<TableRow data-incident={incident.cause}>
+								<TableRow
+									id={`incident-${incident.key}`}
+									class="scroll-mt-4 target:bg-accent/8"
+									data-incident={incident.cause}
+								>
 									<TableHead scope="row">
 										<a
 											href={incidentHref(incident.id)}

@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { layOutFiles, outcomeMocks, outcomePaths } from './outcomes'
+
 /** The suite's first port; every engine and mock takes one at an offset from it. */
 export const port = env.E2E_PORT ?? '4500'
 
@@ -221,4 +223,57 @@ if (DOWNLOADS.dir === '') {
 			transmissionApp('spare', `http://127.0.0.1:${ports.spare}`),
 		].join('\n'),
 	)
+}
+
+/**
+ * What the healer outcomes spec's engine reads: a Sonarr, a qBittorrent and a request app of its
+ * own, serving the invented library of `outcomes.ts`, and the files of its transfers on disk.
+ */
+const outcomesDir = env.E2E_OUTCOMES_DIR ?? ''
+
+export const OUTCOMES = {
+	dir: outcomesDir === '' ? mkdtempSync(join(tmpdir(), 'octarr-e2e-outcomes-')) : outcomesDir,
+	keys: {
+		SONARR_API_KEY: 'e2e-outcomes-sonarr-key-4e8b',
+		QBITTORRENT_API_KEY: 'e2e-outcomes-qbittorrent-key-1d6f',
+		SEERR_API_KEY: 'e2e-outcomes-seerr-key-8a2c',
+	},
+	ports: { sonarr: Number(port) + 63, qbittorrent: Number(port) + 64, seerr: Number(port) + 65 },
+}
+
+/** The healer's path maps, to the files under the outcomes spec's directory. */
+export const OUTCOME_PATHS = outcomePaths(join(OUTCOMES.dir, 'files'))
+
+if (outcomesDir === '') {
+	env.E2E_OUTCOMES_DIR = OUTCOMES.dir
+
+	const { ports, keys } = OUTCOMES
+
+	const state = outcomeMocks()
+
+	const mocks = {
+		sonarr: {
+			listen: `127.0.0.1:${ports.sonarr}`,
+			apiKey: keys.SONARR_API_KEY,
+			state: state.sonarr,
+		},
+		qbittorrent: {
+			listen: `127.0.0.1:${ports.qbittorrent}`,
+			apiKey: keys.QBITTORRENT_API_KEY,
+			state: state.qbittorrent,
+		},
+		seerr: { listen: `127.0.0.1:${ports.seerr}`, apiKey: keys.SEERR_API_KEY, state: state.seerr },
+	}
+
+	mkdirSync(join(OUTCOMES.dir, 'config'))
+	writeFileSync(join(OUTCOMES.dir, 'mocks.json'), JSON.stringify(mocks))
+	writeFileSync(
+		join(OUTCOMES.dir, 'config', 'apps.toml'),
+		[
+			declared('sonarr', `http://127.0.0.1:${ports.sonarr}`, 'SONARR_API_KEY'),
+			declared('qbittorrent', `http://127.0.0.1:${ports.qbittorrent}`, 'QBITTORRENT_API_KEY'),
+			declared('seerr', `http://127.0.0.1:${ports.seerr}`, 'SEERR_API_KEY'),
+		].join('\n'),
+	)
+	layOutFiles(join(OUTCOMES.dir, 'files'))
 }

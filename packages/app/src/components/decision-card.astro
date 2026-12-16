@@ -46,7 +46,8 @@ function rule(executes: boolean): { value: 'always' | 'never'; label: string } |
 ---
 
 <Card
-	class="flex flex-col gap-3"
+	id={`decision-${decision.id}`}
+	class="flex scroll-mt-4 flex-col gap-3 target:ring-2 target:ring-accent"
 	data-decision={decision.id}
 	data-decision-status={decision.status}
 >
