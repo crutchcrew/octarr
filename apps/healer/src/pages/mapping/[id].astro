@@ -1,0 +1,223 @@
+---
+import type { MappingView } from '@octarr/core/api/healer-mapping'
+import App from '@octarr/core/layouts/app'
+import { signedOut } from '@octarr/core/lib/fragment'
+import { outcomeMessage } from '@octarr/core/server/actions'
+import { Alert } from '@octarr/ui/alert'
+import { Button, ButtonLink } from '@octarr/ui/button'
+import { Card } from '@octarr/ui/card'
+import { MappingTable } from '@octarr/ui/mapping-table'
+import { Time } from '@octarr/ui/time'
+
+import {
+	FIELD,
+	FINGERPRINT,
+	fileOf,
+	problemMessage,
+	replacesAny,
+	submissionOf,
+	targetOf,
+	withChoices,
+} from '#/lib/mapping'
+import { healerApi } from '#/server/api'
+
+// One review of how a download's files map to episodes. Approving sends the mapping to the
+// healer, which checks it against the arr as it is now, keeps it, and answers the decision that
+// runs the import, in one step: the decision is approved nowhere else, and the action kernel
+// imports exactly what was kept, under every guard. Without scripts the form posts as it is, and
+// the engine refuses a mapping that gives one episode two files.
+const api = healerApi()
+
+const id = Astro.params.id ?? ''
+
+const admin = Astro.locals.user?.role === 'admin'
+
+type Posted =
+	| { kind: 'done'; message: string }
+	| { kind: 'signed_out' }
+	| { kind: 'refused'; status: number; message: string }
+	| { kind: 'problems'; problems: string[]; view: MappingView }
+
+/** Sends the mapping a post sent; the healer answers the decision that imports it. */
+async function submit(request: Request): Promise<Posted> {
+	if (!admin) {
+		return { kind: 'refused', status: 403, message: 'Only an admin approves a mapping.' }
+	}
+
+	const current = await api.mapping(request, id)
+
+	if (!current.ok) {
+		return current.status === 401
+			? { kind: 'signed_out' }
+			: { kind: 'refused', status: current.status, message: current.message }
+	}
+
+	const submission = submissionOf(await request.formData(), current.data)
+	const taken = await api.submitMapping(request, id, submission)
+
+	if (!taken.ok) {
+		return { kind: 'refused', status: taken.status, message: taken.message }
+	}
+
+	if (!taken.data.approved) {
+		return {
+			kind: 'problems',
+			problems:
+				taken.data.problems.length > 0
+					? taken.data.problems.map((problem) => problemMessage(problem, current.data))
+					: ['The mapping was not taken.'],
+			view: withChoices(current.data, submission),
+		}
+	}
+
+	return {
+		kind: 'done',
+		message: taken.data.outcome === null ? 'Answered.' : outcomeMessage(taken.data.outcome),
+	}
+}
+
+let problems: string[] = []
+
+let error: string | null = null
+
+let shown: MappingView | null = null
+
+if (Astro.request.method === 'POST') {
+	const posted = await submit(Astro.request)
+
+	if (posted.kind === 'signed_out') {
+		// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+		return signedOut(Astro.request)
+	}
+
+	if (posted.kind === 'done') {
+		// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+		return Astro.redirect(
+			`/healer/mapping/${encodeURIComponent(id)}?${new URLSearchParams({ done: posted.message })}`,
+			303,
+		)
+	}
+
+	if (posted.kind === 'problems') {
+		;({ problems } = posted)
+		shown = posted.view
+		Astro.response.status = 409
+	} else {
+		error = posted.message
+		Astro.response.status = posted.status
+	}
+}
+
+const loaded = await api.mapping(Astro.request, id)
+
+if (!loaded.ok && loaded.status === 401) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return signedOut(Astro.request)
+}
+
+if (!loaded.ok && Astro.request.method !== 'POST') {
+	Astro.response.status = loaded.status
+}
+
+const view = shown ?? (loaded.ok ? loaded.data : null)
+
+const done = Astro.url.searchParams.get('done')
+
+const files = view?.files.map(fileOf) ?? []
+
+const targets = view?.targets.map(targetOf) ?? []
+---
+
+<App title="Mapping · Healer">
+	<div class="flex flex-col gap-1">
+		<h1 class="text-2xl font-semibold tracking-tight">Review the mapping</h1>
+		<p class="text-sm text-muted-foreground">
+			Which episode each file of the download becomes. Nothing is imported until you approve, and a
+			file is never given an episode another file has.
+		</p>
+		<p class="flex gap-3 text-sm">
+			<a href="/decisions" class="text-accent hover:underline">
+				Decisions
+			</a>
+			<a href="/healer/" class="text-accent hover:underline">
+				Healer
+			</a>
+		</p>
+	</div>
+	{done !== null && (
+		<Alert variant="success" title="Mapping approved" data-mapping-done>
+			{done}
+		</Alert>
+	)}
+	{error !== null && (
+		<Alert variant="destructive" title="The mapping was not approved">
+			{error}
+		</Alert>
+	)}
+	{problems.length > 0 && (
+		<Alert variant="destructive" title="The mapping was not approved" data-mapping-problems>
+			<ul class="list-inside list-disc">
+				{problems.map((problem) => (
+					<li class="break-all">{problem}</li>
+				))}
+			</ul>
+		</Alert>
+	)}
+	{view === null ? (
+		!loaded.ok && (
+			<Card class="flex flex-col gap-2">
+				<p class="text-sm">
+					{loaded.status === 404 ? 'There is no review with this id.' : loaded.message}
+				</p>
+				<ButtonLink href="/decisions" variant="outline" size="sm" class="self-start">
+					Back to Decisions
+				</ButtonLink>
+			</Card>
+		)
+	) : (
+		<Card class="flex flex-col gap-4" data-review={view.id} data-review-status={view.status}>
+			<div class="flex flex-col gap-1">
+				<h2 class="font-medium break-all">{view.release}</h2>
+				<p class="text-xs text-muted-foreground">
+					Found <Time datetime={view.createdAt} />.
+				</p>
+			</div>
+			{view.answerable ? (
+				<form method="post" id="mapping-form" class="flex flex-col gap-4">
+					<input type="hidden" name={FINGERPRINT} value={view.fingerprint} />
+					<MappingTable
+						caption={`Files of ${view.release} → episodes`}
+						{files}
+						{targets}
+						name={FIELD}
+						approve="mapping-approve"
+					/>
+					{replacesAny(view) && (
+						<Alert variant="warning">
+							An episode marked “replaces its file” has a file in the library. Mapping a file to it
+							replaces that file, and octarr can't bring it back.
+						</Alert>
+					)}
+					{admin ? (
+						<div class="flex flex-wrap items-center gap-3">
+							<Button type="submit" id="mapping-approve">
+								Approve and import
+							</Button>
+							<span class="text-xs text-muted-foreground">
+								Files left out stay in the download, and the download keeps seeding.
+							</span>
+						</div>
+					) : (
+						<p class="text-sm text-muted-foreground">Only an admin approves a mapping.</p>
+					)}
+				</form>
+			) : (
+				<p class="text-sm" data-review-closed>
+					{view.status === 'approved'
+						? 'This mapping was approved. The import runs through its decision.'
+						: 'This review is closed: the download changed, or the import was answered.'}
+				</p>
+			)}
+		</Card>
+	)}
+</App>

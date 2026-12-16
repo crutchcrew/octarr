@@ -1,0 +1,145 @@
+---
+import type { QueueAnswer } from '@octarr/core/api/healer-queue'
+import type { Answer } from '@octarr/core/server/engine/transport'
+import { Alert } from '@octarr/ui/alert'
+import { Badge } from '@octarr/ui/badge'
+import { EmptyState } from '@octarr/ui/empty-state'
+import {
+	Table,
+	TableBody,
+	TableCaption,
+	TableCell,
+	TableHead,
+	TableHeader,
+	TableRow,
+} from '@octarr/ui/table'
+import { Time } from '@octarr/ui/time'
+
+import { link, permille, spoken } from '#/lib/healer'
+
+interface Props {
+	/* Every queue row and the transfers no row is joined to. */
+	queue: Answer<QueueAnswer>
+}
+
+const { queue } = Astro.props
+---
+
+<div class="flex flex-col gap-6" data-healer-queue>
+	{!queue.ok && (
+		<Alert variant="destructive" title="The healer didn't answer">
+			{queue.message}
+		</Alert>
+	)}
+	{queue.ok && queue.data.observedAt === null && (
+		<EmptyState
+			title="No pass yet"
+			description="The healer reads the queues a minute or so after octarr starts, then every minute."
+			class="rounded-2xl border border-dashed border-border"
+		/>
+	)}
+	{queue.ok && queue.data.observedAt !== null && (
+		<>
+			{queue.data.staleSince !== null && (
+				<Alert variant="warning" title="A queue could not be read in full" data-queue-stale>
+					Since <Time datetime={queue.data.staleSince} />, its rows are from the last read that went
+					through.
+				</Alert>
+			)}
+			<p class="text-sm text-muted-foreground">
+				Read <Time datetime={queue.data.observedAt} />. Each row of Sonarr's and Radarr's queues is
+				joined to its download, or says why it has none. A ghost is a row whose download no client
+				lists any more.
+			</p>
+			{queue.data.rows.length === 0 ? (
+				<p class="text-sm">The queues are empty.</p>
+			) : (
+				<Table label="Queue rows">
+					<TableCaption>
+						<span class="tabular-nums">{queue.data.rows.length}</span> rows in the queues.
+					</TableCaption>
+					<TableHeader>
+						<TableRow>
+							<TableHead>Release</TableHead>
+							<TableHead>For</TableHead>
+							<TableHead>App says</TableHead>
+							<TableHead>Download</TableHead>
+							<TableHead>Cause</TableHead>
+						</TableRow>
+					</TableHeader>
+					<TableBody>
+						{queue.data.rows.map((row) => (
+							<TableRow data-queue-row={`${row.app}:${row.id}`} data-link={row.link}>
+								<TableHead scope="row" class="max-w-64 break-words">
+									{row.title ?? 'Untitled'}
+									<span class="block text-xs text-muted-foreground">{row.app}</span>
+								</TableHead>
+								<TableCell>
+									{row.unknownSeries ? (
+										<Badge variant="warning">Not in the library</Badge>
+									) : (
+										row.item
+									)}
+								</TableCell>
+								<TableCell class="text-muted-foreground">
+									{spoken(row.trackedState)}
+									{row.messages.length > 0 && (
+										<span class="block text-xs">{row.messages.join(' ')}</span>
+									)}
+								</TableCell>
+								<TableCell>
+									<Badge variant={link(row.link).variant}>{link(row.link).label}</Badge>
+									{row.transfer !== null && (
+										<span class="block text-xs text-muted-foreground">
+											{spoken(row.transfer.state)}, {permille(row.transfer.progress)} on{' '}
+											{row.transfer.client}
+										</span>
+									)}
+								</TableCell>
+								<TableCell class="text-muted-foreground">
+									{row.cause === null ? (
+										'—'
+									) : (
+										<>
+											<span class="font-mono text-xs">{row.cause}</span> {row.causeTitle}
+										</>
+									)}
+								</TableCell>
+							</TableRow>
+						))}
+					</TableBody>
+				</Table>
+			)}
+
+			{queue.data.transfers.length > 0 && (
+				<section aria-labelledby="loose" class="flex flex-col gap-3">
+					<h2 id="loose" class="text-lg font-semibold">
+						Downloads no row claims
+					</h2>
+					<Table label="Downloads no queue row claims">
+						<TableHeader>
+							<TableRow>
+								<TableHead>Download</TableHead>
+								<TableHead>Client</TableHead>
+								<TableHead>State</TableHead>
+								<TableHead class="text-end">Done</TableHead>
+							</TableRow>
+						</TableHeader>
+						<TableBody>
+							{queue.data.transfers.map((transfer) => (
+								<TableRow>
+									<TableHead scope="row" class="max-w-64 break-words">
+										{transfer.name}
+									</TableHead>
+									<TableCell class="text-muted-foreground">{transfer.client}</TableCell>
+									<TableCell>{spoken(transfer.state)}</TableCell>
+									<TableCell class="text-end tabular-nums">{permille(transfer.progress)}</TableCell>
+								</TableRow>
+							))}
+						</TableBody>
+					</Table>
+				</section>
+			)}
+		</>
+	)}
+</div>

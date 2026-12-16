@@ -156,8 +156,8 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          jq --arg v "$VERSION" '.version = $v' packages/app/package.json > packages/app/package.json.tmp
-          mv packages/app/package.json.tmp packages/app/package.json
+          jq --arg v "$VERSION" '.version = $v' apps/host/package.json > apps/host/package.json.tmp
+          mv apps/host/package.json.tmp apps/host/package.json
 
       - name: Set up QEMU (for multi-arch builds)
         uses: docker/setup-qemu-action@v4

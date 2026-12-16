@@ -1,0 +1,182 @@
+---
+import App from '@octarr/core/layouts/app'
+import { field } from '@octarr/core/lib/form'
+import { signedOut } from '@octarr/core/lib/fragment'
+import { Alert } from '@octarr/ui/alert'
+import { Badge } from '@octarr/ui/badge'
+import { Button } from '@octarr/ui/button'
+import { Card } from '@octarr/ui/card'
+import { EmptyState } from '@octarr/ui/empty-state'
+import { Field, FieldLabel } from '@octarr/ui/field'
+import { Input } from '@octarr/ui/input'
+import { Select } from '@octarr/ui/select'
+import {
+	Table,
+	TableBody,
+	TableCaption,
+	TableCell,
+	TableHead,
+	TableHeader,
+	TableRow,
+} from '@octarr/ui/table'
+import { Time } from '@octarr/ui/time'
+
+import { aliasOf, epoch } from '#/lib/desired'
+import { healerApi } from '#/server/api'
+
+import HealerNav from '#/components/healer-nav.astro'
+
+// Other titles a series goes by: a release named by one of them is screened as that series
+const api = healerApi()
+
+const admin = Astro.locals.user?.role === 'admin'
+
+let error: string | null = null
+
+if (Astro.request.method === 'POST') {
+	const form = await Astro.request.formData()
+	const asked = aliasOf(form)
+	const remove = field(form, 'intent') === 'remove'
+
+	if (asked.ok) {
+		const outcome = remove
+			? await api.removeAlias(Astro.request, asked.value)
+			: await api.addAlias(Astro.request, asked.value)
+
+		if (outcome.ok) {
+			const done = remove ? 'removed' : 'added'
+
+			// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+			return Astro.redirect(`/healer/aliases?${new URLSearchParams({ done })}`, 303)
+		}
+
+		error = outcome.message
+		Astro.response.status = outcome.status
+	} else {
+		error = asked.message
+		Astro.response.status = 400
+	}
+}
+
+const aliases = await api.healerAliases(Astro.request)
+
+if (!aliases.ok && aliases.status === 401) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return signedOut(Astro.request)
+}
+
+// A service that went off since the engine let the request through sends the page to Apps
+if (!aliases.ok && aliases.status === 404) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return Astro.redirect('/apps?service=healer', 303)
+}
+
+const notices = new Map([
+	['added', 'The alias was added. The next search reads releases named by it as the series.'],
+	['removed', 'The alias was removed.'],
+])
+
+const notice = notices.get(Astro.url.searchParams.get('done') ?? '') ?? null
+---
+
+<App title="Aliases · Healer">
+	<h1 class="text-2xl font-semibold tracking-tight">Healer</h1>
+	<HealerNav here="aliases" />
+	<p class="text-sm text-muted-foreground">
+		Other titles a series is released under. A release named by one of them counts as the series
+		when it is screened, and is never taken for a different one.
+	</p>
+	{error !== null && (
+		<Alert variant="destructive" title="That didn't go through">
+			{error}
+		</Alert>
+	)}
+	{notice !== null && error === null && <Alert variant="success">{notice}</Alert>}
+	{!aliases.ok ? (
+		<Alert variant="destructive" title="The aliases couldn't be read">
+			{aliases.message}
+		</Alert>
+	) : (
+		<>
+			{admin && aliases.data.apps.length > 0 && (
+				<Card class="flex flex-col gap-3">
+					<h2 class="text-base font-medium">Add an alias</h2>
+					<form method="post" class="grid gap-3 sm:grid-cols-[1fr_8rem_2fr_auto] sm:items-end">
+						<input type="hidden" name="intent" value="add" />
+						<Field>
+							<FieldLabel for="alias-app">Sonarr</FieldLabel>
+							<Select id="alias-app" name="app" required>
+								{aliases.data.apps.map((app) => (
+									<option value={app}>{app}</option>
+								))}
+							</Select>
+						</Field>
+						<Field>
+							<FieldLabel for="alias-series">Series id</FieldLabel>
+							<Input id="alias-series" name="seriesId" inputmode="numeric" required />
+						</Field>
+						<Field>
+							<FieldLabel for="alias-title">Other title</FieldLabel>
+							<Input id="alias-title" name="title" maxlength={200} required />
+						</Field>
+						<Button type="submit">Add</Button>
+					</form>
+				</Card>
+			)}
+			{aliases.data.aliases.length === 0 ? (
+				<EmptyState
+					title="No aliases yet"
+					description="Add one when a series is released under a title Sonarr doesn't know."
+				/>
+			) : (
+				<Table label="Aliases" data-aliases>
+					<TableCaption>Every alias, newest first.</TableCaption>
+					<TableHeader>
+						<TableRow>
+							<TableHead>Title</TableHead>
+							<TableHead>Series</TableHead>
+							<TableHead>From</TableHead>
+							<TableHead>Added</TableHead>
+							{admin && (
+								<TableHead>
+									<span class="sr-only">Remove</span>
+								</TableHead>
+							)}
+						</TableRow>
+					</TableHeader>
+					<TableBody>
+						{aliases.data.aliases.map((alias) => (
+							<TableRow data-alias={alias.title}>
+								<TableCell>{alias.title}</TableCell>
+								<TableCell>
+									{alias.app} · {alias.seriesId}
+								</TableCell>
+								<TableCell>
+									<Badge variant={alias.source === 'owner' ? 'accent' : 'neutral'}>
+										{alias.source === 'owner' ? 'Owner' : 'Learned'}
+									</Badge>
+								</TableCell>
+								<TableCell>
+									<Time datetime={epoch(alias.addedAt)} />
+								</TableCell>
+								{admin && (
+									<TableCell>
+										<form method="post">
+											<input type="hidden" name="intent" value="remove" />
+											<input type="hidden" name="app" value={alias.app} />
+											<input type="hidden" name="seriesId" value={alias.seriesId} />
+											<input type="hidden" name="title" value={alias.title} />
+											<Button type="submit" variant="ghost" size="sm">
+												Remove
+											</Button>
+										</form>
+									</TableCell>
+								)}
+							</TableRow>
+						))}
+					</TableBody>
+				</Table>
+			)}
+		</>
+	)}
+</App>

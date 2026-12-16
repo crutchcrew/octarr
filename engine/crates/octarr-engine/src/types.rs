@@ -8,13 +8,10 @@ use ts_rs::{Config, TS};
 
 use crate::api::{AppsAnswer, ConfigAnswer, HomeAnswer, ServicesAnswer};
 
-/// Where the types go: `OCTARR_TYPES_DIR`, or the app's `src/server/engine/api`.
+/// Where the types go: `OCTARR_TYPES_DIR`, or `@octarr/core`'s `src/api`.
 fn target() -> PathBuf {
 	std::env::var_os("OCTARR_TYPES_DIR").map_or_else(
-		|| {
-			Path::new(env!("CARGO_MANIFEST_DIR"))
-				.join("../../../packages/app/src/server/engine/api")
-		},
+		|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/core/src/api"),
 		PathBuf::from,
 	)
 }

@@ -18,6 +18,6 @@ packages/*/.astro
 **/*.db-shm
 data
 packages/*/data
-packages/app/playwright-report
-packages/app/test-results
+apps/host/playwright-report
+apps/host/test-results
 engine/target

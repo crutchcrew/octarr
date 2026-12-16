@@ -2,19 +2,20 @@
 	"name": "octarr",
 	"license": "AGPL-3.0-only",
 	"workspaces": [
+		"apps/*",
 		"packages/*"
 	],
 	"type": "module",
 	"scripts": {
 		"build": "vp run -r build",
 		"check": "vp run -r typecheck && vp check",
-		"dev": "bun run --filter @octarr/app dev",
+		"dev": "bun run --filter @octarr/host dev",
 		"fix": "vp check --fix",
 		"prepare": "vp config --no-agent",
 		"start": "cargo run --release --locked --manifest-path engine/Cargo.toml -p octarr-engine",
 		"stories": "bun run --filter @octarr/ui dev",
 		"test": "vp run -r test",
-		"types": "bun run --filter @octarr/app types"
+		"types": "bun run --filter @octarr/core types"
 	},
 	"devDependencies": {
 		"@astrojs/compiler-rs": "^0.6.0",

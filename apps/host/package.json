@@ -1,0 +1,32 @@
+{
+	"name": "@octarr/host",
+	"version": "0.0.1",
+	"private": true,
+	"license": "AGPL-3.0-only",
+	"type": "module",
+	"imports": {
+		"#/*": "./src/*"
+	},
+	"scripts": {
+		"dev": "OCTARR_WEB_COMMAND='bun --bun astro dev --ignore-lock' cargo run --manifest-path ../../engine/Cargo.toml -p octarr-engine -- dev",
+		"e2e": "vp run build && cargo build --locked --manifest-path ../../engine/Cargo.toml -p octarr-engine --features octarr-engine/e2e-rehearsal --bin octarr -p octarr-mocks --bin octarr-mock && bun --bun playwright test"
+	},
+	"dependencies": {
+		"@crutchcrew/invariant": "^1.1.1",
+		"@octarr/core": "workspace:*",
+		"valibot": "^1.6.0"
+	},
+	"devDependencies": {
+		"@astrojs/check": "^0.9.12",
+		"@astrojs/node": "^11.2.0",
+		"@octarr/downloads": "workspace:*",
+		"@octarr/healer": "workspace:*",
+		"@octarr/ui": "workspace:*",
+		"@playwright/test": "^1.66.0",
+		"@simplewebauthn/browser": "^14.2.0",
+		"@tailwindcss/vite": "^4.3.5",
+		"astro": "^7.5.0",
+		"tailwindcss": "^4.3.5",
+		"typescript": "^6.0.3"
+	}
+}

@@ -1,0 +1,114 @@
+---
+import type { ClientCapabilities, TransferRow } from '@octarr/core/api/downloads-transfers'
+import { Button } from '@octarr/ui/button'
+import { Card } from '@octarr/ui/card'
+import { ConfirmAction } from '@octarr/ui/confirm-action'
+import { Input } from '@octarr/ui/input'
+
+import { MOVES } from './actions'
+
+interface Props {
+	/* The transfer the buttons act on: each form names it and nothing else. */
+	transfer: TransferRow
+	/* What its client can do, as the engine last read it; null while not read. */
+	capabilities: ClientCapabilities | null
+	/* Where the forms post: the transfer's own page. */
+	action: string
+}
+
+const { transfer, capabilities, action } = Astro.props
+
+const stopped = transfer.state === 'paused' || transfer.state === 'completed'
+
+// One form per action, each with the one transfer the page shows in its address: nothing here
+// selects more than one, and removing with data asks first, with scripts on or off
+---
+
+<Card class="flex flex-col gap-4 p-5" data-transfer-actions>
+	<div class="flex flex-col gap-1">
+		<h2 class="text-base font-medium">Actions</h2>
+		<p class="text-sm text-muted-foreground">
+			Each goes through octarr's guards and lands in the ledger first, then the client is asked.
+		</p>
+	</div>
+	<div class="flex flex-wrap gap-2">
+		<form method="post" {action}>
+			<input type="hidden" name="playbook" value={stopped ? 'resume' : 'pause'} />
+			<Button type="submit" variant="outline" size="sm" data-action={stopped ? 'resume' : 'pause'}>
+				{stopped ? 'Resume' : 'Pause'}
+			</Button>
+		</form>
+		<form method="post" {action}>
+			<input type="hidden" name="playbook" value="recheck" />
+			<Button type="submit" variant="outline" size="sm" data-action="recheck">
+				Check data again
+			</Button>
+		</form>
+		{capabilities?.forceStart === true && (
+			<form method="post" {action}>
+				<input type="hidden" name="playbook" value="force-start" />
+				<input type="hidden" name="forced" value={transfer.forced === true ? 'false' : 'true'} />
+				<Button type="submit" variant="outline" size="sm" data-action="force-start">
+					{transfer.forced === true ? 'Put back under the queue' : 'Start past the queue'}
+				</Button>
+			</form>
+		)}
+	</div>
+	{capabilities?.reorder === true && (
+		<div class="flex flex-col gap-2" data-reorder>
+			<span class="text-sm text-muted-foreground">
+				Place in the queue: {transfer.queuePosition ?? 'none'}
+			</span>
+			<div class="flex flex-wrap gap-2">
+				{MOVES.map(({ to, label }) => (
+					<form method="post" {action}>
+						<input type="hidden" name="playbook" value="reorder" />
+						<input type="hidden" name="to" value={to} />
+						{transfer.queuePosition != null && (
+							<input type="hidden" name="from" value={transfer.queuePosition} />
+						)}
+						<Button type="submit" variant="ghost" size="sm" data-move={to}>
+							{label}
+						</Button>
+					</form>
+				))}
+			</div>
+		</div>
+	)}
+	{capabilities?.categories === true && (
+		<form method="post" {action} class="flex max-w-md items-end gap-2" data-category>
+			<input type="hidden" name="playbook" value="set-category" />
+			<label class="flex grow flex-col gap-1 text-sm">
+				<span class="text-muted-foreground">Category</span>
+				<Input name="category" value={transfer.category ?? ''} placeholder="None" />
+			</label>
+			<Button type="submit" variant="outline" size="sm">
+				Set
+			</Button>
+		</form>
+	)}
+	<div class="flex flex-wrap gap-2 border-t border-border pt-4">
+		<form method="post" {action}>
+			<input type="hidden" name="playbook" value="remove-keeping-data" />
+			<Button type="submit" variant="outline" size="sm" data-action="remove-keeping-data">
+				Remove, keep the data
+			</Button>
+		</form>
+		<ConfirmAction
+			{action}
+			variant="danger"
+			size="sm"
+			title={`Remove ${transfer.name} and delete its data?`}
+			description={`octarr asks ${transfer.client} to remove this one transfer and delete its files.`}
+			consequences={[
+				'The files downloaded so far are deleted from the disk.',
+				'Nothing brings them back: no recycle bin holds them.',
+			]}
+			confirmLabel="Remove and delete"
+			successMessage="The transfer is removed and its data deleted."
+		>
+			<input slot="fields" type="hidden" name="playbook" value="remove-with-data" />
+			<span data-action="remove-with-data">Remove and delete data</span>
+		</ConfirmAction>
+	</div>
+</Card>

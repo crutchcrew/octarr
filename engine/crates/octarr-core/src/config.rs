@@ -31,7 +31,7 @@ pub const DEFAULT_BACKUPS_KEPT: usize = 7;
 
 /// The web process as the repository and the image lay it out, relative to the working directory:
 /// the image's working directory, the repository root and `engine/`.
-const WEB_DIR_CANDIDATES: [&str; 3] = [".", "packages/app", "../packages/app"];
+const WEB_DIR_CANDIDATES: [&str; 3] = [".", "apps/host", "../apps/host"];
 const WEB_ENTRY: &str = "src/start.ts";
 
 /// The fewest characters a metrics token may have: it is the only thing between a scraper anyone

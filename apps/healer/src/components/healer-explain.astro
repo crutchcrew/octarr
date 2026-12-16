@@ -1,0 +1,156 @@
+---
+import type { ExplainAnswer } from '@octarr/core/api/healer-explain'
+import type { Answer } from '@octarr/core/server/engine/transport'
+import { Alert } from '@octarr/ui/alert'
+import { Badge } from '@octarr/ui/badge'
+import { Card } from '@octarr/ui/card'
+import { Time } from '@octarr/ui/time'
+
+import { actionClass, duration, incidentHref, incidentState, spoken, stage } from '#/lib/healer'
+
+interface Props {
+	/* Why each item the query names is where it is. */
+	answer: Answer<ExplainAnswer>
+}
+
+const { answer } = Astro.props
+---
+
+<section aria-labelledby="why" class="flex flex-col gap-3" data-healer-explain>
+	<h2 id="why" class="text-lg font-semibold">
+		Why is it missing?
+	</h2>
+	{!answer.ok && (
+		<Alert
+			variant={answer.status === 400 ? 'warning' : 'destructive'}
+			title={answer.status === 400 ? 'Nothing to explain yet' : "The healer didn't answer"}
+			data-explain-failed
+		>
+			{answer.message}
+		</Alert>
+	)}
+	{answer.ok && (
+		<>
+			<p class="text-sm text-muted-foreground" data-explain-message>
+				{answer.data.message}
+				{answer.data.lastFullAt !== null && (
+					<>
+						{' '}
+						Libraries last read <Time datetime={answer.data.lastFullAt} />.
+					</>
+				)}
+			</p>
+			<ol class="flex flex-col gap-3" aria-label="Items explained">
+				{answer.data.items.map((item) => (
+					<li data-item={item.key ?? `${item.app}:${item.title}`} data-item-state={item.state}>
+						<Card class="flex flex-col gap-2">
+							<div class="flex flex-wrap items-center gap-2">
+								<h3 class="font-semibold">{item.title}</h3>
+								<span class="text-xs text-muted-foreground">{item.app}</span>
+								<Badge
+									variant={item.hasFile ? 'success' : item.overdue ? 'destructive' : 'neutral'}
+								>
+									{item.hasFile ? 'Has a file' : spoken(item.state)}
+								</Badge>
+								{item.overdue && <Badge variant="warning">Overdue</Badge>}
+								{item.cause !== null && (
+									<Badge variant="neutral" class="font-mono" data-item-cause>
+										{item.cause}
+									</Badge>
+								)}
+							</div>
+							<p class="text-sm" data-why>
+								{item.why}
+							</p>
+							<dl class="grid grid-cols-1 gap-x-4 gap-y-1 text-xs text-muted-foreground sm:grid-cols-[auto_1fr]">
+								{item.causeTitle !== null && item.stage !== null && (
+									<>
+										<dt>Cause</dt>
+										<dd>
+											{item.causeTitle} ({stage(item.stage)})
+										</dd>
+									</>
+								)}
+								{item.stateSince !== null && (
+									<>
+										<dt>In this state since</dt>
+										<dd>
+											<Time datetime={item.stateSince} />
+										</dd>
+									</>
+								)}
+								{item.releasedAt !== null && (
+									<>
+										<dt>{item.kind === 'movie' ? 'Out' : 'Aired'}</dt>
+										<dd>
+											<Time datetime={item.releasedAt} />
+										</dd>
+									</>
+								)}
+								{item.deadlineAt !== null && (
+									<>
+										<dt>Time budget ends</dt>
+										<dd>
+											<Time datetime={item.deadlineAt} />
+											{item.overdueByMs !== null && (
+												<span class="text-warning"> ({duration(item.overdueByMs)} ago)</span>
+											)}
+										</dd>
+									</>
+								)}
+								{item.lastSearchAt !== null && (
+									<>
+										<dt>Last searched</dt>
+										<dd>
+											<Time datetime={item.lastSearchAt} />
+										</dd>
+									</>
+								)}
+								{item.incident !== null && (
+									<>
+										<dt>Incident</dt>
+										<dd>
+											<a
+												href={incidentHref(item.incident.id)}
+												class="underline underline-offset-4"
+												data-item-incident
+											>
+												{item.incident.cause} · {incidentState(item.incident.state).label}
+											</a>
+										</dd>
+									</>
+								)}
+								{item.proposal !== null && (
+									<>
+										<dt>octarr would</dt>
+										<dd data-item-proposal>
+											<Badge variant={actionClass(item.proposal.class).variant}>
+												{actionClass(item.proposal.class).label}
+											</Badge>{' '}
+											{item.proposal.summary} Recorded only; nothing was done.
+										</dd>
+									</>
+								)}
+							</dl>
+							{item.evidence.length > 0 && (
+								<details class="text-xs">
+									<summary class="cursor-pointer text-muted-foreground">
+										Evidence ({item.evidence.length})
+									</summary>
+									<dl class="mt-2 grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
+										{item.evidence.map((row) => (
+											<>
+												<dt class="font-mono text-muted-foreground">{row.field}</dt>
+												<dd class="break-all">{row.value}</dd>
+											</>
+										))}
+									</dl>
+								</details>
+							)}
+						</Card>
+					</li>
+				))}
+			</ol>
+		</>
+	)}
+</section>

@@ -2,7 +2,7 @@
 
 The Rust side of octarr, and its front door. The `octarr` binary is the only network listener and
 the only part that keeps state: it holds the database, signs people in and decides who may open
-what. It runs the web process (the Astro app in `packages/app`, on Bun) as a child on a loopback
+what. It runs the web process (the Astro host app in `apps/host`, on Bun) as a child on a loopback
 port, restarts it when it dies or hangs, and proxies pages and assets to it. The app draws the
 pages and decides nothing.
 
@@ -40,11 +40,11 @@ restart. Astro's development toolbar is off: see the policy under Requests.
 To run the built app instead, as a release does:
 
 ```sh
-bun run build    # packages/app/dist
+bun run build    # apps/host/dist
 bun run start    # cargo run --release -p octarr-engine: http://localhost:7575
 ```
 
-It looks for the app package in `.`, `packages/app` and `../packages/app`, so it starts from the
+It looks for the host app in `.`, `apps/host` and `../apps/host`, so it starts from the
 repository root, from `engine/` and from the app package alike. Relative paths such as the default
 `data` directory are taken from where you start it.
 
@@ -83,7 +83,7 @@ cargo test --locked
 
 `cargo test` starts the real binary in front of a fake web process
 (`crates/octarr-engine/tests/front_door.rs`). The Playwright suite runs through the engine: in
-`packages/app`, `bun run e2e` builds the app and `engine/target/debug/octarr` and runs the suite
+`apps/host`, `bun run e2e` builds the app and `engine/target/debug/octarr` and runs the suite
 against them, and `E2E_ENGINE=<path>` names another binary.
 
 ## Settings
@@ -414,7 +414,7 @@ else) and `Client` (the address, scheme and browser the engine settled on).
 ### Forms and passkeys
 
 The pages draw the forms and handle their own posts, and ask the engine what to make of them:
-`packages/app/src/server/engine.ts` posts to `/internal/auth/sign-in`, `set-up`,
+`packages/core/src/server/engine.ts` posts to `/internal/auth/sign-in`, `set-up`,
 `change-password`, `sign-out` and `passkeys` at `OCTARR_ENGINE_URL`. The engine answers with a
 typed result and the `Set-Cookie` lines for the page to relay. `/internal/` exists only for a
 request that carries the secret: any other gets 404, and the path is never proxied. These calls
@@ -754,7 +754,7 @@ TLS is the job of a reverse proxy in front.
 - No `X-Octarr-*` header leaves with a response of the web process: they are the engine's to
   send it, and one that came back would carry the secret or the user out.
 - A request body over 256 KiB gets 413. The app's adapter has the same limit
-  (`packages/app/src/server/body-limit.ts`), and a test fails when the two differ. One that
+  (`packages/core/src/server/body-limit.ts`), and a test fails when the two differ. One that
   declares its size is refused before the web process hears of it. For one that doesn't (chunked,
   or HTTP/2 without a length) the rule is: a body above the limit is never forwarded; the 413 is
   sent when the app was still reading. The engine doesn't hold a body back to measure it first, so
@@ -799,7 +799,7 @@ form-action 'self'; base-uri 'none'; frame-ancestors 'none'; frame-src 'none'; o
   from a blob. Scripts keep the nonce. Astro's development toolbar is off, as it configures itself
   with an inline script that has no nonce.
 - There is no reporting endpoint. A violation shows in the browser's console, and the end-to-end
-  suite fails on one (`packages/app/tests/e2e/policy.spec.ts`).
+  suite fails on one (`apps/host/tests/e2e/policy.spec.ts`).
 
 ### Health and metrics
 

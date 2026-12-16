@@ -1,0 +1,162 @@
+---
+import type { Choice, DecisionView } from '@octarr/core/api/core-decisions'
+import App from '@octarr/core/layouts/app'
+import { signedOut } from '@octarr/core/lib/fragment'
+import { decisionAnswerOf, outcomeMessage, wantsJson } from '@octarr/core/server/actions'
+import { engineApi } from '@octarr/core/server/engine/client'
+import { Alert } from '@octarr/ui/alert'
+import { Button, ButtonLink } from '@octarr/ui/button'
+import { Card } from '@octarr/ui/card'
+import { Live } from '@octarr/ui/live'
+
+import DecisionInbox from '#/components/decision-inbox.astro'
+
+// What waits for an owner's answer: fixed choices, a deadline, and a default that changes
+// nothing. Every answer works with scripts off: one that deletes or replaces data is asked about
+// once more, by a dialog with scripts and by this page without.
+const api = engineApi()
+
+const answerable = Astro.locals.user?.role === 'admin'
+
+/** A destructive answer posted without its confirmation: the page asks before it is sent. */
+interface Confirming {
+	decision: DecisionView
+	choice: Choice
+	remember: string
+}
+
+type Posted =
+	| { kind: 'confirm'; confirming: Confirming }
+	| { kind: 'answered'; id: string; message: string }
+	| { kind: 'refused'; status: number; message: string }
+
+/** What a post of this page asks the engine, and what it answered. */
+async function submit(form: FormData): Promise<Posted> {
+	const asked = decisionAnswerOf(form)
+
+	if (!asked.ok) {
+		return { kind: 'refused', status: 400, message: asked.message }
+	}
+
+	const { id, answer } = asked.value
+
+	// The engine refuses a destructive answer that wasn't confirmed; the page asks first instead
+	if (!answer.confirmed) {
+		const inbox = await api.decisions(Astro.request)
+		const decision = inbox.ok ? inbox.data.open.find((open) => open.id === id) : undefined
+		const choice = decision?.choices.find((offered) => offered.id === answer.choice)
+
+		if (decision !== undefined && choice?.destructive === true && choice.executes) {
+			return { kind: 'confirm', confirming: { decision, choice, remember: answer.remember ?? '' } }
+		}
+	}
+
+	const outcome = await api.answer(Astro.request, id, answer)
+
+	if (!outcome.ok) {
+		return { kind: 'refused', status: outcome.status, message: outcome.message }
+	}
+
+	return {
+		kind: 'answered',
+		id,
+		message: outcome.data.outcome === null ? 'Answered.' : outcomeMessage(outcome.data.outcome),
+	}
+}
+
+let error: string | null = null
+
+let confirming: Confirming | null = null
+
+if (Astro.request.method === 'POST') {
+	const posted = await submit(await Astro.request.formData())
+
+	if (posted.kind === 'answered') {
+		// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+		return wantsJson(Astro.request)
+			? Response.json({ message: posted.message })
+			: Astro.redirect(`/decisions?${new URLSearchParams({ answered: posted.id })}`, 303)
+	}
+
+	if (posted.kind === 'refused') {
+		if (wantsJson(Astro.request)) {
+			// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+			return Response.json({ message: posted.message }, { status: posted.status })
+		}
+
+		error = posted.message
+		Astro.response.status = posted.status
+	} else {
+		;({ confirming } = posted)
+	}
+}
+
+const inbox = await api.decisions(Astro.request)
+
+if (!inbox.ok && inbox.status === 401) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return signedOut(Astro.request)
+}
+
+const answeredId = Astro.url.searchParams.get('answered')
+
+const answered =
+	answeredId !== null && inbox.ok
+		? inbox.data.history.find((decision) => decision.id === answeredId)
+		: undefined
+---
+
+<App title="Decisions">
+	<div class="flex flex-col gap-1">
+		<h1 class="text-2xl font-semibold tracking-tight">Decisions</h1>
+		<p class="text-sm text-muted-foreground">
+			What octarr won't do without you. Each one waits until its deadline, then the answer that
+			changes nothing applies.
+		</p>
+	</div>
+	{error !== null && (
+		<Alert variant="destructive" title="That answer didn't go through">
+			{error}
+		</Alert>
+	)}
+	{answered !== undefined && error === null && (
+		<Alert variant="success" data-answered={answered.id}>
+			Answered “{answered.title}”.
+		</Alert>
+	)}
+	{confirming !== null ? (
+		<Card class="flex flex-col gap-3" data-confirming={confirming.decision.id}>
+			<h2 class="text-base font-medium">
+				{confirming.choice.label}: {confirming.decision.title}?
+			</h2>
+			<p class="text-sm">This deletes or replaces data, and octarr can't bring it back.</p>
+			{(confirming.decision.preview?.replaces.length ?? 0) > 0 && (
+				<ul class="list-inside list-disc text-sm">
+					{confirming.decision.preview?.replaces.map((item) => (
+						<li class="break-all">{item.name}</li>
+					))}
+				</ul>
+			)}
+			<div class="flex flex-wrap gap-2">
+				<form method="post" action="/decisions">
+					<input type="hidden" name="intent" value="answer" />
+					<input type="hidden" name="id" value={confirming.decision.id} />
+					<input type="hidden" name="choice" value={confirming.choice.id} />
+					<input type="hidden" name="remember" value={confirming.remember} />
+					<input type="hidden" name="confirmed" value="true" />
+					<Button type="submit" variant="destructive" size="sm">
+						{confirming.choice.label}
+					</Button>
+				</form>
+				<ButtonLink href="/decisions" variant="ghost" size="sm">
+					Cancel
+				</ButtonLink>
+			</div>
+		</Card>
+	) : (
+		<Live topic="core.decisions" src="/decisions" announce="The decisions changed.">
+			<DecisionInbox {inbox} {answerable} />
+		</Live>
+	)}
+	<DecisionInbox slot="fragment" {inbox} {answerable} />
+</App>

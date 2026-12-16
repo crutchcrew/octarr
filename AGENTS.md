@@ -4,9 +4,12 @@ Rules for coding agents working in this repository.
 
 ## Layout
 
-A Bun workspace with one lockfile at the root. `packages/app` is the server-rendered Astro app, run
-with Bun. `packages/ui` is the component library and the theme; `bun run stories` serves its story
-site on port 6006.
+A Bun workspace with one lockfile at the root. `apps/host` (`@octarr/host`) is the server-rendered
+Astro host app, run with Bun, which composes bounded feature apps (`apps/downloads`, `apps/healer`)
+through Astro integrations. `packages/core` (`@octarr/core`) holds the shared shell layouts, engine
+transport, core API client, and generated API types. `packages/ui` (`@octarr/ui`) is the component
+library and the theme; `bun run stories` serves its story site on port 6006. A feature app depends
+on `@octarr/core` and `@octarr/ui`, never on another feature app or `@octarr/host`.
 
 `engine/` is a Cargo workspace, the Rust side of octarr. `octarr-core` is the head (configuration,
 the front door, sign-in, the database, jobs, the service registry), `octarr-tentacles` holds the clients for
@@ -26,7 +29,7 @@ bun run build   # the app build
 bun run fix     # formats and applies safe lint fixes; review the diff
 ```
 
-`bun run e2e` in `packages/app` builds the app and the engine and runs the Playwright suite through
+`bun run e2e` in `apps/host` builds the app and the engine and runs the Playwright suite through
 the engine on an empty database. Run it after a change to pages, the middleware or anything under
 `engine/crates/octarr-core/src/auth`.
 

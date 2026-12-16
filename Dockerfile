@@ -14,16 +14,22 @@ FROM oven/bun:${BUN_VERSION}-alpine AS build
 WORKDIR /app
 
 COPY package.json bun.lock bunfig.toml ./
-COPY packages/app/package.json packages/app/package.json
+COPY apps/downloads/package.json apps/downloads/package.json
+COPY apps/healer/package.json apps/healer/package.json
+COPY apps/host/package.json apps/host/package.json
+COPY packages/core/package.json packages/core/package.json
 COPY packages/ui/package.json packages/ui/package.json
 # The root package (`octarr`) is installed too: its devDependencies hold the Astro compiler the
 # build runs on.
-RUN bun install --frozen-lockfile --ignore-scripts --filter octarr --filter @octarr/app
+RUN bun install --frozen-lockfile --ignore-scripts --filter octarr --filter @octarr/host
 
 COPY packages/ui packages/ui
-COPY packages/app packages/app
+COPY packages/core packages/core
+COPY apps/downloads apps/downloads
+COPY apps/healer apps/healer
+COPY apps/host apps/host
 
-WORKDIR /app/packages/app
+WORKDIR /app/apps/host
 RUN bun --bun astro build
 
 # ---------- engine manifests stage ----------
@@ -93,21 +99,24 @@ WORKDIR /app
 # at run time. Astro, the components and the rest of the build's tooling are devDependencies and
 # stay in the build stage. Bun's download cache stays out of the layer.
 COPY package.json bun.lock bunfig.toml ./
-COPY packages/app/package.json packages/app/package.json
+COPY apps/downloads/package.json apps/downloads/package.json
+COPY apps/healer/package.json apps/healer/package.json
+COPY apps/host/package.json apps/host/package.json
+COPY packages/core/package.json packages/core/package.json
 COPY packages/ui/package.json packages/ui/package.json
-RUN bun install --frozen-lockfile --production --ignore-scripts --filter @octarr/app && \
+RUN bun install --frozen-lockfile --production --ignore-scripts --filter @octarr/host && \
     rm -rf /root/.bun
 
-WORKDIR /app/packages/app
+WORKDIR /app/apps/host
 
-# The built server holds the pages and the components. The start wrapper bridges OCTARR_HOST and
-# OCTARR_PORT to it and makes the first request, with the engine's secret. It imports one module
-# of the app's source, server/engine.ts, and that one server/engine-answers.ts. A test
-# (src/start.spec.ts) holds this list to what start.ts imports.
-COPY --from=build /app/packages/app/dist ./dist
-COPY packages/app/src/start.ts ./src/start.ts
-COPY packages/app/src/server/engine.ts ./src/server/engine.ts
-COPY packages/app/src/server/engine-answers.ts ./src/server/engine-answers.ts
+# The built server holds the pages and the components of the host and every mounted app. The start
+# wrapper bridges OCTARR_HOST and OCTARR_PORT to it and makes the first request, with the engine's
+# secret. It imports `@octarr/core/server/engine`, which imports `engine-answers.ts`. A test
+# (`src/start.spec.ts`) holds this list to what `start.ts` loads.
+COPY --from=build /app/apps/host/dist ./dist
+COPY apps/host/src/start.ts ./src/start.ts
+COPY packages/core/src/server/engine.ts /app/packages/core/src/server/engine.ts
+COPY packages/core/src/server/engine-answers.ts /app/packages/core/src/server/engine-answers.ts
 COPY LICENSE /app/LICENSE
 # The front door, last: a change to the engine rebuilds only this layer
 COPY --from=engine /engine/target/release/octarr /usr/local/bin/octarr
@@ -124,7 +133,7 @@ ENV OCTARR_HOST=0.0.0.0
 # no apps and its pages say how to add them
 ENV OCTARR_CONFIG_DIR=/config
 # Where the engine runs `bun src/start.ts`, on 127.0.0.1:OCTARR_WEB_PORT (7576 unless it is set)
-ENV OCTARR_WEB_DIR=/app/packages/app
+ENV OCTARR_WEB_DIR=/app/apps/host
 # SQLite spills large sorts, index builds and VACUUM into temporary files. On a read-only root
 # filesystem /data is the only place that takes them.
 ENV SQLITE_TMPDIR=/data

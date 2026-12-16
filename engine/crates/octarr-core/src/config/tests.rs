@@ -360,8 +360,8 @@ fn refuses_an_origin_that_is_not_a_url() {
 #[test]
 fn finds_the_app_package_from_the_image_the_root_and_the_engine_directory() {
 	let image = Scratch::with_app("find-image", ".");
-	let root = Scratch::with_app("find-root", "packages/app");
-	let repository = Scratch::with_app("find-engine", "packages/app");
+	let root = Scratch::with_app("find-root", "apps/host");
+	let repository = Scratch::with_app("find-engine", "apps/host");
 	let engine = repository.0.join("engine");
 	std::fs::create_dir_all(&engine).unwrap_or_else(|e| panic!("{e}"));
 
@@ -373,8 +373,8 @@ fn finds_the_app_package_from_the_image_the_root_and_the_engine_directory() {
 	};
 
 	assert_eq!(dir(&image.0), image.0);
-	assert_eq!(dir(&root.0), root.0.join("packages/app"));
-	assert_eq!(dir(&engine), repository.0.join("packages/app"));
+	assert_eq!(dir(&root.0), root.0.join("apps/host"));
+	assert_eq!(dir(&engine), repository.0.join("apps/host"));
 }
 
 #[test]
@@ -384,7 +384,7 @@ fn bun_needs_the_app_package_and_another_command_does_not() {
 	assert_eq!(
 		problems(Config::from_env(&env(&[]), &scratch.0)),
 		[
-			"OCTARR_WEB_DIR: no src/start.ts in ., packages/app, ../packages/app; set it to the app package"
+			"OCTARR_WEB_DIR: no src/start.ts in ., apps/host, ../apps/host; set it to the app package"
 		]
 	);
 

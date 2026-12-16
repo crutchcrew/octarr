@@ -54,9 +54,10 @@ hangs, and answers with a page that reloads itself in the meantime.
 ## Configuration
 
 The engine is octarr's front door and the only part that keeps anything: it listens, holds the
-database, signs people in and decides who may open what. The Astro app in `packages/app` draws the
-pages as the engine's web process, on a loopback port. It doesn't run on its own: started without
-the engine it says so and exits.
+database, signs people in and decides who may open what. The Astro host app in `apps/host`
+(composing the bounded apps in `apps/downloads` and `apps/healer`) draws the pages as the engine's
+web process, on a loopback port. It doesn't run on its own: started without the engine it says so
+and exits.
 
 The engine reads every setting, checks them all at start and reports every problem together
 (`octarr config check` does only that):

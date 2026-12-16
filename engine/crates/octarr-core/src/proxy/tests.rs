@@ -325,7 +325,7 @@ fn reads_the_size_a_request_declares() {
 #[test]
 fn the_body_limit_is_the_apps() {
 	let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-		.join("../../../packages/app/src/server/body-limit.ts");
+		.join("../../../packages/core/src/server/body-limit.ts");
 	let text = std::fs::read_to_string(&source)
 		.unwrap_or_else(|error| panic!("{}: {error}", source.display()));
 	let expression = text

@@ -112,8 +112,8 @@ jobs:
         working-directory: .
         run: |
           bun run types
-          git diff --exit-code -- packages/app/src/server/engine/api
-          test -z "$(git status --porcelain -- packages/app/src/server/engine/api)"
+          git diff --exit-code -- packages/core/src/api
+          test -z "$(git status --porcelain -- packages/core/src/api)"
 
   e2e:
     name: End-to-end tests
@@ -136,7 +136,7 @@ jobs:
           VP_GIT_HOOKS: 0
 
       - name: Install Chromium
-        working-directory: packages/app
+        working-directory: apps/host
         run: bun --bun playwright install --with-deps chromium
 
       # rustup reads the pin in engine/rust-toolchain.toml and installs it with its components
@@ -151,7 +151,7 @@ jobs:
 
       # Builds the app and the engine, then runs the suite through the engine
       - name: Build and run the suite
-        working-directory: packages/app
+        working-directory: apps/host
         run: bun run e2e
 
       - name: Upload the Playwright report
@@ -159,7 +159,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: playwright
-          path: packages/app/playwright-report/
+          path: apps/host/playwright-report/
           retention-days: 7
 
   # The image as it is published: built for each platform and started the way compose.yaml starts
@@ -362,7 +362,7 @@ jobs:
           if [ -z "$tag" ]; then
             # <next> is the app's version until that is released, then the patch after the latest release
             app=$(gh api -H 'Accept: application/vnd.github.raw+json' \
-              "repos/$GITHUB_REPOSITORY/contents/packages/app/package.json?ref=$SHA" | jq -r .version)
+              "repos/$GITHUB_REPOSITORY/contents/apps/host/package.json?ref=$SHA" | jq -r .version)
             latest=$(printf '%s\n' "$refs" | awk '{ print $1 }' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -1 || true)
             if [ -z "$latest" ] || { [ "$app" != "$latest" ] && [ "$(printf '%s\n%s\n' "$latest" "$app" | sort -V | tail -1)" = "$app" ]; }; then
               next=$app

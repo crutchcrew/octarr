@@ -1,0 +1,62 @@
+---
+import App from '@octarr/core/layouts/app'
+import { isFragment, signedOut } from '@octarr/core/lib/fragment'
+import { Live } from '@octarr/ui/live'
+
+import { incidentHref, incidentKey } from '#/lib/healer'
+import { healerApi } from '#/server/api'
+
+import HealerIncident from '#/components/healer-incident.astro'
+import HealerNav from '#/components/healer-nav.astro'
+
+const key = incidentKey(Astro.params.id)
+
+const answer = await healerApi().healerIncident(Astro.request, key)
+
+// A session that ended goes back to sign in, and the live region's fetch is told so
+if (!answer.ok && answer.status === 401) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return signedOut(Astro.request)
+}
+
+if (!answer.ok && answer.status === 404) {
+	// The healer answers for an incident it has no record of; a service that went off does not
+	const status = await healerApi().healerStatus(Astro.request)
+
+	if (!status.ok && status.status === 404 && !isFragment(Astro.request)) {
+		// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+		return Astro.redirect('/apps?service=healer', 303)
+	}
+
+	Astro.response.status = 404
+}
+
+// The live region asks for this very page again, by the id the engine gave the incident rather
+// than by whatever the address holds
+const src = answer.ok ? incidentHref(answer.data.summary.id) : '/healer/incidents'
+
+// Each pass is a job run, and a finished job is published
+const topics = ['core.jobs']
+
+// An incident the engine has no record of is named by nothing the address holds
+const title = answer.ok
+	? `${answer.data.summary.cause}: ${answer.data.summary.causeTitle}`
+	: 'Incident'
+---
+
+<App title={`${answer.ok ? answer.data.summary.cause : 'Incident'} · Healer`}>
+	<h1 class="text-2xl font-semibold tracking-tight">Healer</h1>
+	<HealerNav here="incidents" />
+	<div class="flex flex-col gap-1">
+		<a href="/healer/incidents" class="text-sm text-muted-foreground hover:text-foreground">
+			← Every incident
+		</a>
+		<h2 class="text-xl font-semibold break-words" data-incident-title>
+			{title}
+		</h2>
+	</div>
+	<Live topic={topics} src={src}>
+		<HealerIncident answer={answer} />
+	</Live>
+	<HealerIncident slot="fragment" answer={answer} />
+</App>

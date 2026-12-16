@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::AuthError;
 
 /// Long enough to resist guessing without composition rules, which push people to worse passwords.
-/// `PASSWORD_MIN_LENGTH` in `packages/app/src/lib/limits.ts` is the same number for the forms; a
+/// `PASSWORD_MIN_LENGTH` in `packages/core/src/lib/limits.ts` is the same number for the forms; a
 /// test below reads that file and fails when the two drift apart.
 pub const PASSWORD_MIN_LENGTH: usize = 10;
 
@@ -265,7 +265,7 @@ pub(crate) mod tests {
 	fn the_forms_ask_for_the_same_minimum_length() {
 		let limits = ok(std::fs::read_to_string(concat!(
 			env!("CARGO_MANIFEST_DIR"),
-			"/../../../packages/app/src/lib/limits.ts"
+			"/../../../packages/core/src/lib/limits.ts"
 		)));
 
 		assert!(

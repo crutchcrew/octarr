@@ -1,0 +1,225 @@
+---
+import type { TransfersAnswer } from '@octarr/core/api/downloads-transfers'
+import type { ClientView } from '@octarr/core/api/healer-runtime'
+import { verdictsById, verdictsOf } from '@octarr/core/lib/verdicts'
+import type { Answer } from '@octarr/core/server/engine/client'
+import { Alert } from '@octarr/ui/alert'
+import { Badge } from '@octarr/ui/badge'
+import { EmptyState } from '@octarr/ui/empty-state'
+import { Pagination } from '@octarr/ui/pagination'
+import { Progress } from '@octarr/ui/progress'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@octarr/ui/table'
+import { Time } from '@octarr/ui/time'
+
+import ClientPanel from './client-panel.astro'
+import {
+	HEALTH,
+	STATES,
+	formatBytes,
+	formatEta,
+	formatPercent,
+	formatRate,
+	formatRatio,
+	listHref,
+	transferHref,
+} from './format'
+import TransferVerdicts from './transfer-verdicts.astro'
+
+interface Props {
+	/* One page of every client's transfers, and the clients. */
+	answer: Answer<TransfersAnswer>
+	/* The list's query, as the page's address has it. */
+	query: URLSearchParams
+	/* What the healer wants of each client it reads, by name. */
+	desired?: ClientView[]
+	/* Whether the reader may change a client through its panel. */
+	controls?: boolean
+}
+
+const { answer, query, desired = [], controls = false } = Astro.props
+
+const data = answer.ok ? answer.data : undefined
+
+// A client not asked yet is no trouble: it is asked as the page is drawn
+const troubled =
+	data?.clients.filter((client) => client.health !== 'ok' && client.health !== 'unknown') ?? []
+
+// Each row finds what the other services say about it by its id in lower case
+const verdicts = verdictsById(data?.verdicts ?? [])
+
+const stateCount = (data?.counts ?? []).reduce((sum, count) => sum + count.count, 0)
+---
+
+<div class="flex flex-col gap-6" data-downloads>
+	{!answer.ok && (
+		<Alert variant="destructive" title="octarr can't show the transfers">
+			{answer.message}
+		</Alert>
+	)}
+	{troubled.map((client) => (
+		<Alert
+			variant={client.health === 'unreachable' ? 'destructive' : 'warning'}
+			title={`${client.name}: ${HEALTH[client.health].label.toLowerCase()}`}
+			data-degraded={client.name}
+		>
+			{client.problem ?? 'It did not answer as it should.'} Its transfers are not in the list until
+			it does; the other clients' are.
+		</Alert>
+	))}
+	{data && (
+		<>
+			<p class="text-sm text-muted-foreground" data-totals>
+				<span class="font-semibold text-foreground tabular-nums" data-total>
+					{data.total}
+				</span>{' '}
+				transfers in {data.clients.length} {data.clients.length === 1 ? 'client' : 'clients'}, down{' '}
+				<span class="tabular-nums">{formatRate(data.downloadSpeed)}</span>, up{' '}
+				<span class="tabular-nums">{formatRate(data.uploadSpeed)}</span>.{' '}
+				{data.polledAt === null ? (
+					'Not asked yet.'
+				) : (
+					<>
+						Asked <Time datetime={data.polledAt} />.
+					</>
+				)}
+			</p>
+			<section aria-labelledby="clients" class="flex flex-col gap-3">
+				<h2 id="clients" class="text-lg font-semibold">
+					Clients
+				</h2>
+				<div class="grid gap-4 md:grid-cols-2">
+					{data.clients.map((client) => (
+						<ClientPanel
+							client={client}
+							desired={desired.find((wanted) => wanted.name === client.name)}
+							{controls}
+						/>
+					))}
+				</div>
+			</section>
+			<section aria-labelledby="transfers" class="flex flex-col gap-3">
+				<h2 id="transfers" class="text-lg font-semibold">
+					Transfers
+				</h2>
+				<nav aria-label="Filter by state">
+					<ul class="flex flex-wrap gap-1.5 text-sm" data-state-filters>
+						<li>
+							<a
+								href={listHref(query, { state: null, page: null })}
+								aria-current={data.query.state === null ? 'page' : undefined}
+								class="inline-flex h-7 items-center gap-1 rounded-full border border-border px-3 hover:bg-hover aria-[current=page]:border-accent aria-[current=page]:text-accent"
+							>
+								All <span class="tabular-nums">{stateCount}</span>
+							</a>
+						</li>
+						{data.counts.map((count) => (
+							<li>
+								<a
+									href={listHref(query, { state: count.state, page: null })}
+									aria-current={data.query.state === count.state ? 'page' : undefined}
+									data-filter={count.state}
+									class="inline-flex h-7 items-center gap-1 rounded-full border border-border px-3 hover:bg-hover aria-[current=page]:border-accent aria-[current=page]:text-accent"
+								>
+									{STATES[count.state].label} <span class="tabular-nums">{count.count}</span>
+								</a>
+							</li>
+						))}
+					</ul>
+				</nav>
+				{data.transfers.length === 0 ? (
+					<EmptyState
+						title={data.total === 0 ? 'No transfers' : 'No transfer matches'}
+						description={
+							data.total === 0
+								? 'The clients that answered have nothing in their lists.'
+								: 'Nothing in the clients matches this filter and search.'
+						}
+						class="rounded-2xl border border-dashed border-border"
+					>
+						{data.total > 0 && (
+							<a href="/downloads" class="text-sm font-medium text-accent hover:underline">
+								Show every transfer
+							</a>
+						)}
+					</EmptyState>
+				) : (
+					<Table label="Transfers" data-transfers>
+						<TableHeader>
+							<TableRow>
+								<TableHead>Name</TableHead>
+								<TableHead>Client</TableHead>
+								<TableHead>State</TableHead>
+								<TableHead>Progress</TableHead>
+								<TableHead class="text-end">Size</TableHead>
+								<TableHead class="text-end">Down</TableHead>
+								<TableHead class="text-end">Up</TableHead>
+								<TableHead class="text-end">Left</TableHead>
+								<TableHead class="text-end">Seeds / peers</TableHead>
+								<TableHead class="text-end">Ratio</TableHead>
+								<TableHead>Added</TableHead>
+							</TableRow>
+						</TableHeader>
+						<TableBody>
+							{data.transfers.map((row) => (
+								<TableRow data-transfer={`${row.client}/${row.id}`} data-state={row.state}>
+									<TableCell class="min-w-64">
+										<a href={transferHref(row.client, row.id)} class="font-medium hover:underline">
+											{row.name}
+										</a>
+										<p class="text-xs break-words text-muted-foreground">
+											{[row.category, row.savePath].filter((part) => part !== null).join(' · ')}
+										</p>
+										<TransferVerdicts verdicts={verdictsOf(verdicts, row.id)} compact />
+									</TableCell>
+									<TableCell class="whitespace-nowrap">{row.client}</TableCell>
+									<TableCell>
+										<Badge variant={STATES[row.state].variant}>{STATES[row.state].label}</Badge>
+										<p class="mt-0.5 text-xs text-muted-foreground" title="The client's own word">
+											{row.rawState}
+										</p>
+									</TableCell>
+									<TableCell class="min-w-28">
+										<Progress value={row.progress} max={1} aria-label={`${row.name}: progress`} />
+										<span class="text-xs text-muted-foreground tabular-nums">
+											{formatPercent(row.progress)}
+										</span>
+									</TableCell>
+									<TableCell class="text-end whitespace-nowrap tabular-nums">
+										{formatBytes(row.size)}
+									</TableCell>
+									<TableCell class="text-end whitespace-nowrap tabular-nums">
+										{formatRate(row.downloadSpeed)}
+									</TableCell>
+									<TableCell class="text-end whitespace-nowrap tabular-nums">
+										{formatRate(row.uploadSpeed)}
+									</TableCell>
+									<TableCell class="text-end whitespace-nowrap tabular-nums">
+										{formatEta(row.etaSeconds)}
+									</TableCell>
+									<TableCell class="text-end whitespace-nowrap tabular-nums">
+										{row.seeds ?? '–'} / {row.peers ?? '–'}
+									</TableCell>
+									<TableCell class="text-end tabular-nums">{formatRatio(row.ratio)}</TableCell>
+									<TableCell class="whitespace-nowrap">
+										<Time datetime={row.addedAt}>–</Time>
+									</TableCell>
+								</TableRow>
+							))}
+						</TableBody>
+					</Table>
+				)}
+				<p class="text-sm text-muted-foreground" data-matched>
+					{data.matched} of {data.total} transfers match.
+				</p>
+				{data.pages > 1 && (
+					<Pagination
+						page={data.query.page}
+						pageCount={data.pages}
+						getHref={(page) => listHref(query, { page: `${page}` })}
+						label="Pages of transfers"
+					/>
+				)}
+			</section>
+		</>
+	)}
+</div>

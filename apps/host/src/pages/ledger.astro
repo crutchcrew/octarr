@@ -1,0 +1,165 @@
+---
+import type { ActionView } from '@octarr/core/api/core-actions'
+import App from '@octarr/core/layouts/app'
+import { field } from '@octarr/core/lib/form'
+import { signedOut } from '@octarr/core/lib/fragment'
+import {
+	modeChangeOf,
+	outcomeMessage,
+	type Read,
+	undoToConfirm,
+	wantsJson,
+} from '@octarr/core/server/actions'
+import { engineApi } from '@octarr/core/server/engine/client'
+import { Alert } from '@octarr/ui/alert'
+import { Button, ButtonLink } from '@octarr/ui/button'
+import { Card } from '@octarr/ui/card'
+import { Live } from '@octarr/ui/live'
+
+import ActionLedger from '#/components/action-ledger.astro'
+
+// Every action octarr considered, in the order it was written down: what it would have done in
+// observe mode, and what it did, or what stopped it, in act mode. Every form here works with
+// scripts off; the engine decides each one, and the page only says what it answered.
+const api = engineApi()
+
+const admin = Astro.locals.user?.role === 'admin'
+
+/** What the last post came to, carried over its redirect so a reload sends nothing again. */
+const DONE = new Map([
+	['mode', 'The mode is changed.'],
+	['playbook', 'The playbook’s mode is changed.'],
+	['engaged', 'Safe mode is on: nothing that changes an app is sent.'],
+	['cleared', 'Safe mode is cleared.'],
+	['rule', 'The rule is gone: what it covered follows the mode again.'],
+	['undone', 'The action is undone, and read back.'],
+])
+
+const SAID_FOR = {
+	set_mode: 'mode',
+	set_playbook_mode: 'playbook',
+	engage_safe_mode: 'engaged',
+	clear_safe_mode: 'cleared',
+	remove_rule: 'rule',
+} as const
+
+/** What a post of this page asks the engine, and what it answered. */
+async function submit(form: FormData): Promise<Read<string> & { status?: number }> {
+	if (field(form, 'intent') === 'undo') {
+		const outcome = await api.undo(
+			Astro.request,
+			field(form, 'id'),
+			field(form, 'confirmed') === 'true',
+		)
+
+		if (!outcome.ok) {
+			return { ok: false, message: outcome.message, status: outcome.status }
+		}
+
+		return outcome.data.result === 'succeeded'
+			? { ok: true, value: 'undone' }
+			: { ok: false, message: outcomeMessage(outcome.data), status: 409 }
+	}
+
+	const change = modeChangeOf(form)
+
+	if (!change.ok) {
+		return { ...change, status: 400 }
+	}
+
+	const outcome = await api.changeMode(Astro.request, change.value)
+
+	return outcome.ok
+		? { ok: true, value: SAID_FOR[change.value.op] }
+		: { ok: false, message: outcome.message, status: outcome.status }
+}
+
+let error: string | null = null
+
+let confirming: ActionView | null = null
+
+const posted = Astro.request.method === 'POST' ? await Astro.request.formData() : null
+
+if (posted !== null) {
+	confirming = await undoToConfirm(api, Astro.request, posted)
+}
+
+if (posted !== null && confirming === null) {
+	const outcome = await submit(posted)
+
+	if (wantsJson(Astro.request)) {
+		// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+		return outcome.ok
+			? Response.json({ message: DONE.get(outcome.value) ?? 'Done.' })
+			: Response.json({ message: outcome.message }, { status: outcome.status ?? 409 })
+	}
+
+	if (outcome.ok) {
+		// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+		return Astro.redirect(`/ledger?${new URLSearchParams({ done: outcome.value })}`, 303)
+	}
+
+	error = outcome.message
+	Astro.response.status = outcome.status ?? 409
+}
+
+const notice = DONE.get(Astro.url.searchParams.get('done') ?? '') ?? null
+
+const filter = {
+	status: Astro.url.searchParams.get('status') ?? '',
+	class: Astro.url.searchParams.get('class') ?? '',
+}
+
+const query = new URLSearchParams(Object.entries(filter).filter(([, value]) => value !== ''))
+
+const ledger = await api.ledger(Astro.request, query)
+
+if (!ledger.ok && ledger.status === 401) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return signedOut(Astro.request)
+}
+
+const src = query.size === 0 ? '/ledger' : `/ledger?${query}`
+---
+
+<App title="Ledger">
+	<div class="flex flex-col gap-1">
+		<h1 class="text-2xl font-semibold tracking-tight">Ledger</h1>
+		<p class="text-sm text-muted-foreground">
+			Every action octarr considered, written down before anything is sent: who asked, what it aimed
+			at, and what came of it.
+		</p>
+	</div>
+	{error !== null && (
+		<Alert variant="destructive" title="That didn't go through">
+			{error}
+		</Alert>
+	)}
+	{notice !== null && error === null && <Alert variant="success">{notice}</Alert>}
+	{confirming !== null ? (
+		<Card class="flex flex-col gap-3" data-confirming={confirming.id}>
+			<h2 class="text-base font-medium">Undo: {confirming.description}?</h2>
+			<p class="text-sm">
+				Changing this back deletes or replaces data, and octarr can't bring it back.
+			</p>
+			<div class="flex flex-wrap gap-2">
+				<form method="post" action="/ledger">
+					<input type="hidden" name="intent" value="undo" />
+					<input type="hidden" name="id" value={confirming.id} />
+					<input type="hidden" name="confirmed" value="true" />
+					<Button type="submit" variant="destructive" size="sm">
+						Undo
+					</Button>
+				</form>
+				<ButtonLink href="/ledger" variant="ghost" size="sm">
+					Cancel
+				</ButtonLink>
+			</div>
+		</Card>
+	) : (
+		<Live topic="core.actions" {src} announce="The ledger changed.">
+			<ActionLedger {ledger} {admin} {filter} />
+		</Live>
+	)}
+	<ActionLedger slot="fragment" {ledger} {admin} {filter} />
+</App>

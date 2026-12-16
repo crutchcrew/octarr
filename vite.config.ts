@@ -11,12 +11,12 @@ export default defineConfig({
 		// The Astro packages format their markup, and sort Tailwind classes against their own stylesheet
 		overrides: [
 			{
-				files: ['packages/app/**'],
+				files: ['apps/**', 'packages/core/**'],
 				options: fmt.client.with({
 					astro: true,
 					sortTailwindcss: {
 						functions: ['cx', 'createVariants'],
-						stylesheet: 'packages/app/src/main.css',
+						stylesheet: 'packages/core/src/main.css',
 					},
 				}),
 			},
@@ -49,7 +49,7 @@ export default defineConfig({
 				rules: { 'eslint/no-undef': 'error', 'eslint/no-useless-assignment': 'off' },
 			},
 			// Astro route files take their parameter names (`[id].ts`), and the rule can't be disabled inline
-			{ files: ['packages/*/src/pages/**'], rules: { 'unicorn/filename-case': 'off' } },
+			{ files: ['apps/*/src/pages/**'], rules: { 'unicorn/filename-case': 'off' } },
 		],
 		rules: {
 			// Import Bun's APIs from 'bun', so the code that uses them is visible in imports

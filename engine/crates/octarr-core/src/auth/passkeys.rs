@@ -11,7 +11,7 @@ use super::users::id_from;
 pub const MAX_PASSKEYS: i64 = 20;
 
 /// The longest name a passkey is listed under, as `PASSKEY_NAME_MAX_LENGTH` in
-/// `packages/app/src/lib/limits.ts`. A test below reads that file and fails when the two drift
+/// `packages/core/src/lib/limits.ts`. A test below reads that file and fails when the two drift
 /// apart.
 pub const PASSKEY_NAME_MAX_LENGTH: usize = 64;
 
@@ -572,7 +572,7 @@ mod tests {
 	fn the_form_allows_a_name_as_long_as_is_kept() {
 		let limits = ok(std::fs::read_to_string(concat!(
 			env!("CARGO_MANIFEST_DIR"),
-			"/../../../packages/app/src/lib/limits.ts"
+			"/../../../packages/core/src/lib/limits.ts"
 		)));
 
 		assert!(

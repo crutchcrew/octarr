@@ -1,0 +1,149 @@
+---
+import App from '@octarr/core/layouts/app'
+import { field } from '@octarr/core/lib/form'
+import { PASSWORD_MIN_LENGTH } from '@octarr/core/lib/limits'
+import { engine } from '@octarr/core/server/engine'
+import { Alert } from '@octarr/ui/alert'
+import { Badge } from '@octarr/ui/badge'
+import { Button } from '@octarr/ui/button'
+import { Card } from '@octarr/ui/card'
+import { Field, FieldDescription, FieldLabel } from '@octarr/ui/field'
+import { PasswordInput } from '@octarr/ui/password-input'
+
+import PasskeyAdd from '#/components/passkey-add.astro'
+
+let error: string | null = null
+
+let changed = false
+
+if (Astro.request.method === 'POST') {
+	const form = await Astro.request.formData()
+
+	const outcome = await engine().changePassword(Astro.request, {
+		current: field(form, 'current'),
+		next: field(form, 'next'),
+	})
+
+	if (outcome.ok) {
+		changed = true
+	} else {
+		error = outcome.message
+		Astro.response.status = outcome.status
+	}
+}
+
+const listed = await engine().passkeys(Astro.request)
+
+// The engine only lets signed-in people this far. A session that ended since goes back to sign in;
+// anything else is the engine not answering.
+if (!listed.ok) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return listed.status === 401
+		? Astro.redirect('/login', 303)
+		: new Response(`${listed.message}\n`, { status: listed.status })
+}
+
+const { passkeys } = listed
+
+// The server doesn't know the reader's time zone, so a day is all it says, and in UTC
+const dates = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' })
+
+function day(milliseconds: number): string {
+	return dates.format(milliseconds)
+}
+---
+
+<App title="Account">
+	<h1 class="text-2xl font-semibold tracking-tight">Account</h1>
+	{Astro.locals.user?.role === 'admin' && (
+		<Card class="flex max-w-lg flex-col gap-3">
+			<h2 class="text-lg font-semibold">Administration</h2>
+			<nav aria-label="Administration">
+				<ul class="flex flex-col gap-1 text-sm">
+					<li>
+						<a href="/account/events" class="underline underline-offset-4 hover:text-foreground">
+							Events
+						</a>
+						<span class="text-muted-foreground"> · the event bus and its streams</span>
+					</li>
+					<li>
+						<a href="/account/tokens" class="underline underline-offset-4 hover:text-foreground">
+							API tokens
+						</a>
+						<span class="text-muted-foreground"> · what scripts sign in with</span>
+					</li>
+				</ul>
+			</nav>
+		</Card>
+	)}
+	<Card class="flex max-w-lg flex-col gap-5">
+		<div class="flex flex-col gap-1">
+			<h2 class="text-lg font-semibold">Password</h2>
+			<p class="text-sm text-muted-foreground">Changing it signs you out on your other devices.</p>
+		</div>
+		<form method="post" class="flex flex-col gap-4">
+			{error && <Alert variant="destructive">{error}</Alert>}
+			{changed && <Alert variant="success">Your password is changed.</Alert>}
+			<Field>
+				<FieldLabel for="current">Current password</FieldLabel>
+				<PasswordInput id="current" name="current" autocomplete="current-password" required />
+			</Field>
+			<Field>
+				<FieldLabel for="next">New password</FieldLabel>
+				<PasswordInput
+					id="next"
+					name="next"
+					autocomplete="new-password"
+					required
+					minlength={PASSWORD_MIN_LENGTH}
+				/>
+				<FieldDescription>At least {PASSWORD_MIN_LENGTH} characters.</FieldDescription>
+			</Field>
+			<div>
+				<Button type="submit">Change password</Button>
+			</div>
+		</form>
+	</Card>
+	<Card class="flex max-w-lg flex-col gap-5">
+		<div class="flex flex-col gap-1">
+			<h2 class="text-lg font-semibold">Passkeys</h2>
+			<p class="text-sm text-muted-foreground">
+				Sign in with your fingerprint, face, screen lock or a security key instead of your password.
+			</p>
+		</div>
+		{passkeys.length === 0 ? (
+			<p class="text-sm text-muted-foreground">No passkeys yet.</p>
+		) : (
+			<ul aria-label="Your passkeys" class="flex flex-col divide-y divide-border">
+				{passkeys.map((passkey) => (
+					<li class="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
+						<div class="flex min-w-0 flex-1 flex-col gap-0.5">
+							<p class="flex items-center gap-2 text-sm font-medium">
+								<span class="truncate">{passkey.name}</span>
+								{passkey.backedUp && <Badge>Synced</Badge>}
+							</p>
+							<p class="text-sm text-muted-foreground">
+								Added {day(passkey.createdAt)} ·{' '}
+								{passkey.lastUsedAt === null
+									? 'Never used'
+									: `Last used ${day(passkey.lastUsedAt)}`}
+							</p>
+						</div>
+						<form method="post" action="/api/passkeys/remove">
+							<input type="hidden" name="id" value={passkey.id} />
+							<Button
+								type="submit"
+								variant="outline"
+								size="sm"
+								aria-label={`Remove ${passkey.name}`}
+							>
+								Remove
+							</Button>
+						</form>
+					</li>
+				))}
+			</ul>
+		)}
+		<PasskeyAdd />
+	</Card>
+</App>
