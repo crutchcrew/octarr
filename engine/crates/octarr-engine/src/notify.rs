@@ -7,7 +7,9 @@
 //! publishes what goes out. A notification is marked sent once ntfy took it, or once it was told
 //! already. A line for the digest is marked as queued, and sent only once ntfy took the digest:
 //! the digest lives in the notifier's memory, so a notifier that starts afresh, after a restart or
-//! when the apps' secrets change, is handed the queued lines again first. One ntfy refused waits
+//! when the apps' secrets change, is handed the queued lines again first, and takes up after the
+//! last digest sent, which the database keeps. What ntfy took and the outbox could not mark is
+//! marked first on the next pass, never sent again. One ntfy refused waits
 //! longer after each try and leaves room for the rest; one held back under the flood cap stays for
 //! a later pass. Once the engine begins to stop, a pass starts nothing more: a send already on its
 //! way may finish and be recorded.
@@ -35,7 +37,7 @@ use octarr_core::jobs::{CORE_OWNER, Job, JobError, Stopping};
 use octarr_core::log;
 use octarr_core::notify::{
 	ANSWER_PAGE, ActionClass, AnswerPage, BaseUrl, ButtonKind, Category, Choice, Decision,
-	DigestSchedule, Effect, Event, IncidentKey, LocalOffset, Notification, Notifier,
+	DigestSchedule, Effect, Event, IncidentKey, LastDigest, LocalOffset, Notification, Notifier,
 	NotifyTransport, Outcome, Priority, Redactor, Reminder, Route, Settings, Signal, TapKey,
 	TransportError,
 };
@@ -333,6 +335,18 @@ pub struct Pass {
 	pub digest: Option<Outcome>,
 	/// Marked sent because the digest that held them went out.
 	pub digested: usize,
+	/// Marked sent now, after ntfy took them on an earlier pass whose marking failed.
+	pub acked: usize,
+}
+
+/// What ntfy took that the outbox has not yet marked: its marking failed, and the next pass marks
+/// it before it hands over anything, so nothing ntfy took is sent again.
+#[derive(Default)]
+struct Unacked {
+	/// Notifications ntfy took, alone or in a digest.
+	ids: Vec<String>,
+	/// The last digest sent, not yet kept.
+	digest: Option<LastDigest>,
 }
 
 /// The notifier, the secrets its redactor was built with, and what waits in its digest.
@@ -359,6 +373,7 @@ pub struct Outbox {
 	/// `None` while notifications are off: no topic or no public origin.
 	channel: Option<Channel>,
 	built: Mutex<Option<Built>>,
+	unacked: Mutex<Unacked>,
 	/// Once the engine begins to stop, no try starts.
 	halt: Arc<Halt>,
 }
@@ -419,6 +434,7 @@ impl Outbox {
 			apps,
 			channel,
 			built: Mutex::new(None),
+			unacked: Mutex::new(Unacked::default()),
 			halt: Arc::new(Halt::default()),
 		})
 	}
@@ -485,6 +501,57 @@ impl Outbox {
 		self.built.lock().unwrap_or_else(PoisonError::into_inner)
 	}
 
+	fn unacked(&self) -> std::sync::MutexGuard<'_, Unacked> {
+		self.unacked.lock().unwrap_or_else(PoisonError::into_inner)
+	}
+
+	/// Marks sent what ntfy took, and keeps the last digest sent if `digest` is one: noted first,
+	/// so a marking that fails is tried again by the next pass.
+	async fn ack(
+		&self,
+		ids: Vec<String>,
+		digest: Option<LastDigest>,
+	) -> Result<usize, ActionError> {
+		{
+			let mut unacked = self.unacked();
+			for id in ids {
+				if !unacked.ids.contains(&id) {
+					unacked.ids.push(id);
+				}
+			}
+			unacked.digest = digest.or(unacked.digest);
+		}
+
+		self.settle().await
+	}
+
+	/// Marks sent every notification ntfy took that is not marked yet, and keeps the last digest
+	/// sent. How many it marked; an error leaves the rest for the next pass.
+	async fn settle(&self) -> Result<usize, ActionError> {
+		let (ids, digest) = {
+			let unacked = self.unacked();
+			(unacked.ids.clone(), unacked.digest)
+		};
+
+		if let Some(digest) = digest {
+			self.kernel.keep_last_digest(digest).await?;
+			let mut unacked = self.unacked();
+			if unacked.digest == Some(digest) {
+				unacked.digest = None;
+			}
+		}
+
+		if ids.is_empty() {
+			return Ok(0);
+		}
+
+		// All of them or none, and forgotten only then
+		self.kernel.mark_notifications_sent(ids.clone()).await?;
+		self.unacked().ids.retain(|id| !ids.contains(id));
+
+		Ok(ids.len())
+	}
+
 	/// Whether a line of `incident` waits in the digest now.
 	fn holds(&self, incident: &str) -> bool {
 		self.lock()
@@ -528,6 +595,11 @@ impl Outbox {
 	) -> Result<bool, ActionError> {
 		if self.lock().as_ref().is_none_or(|built| built.replayed) {
 			return Ok(true);
+		}
+
+		// The digests it starts with come after the last one sent, before or since a restart
+		if let Some(last) = self.kernel.last_digest().await? {
+			notifier.resume_digest(last);
 		}
 
 		let mut after = String::new();
@@ -593,19 +665,16 @@ impl Outbox {
 		pass.digest = digest;
 
 		if digest == Some(Outcome::Sent) {
+			// The digest's lines leave it now: ntfy took them, and a marking that fails is
+			// tried again before anything else
 			let sent: Vec<String> = self
 				.lock()
-				.as_ref()
-				.map_or_default(|built| built.queued.iter().map(|(id, _)| id.clone()).collect());
+				.as_mut()
+				.map_or_default(|built| built.queued.drain(..).map(|(id, _)| id).collect());
+			let count = sent.len();
 
-			// The digest's lines are marked in one go, all of them or none, and forgotten only
-			// then
-			self.kernel.mark_notifications_sent(sent.clone()).await?;
-			pass.digested += sent.len();
-
-			if let Some(built) = self.lock().as_mut() {
-				built.queued.retain(|(id, _)| !sent.contains(id));
-			}
+			self.ack(sent, notifier.last_digest()).await?;
+			pass.digested += count;
 		}
 
 		Ok(())
@@ -628,6 +697,9 @@ impl Outbox {
 		if self.apps.ntfy().is_none() || stopping.is_stopping() {
 			return Ok(pass);
 		}
+
+		// What ntfy took on an earlier pass is marked first, so none of it goes out again
+		pass.acked = self.settle().await?;
 
 		self.halt.watch(stopping);
 		let notifier = self.notifier(channel).map_err(ActionError::Invalid)?;
@@ -668,7 +740,7 @@ impl Outbox {
 					pass.queued += 1;
 				}
 				Outcome::Sent | Outcome::Deduplicated | Outcome::QueuedForDigest => {
-					self.kernel.mark_notification_sent(&unsent.id).await?;
+					self.ack(vec![unsent.id.clone()], None).await?;
 					pass.handed += 1;
 					failures = 0;
 				}

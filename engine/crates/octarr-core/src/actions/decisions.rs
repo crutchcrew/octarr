@@ -15,6 +15,20 @@ use super::views::{
 	NotificationsAnswer, OneTapAnswer, OneTapLink, Outcome, OutcomeKind,
 };
 use crate::db::DbError;
+use crate::notify::LastDigest;
+
+/// The row of `settings` that keeps the last digest sent: its slot and number.
+const LAST_DIGEST_KEY: &str = "notify.last_digest";
+
+/// A kept last digest, `<slot> <number>`.
+fn read_last_digest(value: &str) -> Option<LastDigest> {
+	let (slot, number) = value.split_once(' ')?;
+
+	Some(LastDigest {
+		slot: slot.parse().ok()?,
+		number: number.parse().ok()?,
+	})
+}
 use crate::log;
 
 /// The answer that runs the prepared action.
@@ -888,6 +902,77 @@ impl Kernel {
 						params![id, clock(), RETRY_FIRST_MS, RETRY_MAX_MS],
 					)? == 1,
 				)
+			})
+			.await?)
+	}
+
+	/// The last digest the outbox's notifier sent, as [`Kernel::keep_last_digest`] kept it.
+	/// `None` before the first, or for a value no octarr wrote.
+	///
+	/// # Errors
+	///
+	/// When the database can't be read.
+	pub async fn last_digest(&self) -> Result<Option<LastDigest>, ActionError> {
+		let kept: Option<String> = self
+			.inner
+			.db
+			.read(|connection| {
+				Ok::<_, DbError>(
+					connection
+						.query_row(
+							"SELECT value FROM settings WHERE key = ?1",
+							[LAST_DIGEST_KEY],
+							|row| row.get(0),
+						)
+						.optional()?,
+				)
+			})
+			.await?;
+
+		Ok(kept.as_deref().and_then(read_last_digest))
+	}
+
+	/// Keeps `last` as the last digest sent, so a notifier that starts afresh takes up after
+	/// it. A later digest kept already stays: the slot only moves forward.
+	///
+	/// # Errors
+	///
+	/// When the database can't be written.
+	pub async fn keep_last_digest(&self, last: LastDigest) -> Result<(), ActionError> {
+		let clock = std::sync::Arc::clone(&self.inner.clock);
+
+		Ok(self
+			.inner
+			.db
+			.write(move |tx| {
+				let kept: Option<String> = tx
+					.query_row(
+						"SELECT value FROM settings WHERE key = ?1",
+						[LAST_DIGEST_KEY],
+						|row| row.get(0),
+					)
+					.optional()?;
+
+				if kept
+					.as_deref()
+					.and_then(read_last_digest)
+					.is_some_and(|kept| kept.slot > last.slot)
+				{
+					return Ok::<_, DbError>(());
+				}
+
+				tx.execute(
+					"INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+					 ON CONFLICT (key) DO UPDATE SET value = excluded.value,
+						updated_at = excluded.updated_at",
+					params![
+						LAST_DIGEST_KEY,
+						format!("{} {}", last.slot, last.number),
+						clock()
+					],
+				)?;
+
+				Ok(())
 			})
 			.await?)
 	}

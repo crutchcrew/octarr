@@ -161,6 +161,17 @@ impl DigestSchedule {
 	}
 }
 
+/// The last digest that went out: the slot it was due at, and how many went out until it. Kept
+/// across restarts, so a notifier that starts afresh neither sends that digest again nor names
+/// the next one as it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastDigest {
+	/// The slot, in Unix seconds.
+	pub slot: i64,
+	/// How many digests went out, this one with them.
+	pub number: u64,
+}
+
 /// The lines waiting for the next digest.
 #[derive(Debug, Default)]
 pub(super) struct Pending {
@@ -339,6 +350,26 @@ impl Pending {
 			(newer, older) => newer.or(older),
 		};
 		self.in_flight = false;
+	}
+
+	/// The last digest that went out, if one did.
+	pub(super) fn last(&self) -> Option<LastDigest> {
+		self.last_slot.map(|slot| LastDigest {
+			slot,
+			number: self.number,
+		})
+	}
+
+	/// Takes up where an earlier notifier left off: no digest is due at or before the slot of
+	/// `last`, and the count goes on from its number. A later slot kept here already stays.
+	pub(super) fn resume(&mut self, last: LastDigest, schedule: &DigestSchedule) {
+		self.last_slot = Some(self.last_slot.map_or(last.slot, |kept| kept.max(last.slot)));
+		self.number = self.number.max(last.number);
+		self.due = self
+			.lines
+			.iter()
+			.map(|line| self.deadline(line.category, line.queued_at, schedule))
+			.min();
 	}
 
 	/// Remembers that the digest of `slot` went out. What came in while it was out is due at

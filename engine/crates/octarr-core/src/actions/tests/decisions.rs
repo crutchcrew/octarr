@@ -1446,6 +1446,28 @@ async fn the_digest_s_lines_are_read_page_by_page_and_marked_sent_together() {
 }
 
 #[tokio::test]
+async fn the_last_digest_kept_only_moves_forward() {
+	use crate::notify::LastDigest;
+	let rig = Rig::new().await;
+	let first = LastDigest {
+		slot: 1_000,
+		number: 3,
+	};
+	let older = LastDigest {
+		slot: 900,
+		number: 9,
+	};
+
+	let none = ok(rig.kernel.last_digest().await);
+	ok(rig.kernel.keep_last_digest(first).await);
+	ok(rig.kernel.keep_last_digest(older).await);
+	let kept = ok(rig.kernel.last_digest().await);
+
+	assert_eq!(none, None);
+	assert_eq!(kept, Some(first));
+}
+
+#[tokio::test]
 async fn a_refused_notification_waits_longer_each_time_and_leaves_room_for_the_rest() {
 	let rig = Rig::new().await;
 	rig.propose("ask", "abc").await;

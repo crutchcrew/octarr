@@ -250,6 +250,29 @@ impl Rig {
 		Ok(())
 	}
 
+	/// Makes every write that marks a notification sent fail, as a full disk would, until
+	/// [`Rig::mend`].
+	async fn break_marking(&self) -> Result<(), octarr_core::db::DbError> {
+		self.db
+			.write(|tx| {
+				tx.execute_batch(
+					"CREATE TRIGGER refuse_marking BEFORE UPDATE OF sent_at ON decision_notifications
+					BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;",
+				)?;
+				Ok(())
+			})
+			.await
+	}
+
+	async fn mend(&self) -> Result<(), octarr_core::db::DbError> {
+		self.db
+			.write(|tx| {
+				tx.execute_batch("DROP TRIGGER refuse_marking;")?;
+				Ok(())
+			})
+			.await
+	}
+
 	fn advance(&self, seconds: i64) {
 		self.clock.fetch_add(seconds * 1000, Ordering::AcqRel);
 	}
@@ -782,4 +805,105 @@ fn only_a_refusal_that_would_repeat_is_final() {
 		refusal(&Error::Connect(String::new())),
 		TransportError::Retryable
 	);
+}
+
+/// The `sequence_id` of each message ntfy took, in order.
+fn sequences(ntfy: &MockNtfy) -> Vec<String> {
+	ntfy.notifications()
+		.iter()
+		.filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok())
+		.map(|body| body["sequence_id"].as_str().unwrap_or_default().to_owned())
+		.collect()
+}
+
+#[tokio::test]
+async fn a_message_ntfy_took_whose_marking_failed_is_marked_on_the_next_pass_not_sent_again()
+-> TestResult {
+	let ntfy = ntfy().await?;
+	let rig = Rig::new(Some(&ntfy)).await?;
+	let outbox = rig.outbox(Some(TOPIC))?;
+	rig.propose("ask", "Replace a file").await?;
+	rig.break_marking().await?;
+
+	let failed = outbox.pass(NOW, &Stopping::never()).await;
+	rig.mend().await?;
+	let next = outbox.pass(NOW + 30, &Stopping::never()).await?;
+
+	assert!(failed.is_err());
+	assert_eq!((next.acked, next.handed), (1, 0));
+	assert_eq!(messages(&ntfy).len(), 1);
+	assert_eq!(rig.kernel.unsent_notifications(10).await?.len(), 0);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_digest_whose_lines_could_not_be_marked_is_marked_on_the_next_pass_not_sent_again()
+-> TestResult {
+	let ntfy = ntfy().await?;
+	let rig = Rig::new(Some(&ntfy)).await?;
+	let mut outbox = rig.outbox(Some(TOPIC))?;
+	once(&mut outbox);
+	let later = rig.default_one(&outbox).await?;
+	outbox.pass(later, &Stopping::never()).await?;
+	let slot = later + 6 * 3600;
+	rig.break_marking().await?;
+
+	let failed = outbox.pass(slot, &Stopping::never()).await;
+	rig.mend().await?;
+	let next = outbox.pass(slot + 30, &Stopping::never()).await?;
+	let restarted = rig.outbox(Some(TOPIC))?;
+	let after = restarted.pass(slot + 60, &Stopping::never()).await?;
+
+	assert!(failed.is_err());
+	assert_eq!((next.acked, next.digest), (1, None));
+	assert_eq!((after.queued, after.digest), (0, None));
+	assert_eq!(messages(&ntfy).len(), 2);
+	assert_eq!(
+		rig.kernel
+			.queued_notifications("")
+			.await?
+			.notifications
+			.len(),
+		0
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_digest_sent_before_a_restart_is_neither_sent_again_nor_named_again_after_it()
+-> TestResult {
+	let ntfy = ntfy().await?;
+	let rig = Rig::new(Some(&ntfy)).await?;
+	let mut before = rig.outbox(Some(TOPIC))?;
+	once(&mut before);
+	let later = rig.default_one(&before).await?;
+	before.pass(later, &Stopping::never()).await?;
+	// 08:00 UTC is 09:00 an hour east of UTC
+	let slot = later + 6 * 3600;
+	let first = before.pass(slot, &Stopping::never()).await?;
+	drop(before);
+	// A line queued before the restart, as of a moment before that digest's slot
+	let id = rig.propose_at("ask", "b1", "Replace another file").await?;
+	rig.queue_weekly(&id, 1).await?;
+
+	let mut after = rig.outbox(Some(TOPIC))?;
+	once(&mut after);
+	let restarted = after.pass(slot + 60, &Stopping::never()).await?;
+	let next = after.pass(slot + DAY, &Stopping::never()).await?;
+	let sent = sequences(&ntfy);
+
+	assert_eq!(first.digest, Some(Outcome::Sent));
+	assert_eq!((restarted.queued, restarted.digest), (1, None));
+	assert_eq!((next.digest, next.digested), (Some(Outcome::Sent), 1));
+	assert_eq!(sent.len(), 4);
+	// The two digests are two messages to ntfy, not one sent again
+	assert_ne!(sent[1], sent[3]);
+	assert_eq!(
+		rig.kernel.last_digest().await?,
+		Some(LastDigest {
+			slot: slot + DAY,
+			number: 2,
+		})
+	);
+	Ok(())
 }

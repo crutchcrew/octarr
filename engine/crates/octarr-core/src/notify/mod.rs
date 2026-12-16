@@ -41,7 +41,7 @@ use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-pub use digest::{DigestSchedule, FixedOffset, LINES_MAX, LocalOffset};
+pub use digest::{DigestSchedule, FixedOffset, LINES_MAX, LastDigest, LocalOffset};
 pub use event::{
 	ActionClass, AnswerPage, Category, Choice, Decision, Effect, Event, IncidentKey, OneTap,
 	Reminder, Route, Signal,
@@ -309,6 +309,19 @@ impl<T> Notifier<T> {
 		} else {
 			state.pending.due
 		}
+	}
+
+	/// The last digest that went out, for the caller to keep across a restart.
+	pub fn last_digest(&self) -> Option<LastDigest> {
+		self.lock().pending.last()
+	}
+
+	/// Takes up the digests where `last`, kept from an earlier notifier, left them: the digest
+	/// of its slot is not sent again, and the next one is named after it. Called before the
+	/// lines of that notifier are queued again, so they are due after it.
+	pub fn resume_digest(&self, last: LastDigest) {
+		let mut state = self.lock();
+		state.pending.resume(last, &self.settings.digest);
 	}
 
 	/// How many lines wait for the next digest.
