@@ -18,6 +18,9 @@
 //! that type's `example`. Port 0 picks a free port. Once every mock listens, one line per mock
 //! goes to standard output, `<name> <base URL>`, and the process serves until it is killed.
 //!
+//! A `sonarr` entry with `"overdue": true` and no `state` serves `SonarrState::overdue`: the
+//! example, and one more show with an episode overdue for a search.
+//!
 //! `radarr` and `prowlarr` entries work the same way, with a `RadarrState` and a `ProwlarrState`.
 //!
 //! `seerr` and `jellyfin` entries work the same way, with a `SeerrState` and a `JellyfinState`.
@@ -56,6 +59,9 @@ struct Entry<S> {
 	#[serde(default)]
 	api_key: String,
 	state: Option<S>,
+	/// For a `sonarr`: serve the example with an overdue episode.
+	#[serde(default)]
+	overdue: bool,
 }
 
 /// An entry for an app that takes a user and a password.
@@ -84,6 +90,15 @@ struct File {
 	transmission: Option<Login<TransmissionState>>,
 }
 
+/// What a `sonarr` entry serves: its `state`, or the example, with an overdue episode if asked.
+fn sonarr_state(entry: &Entry<SonarrState>) -> SonarrState {
+	match &entry.state {
+		Some(state) => state.clone(),
+		None if entry.overdue => SonarrState::overdue(&entry.api_key),
+		None => SonarrState::example(&entry.api_key),
+	}
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
 	match serve().await {
@@ -105,9 +120,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 	// The handles are kept until the end: dropping one stops its server
 	let sonarr = match file.sonarr {
 		Some(entry) => {
-			let mut state = entry
-				.state
-				.unwrap_or_else(|| SonarrState::example(&entry.api_key));
+			let mut state = sonarr_state(&entry);
 			state.api_key = entry.api_key;
 			let mock = sonarr::start_on(entry.listen, state).await?;
 			lines.push(format!("sonarr {}", mock.url()));

@@ -133,7 +133,7 @@ pub async fn overview(db: &ServiceDatabase) -> Result<OverviewAnswer, DbError> {
 
 		let mut statement = connection.prepare(
 			"SELECT key, cause, state, priority, items, scope, proposal, evidence, since,
-				last_seen_at
+				last_seen_at, id
 			FROM healer_incidents WHERE resolved_at IS NULL ORDER BY since, key",
 		)?;
 		let incidents = statement
@@ -145,6 +145,7 @@ pub async fn overview(db: &ServiceDatabase) -> Result<OverviewAnswer, DbError> {
 					.and_then(|value| value["summary"].as_str().map(str::to_owned))
 					.unwrap_or_default();
 				Ok(IncidentRow {
+					id: row.get(10)?,
 					key: row.get(0)?,
 					cause_title: cause_title(&cause),
 					cause,

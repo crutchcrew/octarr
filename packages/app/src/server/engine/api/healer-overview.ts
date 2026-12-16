@@ -86,6 +86,10 @@ export interface HealerCounts {
  * An incident on record.
  */
 export interface IncidentRow {
+	/**
+	 * What `incidents/{id}` reads: a link names an incident by it, not by its key.
+	 */
+	id: number
 	key: string
 	/**
 	 * The catalogue id: `F-Q9`.

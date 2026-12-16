@@ -3351,7 +3351,7 @@ fn assert_refused_to_boot(code: Option<i32>, output: &str, parts: &[&str]) {
 }
 
 /// Every table a fresh database holds once the head and every service migrated it.
-const TABLES: [&str; 36] = [
+const TABLES: [&str; 37] = [
 	"action_attempt_resets",
 	"action_ledger",
 	"action_modes",
@@ -3387,6 +3387,8 @@ const TABLES: [&str; 36] = [
 	"schema_migrations",
 	"sessions",
 	"settings",
+	// SQLite's own, kept for the healer's incident ids, which are never given twice
+	"sqlite_sequence",
 	"users",
 ];
 

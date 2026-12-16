@@ -37,8 +37,10 @@ struct Unanswered {
 	message: &'static str,
 }
 
-fn answered<T: Serialize>(result: Result<T, DbError>) -> Response {
-	match result {
+/// The answer, every text in it scrubbed of the apps' credentials: a title or a message is the
+/// app's text, and can hold one.
+fn answered<T: Serialize>(context: &Context, result: Result<T, DbError>) -> Response {
+	match result.and_then(|answer| crate::explain::scrubbed_value(context, answer)) {
 		Ok(answer) => json(StatusCode::OK, &answer),
 		Err(error) => {
 			log::warn(format_args!("healer: a page's read failed: {error}"));
@@ -63,15 +65,15 @@ pub fn routes(context: &Context, shared: &Arc<Shared>) -> Router {
 	Router::new()
 		.route(
 			"/overview",
-			get(move || async move { answered(store::overview(overview.db()).await) }),
+			get(move || async move { answered(&overview, store::overview(overview.db()).await) }),
 		)
 		.route(
 			"/library",
-			get(move || async move { answered(store::library(library.db()).await) }),
+			get(move || async move { answered(&library, store::library(library.db()).await) }),
 		)
 		.route(
 			"/queue",
-			get(move || async move { answered(store::queue(queue.db()).await) }),
+			get(move || async move { answered(&queue, store::queue(queue.db()).await) }),
 		)
 		.route(
 			"/webhooks/{app}",

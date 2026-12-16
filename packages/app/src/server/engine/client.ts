@@ -20,6 +20,9 @@ import type { ServicesAnswer } from './api/core-services'
 import type { DownloadsStatus } from './api/downloads-status'
 import type { TransferAnswer } from './api/downloads-transfer'
 import type { TransfersAnswer } from './api/downloads-transfers'
+import type { CompletenessAnswer } from './api/healer-completeness'
+import type { ExplainAnswer } from './api/healer-explain'
+import type { IncidentDetail, IncidentsAnswer } from './api/healer-incidents'
 import type { LibraryAnswer } from './api/healer-library'
 import type { OverviewAnswer } from './api/healer-overview'
 import type { QueueAnswer } from './api/healer-queue'
@@ -79,6 +82,17 @@ export interface EngineApi {
 	healerLibrary: (request: Request) => Promise<Answer<LibraryAnswer>>
 	/** Every queue row with the transfer it is joined to, or why it has none. */
 	healerQueue: (request: Request) => Promise<Answer<QueueAnswer>>
+	/** The incidents on record that match the page's filters, and what each would get done. */
+	healerIncidents: (request: Request, filter: URLSearchParams) => Promise<Answer<IncidentsAnswer>>
+	/** One incident with its evidence, its items and what octarr would do about it. */
+	healerIncident: (request: Request, key: string) => Promise<Answer<IncidentDetail>>
+	/** Why the items the query names are where they are. */
+	healerExplain: (request: Request, query: URLSearchParams) => Promise<Answer<ExplainAnswer>>
+	/** Each season of the shows the query names, with what has aired and what has a file. */
+	healerCompleteness: (
+		request: Request,
+		query: URLSearchParams,
+	) => Promise<Answer<CompletenessAnswer>>
 	downloadsStatus: (request: Request) => Promise<Answer<DownloadsStatus>>
 	/** One page of every download client's transfers, and every client's panel. */
 	downloadsTransfers: (request: Request, query: URLSearchParams) => Promise<Answer<TransfersAnswer>>
@@ -104,6 +118,13 @@ export interface EngineApi {
 	answer: (request: Request, id: string, answer: DecisionAnswer) => Promise<Answer<AnswerOutcome>>
 	/** Answers a decision with what a one-tap link names. */
 	answerOneTap: (request: Request, token: string) => Promise<Answer<AnswerOutcome>>
+}
+
+/** `path` with `query` after it, or alone when the query is empty. */
+function withQuery(path: string, query: URLSearchParams): string {
+	const search = query.toString()
+
+	return search === '' ? path : `${path}?${search}`
 }
 
 export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): EngineApi {
@@ -182,6 +203,12 @@ export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): 
 		healerOverview: async (request) => get(request, 'healer/overview'),
 		healerLibrary: async (request) => get(request, 'healer/library'),
 		healerQueue: async (request) => get(request, 'healer/queue'),
+		healerIncidents: async (request, filter) => get(request, withQuery('healer/incidents', filter)),
+		healerIncident: async (request, key) =>
+			get(request, `healer/incidents/${encodeURIComponent(key)}`),
+		healerExplain: async (request, query) => get(request, withQuery('healer/explain', query)),
+		healerCompleteness: async (request, query) =>
+			get(request, withQuery('healer/completeness', query)),
 		downloadsStatus: async (request) => get(request, 'downloads/status'),
 		downloadsTransfers: async (request, query) => {
 			const search = query.toString()

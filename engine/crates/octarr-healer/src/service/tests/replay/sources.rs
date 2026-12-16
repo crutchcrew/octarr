@@ -286,6 +286,53 @@ async fn an_indexer_status_that_could_not_be_read_resolves_nothing() -> TestResu
 	replay.finish().await
 }
 
+/// An incident a later full pass no longer finds is resolved in its row alone, its body left as
+/// the last pass that held it wrote it: what the incident says of itself is read from the row.
+#[tokio::test]
+async fn an_incident_a_later_pass_no_longer_finds_says_it_resolved() -> TestResult {
+	let (state, _, _) = gapped_library();
+	let replay = Replay::start("resolved-prose", Setup::new(state)).await?;
+	replay.pass().await?;
+	let key = "season:1:1:F-S1";
+	assert!(open_keys(&replay.overview().await?).contains(key));
+	let path = format!("/api/v1/healer/incidents/{key}");
+	let seen = replay.get(&path).await?;
+
+	// Every episode of the season gets its file
+	{
+		let mut sonarr = replay.sonarr.state();
+		let mut files = Vec::new();
+		for episode in &mut sonarr.episodes {
+			if episode["seriesId"] == 1
+				&& episode["seasonNumber"] == 1
+				&& episode["hasFile"] != true
+			{
+				let id = episode["id"].as_i64().unwrap_or_default();
+				episode["hasFile"] = json!(true);
+				episode["episodeFileId"] = json!(id);
+				files.push(mock::episode_file(id, 1, 1));
+			}
+		}
+		sonarr.episode_files.extend(files);
+	}
+	replay.wait(FULL);
+	replay.pass().await?;
+	let resolved = replay.get(&path).await?;
+
+	let text = |detail: &Value| {
+		detail["explanation"]
+			.as_str()
+			.unwrap_or_default()
+			.to_owned()
+	};
+	assert!(text(&seen).contains("It was last seen at"), "{seen}");
+	assert_eq!(resolved["summary"]["state"], "resolved", "{resolved}");
+	assert!(resolved["summary"]["resolvedAt"].is_i64(), "{resolved}");
+	assert!(text(&resolved).contains("It resolved at"), "{resolved}");
+	assert!(!text(&resolved).contains("last seen"), "{resolved}");
+	replay.finish().await
+}
+
 #[tokio::test]
 async fn a_restart_s_degraded_first_pass_resolves_nothing_it_could_not_see() -> TestResult {
 	let (state, _, _) = gapped_library();

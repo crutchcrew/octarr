@@ -78,6 +78,38 @@ describe('createEngineApi', () => {
 		])
 	})
 
+	it('asks the healer’s explanations with their queries and an incident’s key escaped', async () => {
+		const asked: string[] = []
+
+		const send = mock(async (url: string, _init: RequestInit) => {
+			const address = new URL(url)
+
+			asked.push(`${address.pathname}${address.search}`)
+
+			return Response.json({})
+		})
+
+		const api = createEngineApi(SETTINGS, send)
+
+		const reader = new Request('http://localhost/')
+
+		await api.healerIncidents(reader, new URLSearchParams())
+		await api.healerIncidents(reader, new URLSearchParams({ status: 'all', cause: 'F-Q9' }))
+		await api.healerIncident(reader, 'season:1:2:F-S1')
+		await api.healerExplain(reader, new URLSearchParams({ q: 'a b', season: '1' }))
+		await api.healerCompleteness(reader, new URLSearchParams())
+		await api.healerCompleteness(reader, new URLSearchParams({ series: '4' }))
+
+		expect(asked).toEqual([
+			'/api/v1/healer/incidents',
+			'/api/v1/healer/incidents?status=all&cause=F-Q9',
+			'/api/v1/healer/incidents/season%3A1%3A2%3AF-S1',
+			'/api/v1/healer/explain?q=a+b&season=1',
+			'/api/v1/healer/completeness',
+			'/api/v1/healer/completeness?series=4',
+		])
+	})
+
 	it('reads the kernel under the API and writes to it under the internal routes', async () => {
 		const asked: { method: string; url: string; body: unknown }[] = []
 

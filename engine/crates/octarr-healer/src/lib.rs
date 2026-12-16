@@ -13,6 +13,7 @@ pub mod cause;
 pub mod classify;
 pub mod desired;
 pub mod diagnose;
+pub mod explain;
 pub mod import;
 pub mod media;
 pub mod observe;

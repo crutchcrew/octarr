@@ -1,0 +1,208 @@
+---
+import { Alert } from '@octarr/ui/alert'
+import { Badge } from '@octarr/ui/badge'
+import { Card } from '@octarr/ui/card'
+import {
+	Table,
+	TableBody,
+	TableCaption,
+	TableCell,
+	TableHead,
+	TableHeader,
+	TableRow,
+} from '@octarr/ui/table'
+import { Time } from '@octarr/ui/time'
+
+import { explainHref, nextPageHref, season } from '#/lib/healer'
+import type { CompletenessAnswer } from '#/server/engine/api/healer-completeness'
+import type { Answer } from '#/server/engine/client'
+
+interface Props {
+	/* Every season of a page of the shows the query names. */
+	answer: Answer<CompletenessAnswer>
+	/* What the page was asked, as the engine took it, kept on every other page. */
+	query: URLSearchParams
+	/* Whether this page of shows is one after the first. */
+	later: boolean
+}
+
+const { answer, query, later } = Astro.props
+
+const next = answer.ok ? nextPageHref('/healer/explain', query, answer.data.nextCursor) : undefined
+
+/* The page of one show's report. */
+function showHref(app: string, id: number): string {
+	return `/healer/explain?${new URLSearchParams({ app, series: `${id}` })}`
+}
+---
+
+<section aria-labelledby="completeness" class="flex flex-col gap-3" data-healer-completeness>
+	<h2 id="completeness" class="text-lg font-semibold">
+		Is it complete?
+	</h2>
+	{!answer.ok && (
+		<Alert variant="destructive" title="The healer didn't answer" data-completeness-failed>
+			{answer.message}
+		</Alert>
+	)}
+	{answer.ok && answer.data.lastFullAt === null && (
+		<p class="text-sm text-muted-foreground">
+			The healer has not read the libraries yet; the report fills in after its first pass.
+		</p>
+	)}
+	{answer.ok && answer.data.lastFullAt !== null && (
+		<>
+			{answer.data.libraryStale && (
+				<Alert variant="warning" title="A library could not be read">
+					Its rows are from the last read that went through in full.
+				</Alert>
+			)}
+			<p class="text-sm text-muted-foreground" data-completeness-totals>
+				<span class="tabular-nums">{answer.data.showsComplete}</span> of{' '}
+				<span class="tabular-nums">{answer.data.matched}</span> shows complete;{' '}
+				<span class="tabular-nums">{answer.data.totals.absent}</span> aired episodes have no file,{' '}
+				<span class="tabular-nums">{answer.data.totals.notCovered}</span> of them in seasons nobody
+				monitors. Read <Time datetime={answer.data.lastFullAt} />.
+			</p>
+
+			{!answer.data.detailed && answer.data.shows.length > 0 && (
+				<Table label="Completeness of every show">
+					<TableCaption>
+						Aired episodes with a file, of those that aired, in every season above 0, monitored or
+						not.
+					</TableCaption>
+					<TableHeader>
+						<TableRow>
+							<TableHead>Show</TableHead>
+							<TableHead class="text-end">Files</TableHead>
+							<TableHead class="text-end">No file</TableHead>
+							<TableHead class="text-end">Not covered</TableHead>
+							<TableHead>Verdict</TableHead>
+						</TableRow>
+					</TableHeader>
+					<TableBody>
+						{answer.data.shows.map((show) => (
+							<TableRow data-show={show.id} data-complete={show.complete ? 'yes' : 'no'}>
+								<TableHead scope="row">
+									<a
+										href={showHref(show.app, show.id)}
+										class="underline-offset-4 hover:underline focus-visible:underline"
+									>
+										{show.title}
+									</a>
+								</TableHead>
+								<TableCell class="text-end tabular-nums">
+									{show.totals.files}/{show.totals.aired}
+								</TableCell>
+								<TableCell class="text-end tabular-nums">{show.totals.absent}</TableCell>
+								<TableCell class="text-end tabular-nums">{show.totals.notCovered}</TableCell>
+								<TableCell>
+									<Badge variant={show.complete ? 'success' : 'destructive'}>
+										{show.complete ? 'Complete' : 'Not complete'}
+									</Badge>
+								</TableCell>
+							</TableRow>
+						))}
+					</TableBody>
+				</Table>
+			)}
+
+			{answer.data.detailed &&
+				answer.data.shows.map((show) => (
+					<Card class="flex flex-col gap-3" data-show-report={show.id}>
+						<div class="flex flex-wrap items-center gap-2">
+							<h3 class="font-semibold">{show.title}</h3>
+							<span class="text-xs text-muted-foreground">{show.app}</span>
+							<Badge variant={show.complete ? 'success' : 'destructive'} data-show-complete>
+								{show.complete ? 'Complete' : 'Not complete'}
+							</Badge>
+						</div>
+						<p class="text-sm" data-verdict>
+							{show.verdict}
+						</p>
+						<Table label={`Seasons of ${show.title}`}>
+							<TableHeader>
+								<TableRow>
+									<TableHead>Season</TableHead>
+									<TableHead>Status</TableHead>
+									<TableHead class="text-end">Aired</TableHead>
+									<TableHead class="text-end">Files</TableHead>
+									<TableHead class="text-end">No file</TableHead>
+									<TableHead class="text-end">Missing</TableHead>
+									<TableHead class="text-end">Not covered</TableHead>
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{show.seasons.map((one) => (
+									<TableRow data-season={one.number} data-season-status={one.status}>
+										<TableHead scope="row">
+											{one.number === 0 ? 'Specials' : `Season ${one.number}`}
+											{!one.monitored && (
+												<span class="block text-xs text-muted-foreground">Not monitored</span>
+											)}
+										</TableHead>
+										<TableCell>
+											<Badge variant={season(one.status).variant}>{season(one.status).label}</Badge>
+										</TableCell>
+										<TableCell class="text-end tabular-nums">
+											{one.aired}/{one.episodes}
+										</TableCell>
+										<TableCell class="text-end tabular-nums">{one.files}</TableCell>
+										<TableCell class="text-end tabular-nums" data-absent>
+											{one.absent}
+										</TableCell>
+										<TableCell class="text-end tabular-nums">{one.missing}</TableCell>
+										<TableCell class="text-end tabular-nums">{one.notCovered}</TableCell>
+									</TableRow>
+								))}
+							</TableBody>
+						</Table>
+						{show.seasons.some((one) => one.gaps.length > 0) && (
+							<details open={show.totals.absent <= 50 || undefined}>
+								<summary class="cursor-pointer text-sm text-muted-foreground">
+									Each aired episode with no file, and why
+								</summary>
+								<ul class="mt-2 flex flex-col gap-1 text-sm" aria-label={`Gaps in ${show.title}`}>
+									{show.seasons.flatMap((one) =>
+										one.gaps.map((gap) => (
+											<li data-gap={`${one.number}:${gap.episode}`}>
+												<span class="font-mono text-xs tabular-nums">
+													S{`${one.number}`.padStart(2, '0')}E{`${gap.episode}`.padStart(2, '0')}
+												</span>{' '}
+												{gap.cause !== null && (
+													<Badge variant="neutral" class="font-mono">
+														{gap.cause}
+													</Badge>
+												)}{' '}
+												{gap.key === null ? (
+													<span class="text-muted-foreground">{gap.explanation}</span>
+												) : (
+													<a href={explainHref(gap.key)} class="underline-offset-4 hover:underline">
+														{gap.explanation}
+													</a>
+												)}
+											</li>
+										)),
+									)}
+								</ul>
+							</details>
+						)}
+					</Card>
+				))}
+			{(next !== undefined || later) && (
+				<nav aria-label="Pages of shows" class="flex gap-4 text-sm" data-show-pages>
+					{later && (
+						<a href={`/healer/explain?${query}`} class="underline underline-offset-4">
+							First page
+						</a>
+					)}
+					{next !== undefined && (
+						<a href={next} class="underline underline-offset-4" data-next-page>
+							Next page
+						</a>
+					)}
+				</nav>
+			)}
+		</>
+	)}
+</section>

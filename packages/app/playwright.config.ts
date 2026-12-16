@@ -5,7 +5,15 @@ import { join } from 'node:path'
 
 import { defineConfig, devices } from '@playwright/test'
 
-import { DOWNLOADS, engine, HEALER, mockBinary, port, SERVICES } from './tests/e2e/apps'
+import {
+	DOWNLOADS,
+	engine,
+	HEALER,
+	HEALER_INCIDENTS,
+	mockBinary,
+	port,
+	SERVICES,
+} from './tests/e2e/apps'
 
 /** The code the suite types on the setup page. The server otherwise makes one up and logs it. */
 export const SETUP_CODE = 'e2e-setup-code'
@@ -78,6 +86,24 @@ const healer = server(8, {
 	...SERVICES.keys,
 })
 
+// The healer's incidents, explanations and completeness report, with a Sonarr of their own that
+// holds an overdue episode and a database of their own, so the read token made there is the
+// file's alone
+const healerIncidents = server(10, {
+	OCTARR_CONFIG_DIR: join(HEALER_INCIDENTS.dir, 'config'),
+	OCTARR_HEALER_WEBHOOK_SECRET: HEALER.webhookSecret,
+	...SERVICES.keys,
+})
+
+/** The Sonarr of the healer incidents spec, up before its engine. */
+const healerIncidentMocks = {
+	reuseExistingServer: false,
+	stdout: 'pipe',
+	stderr: 'pipe',
+	command: `"${mockBinary}" "${join(HEALER_INCIDENTS.dir, 'mocks.json')}"`,
+	port: HEALER_INCIDENTS.ports.sonarr,
+} as const
+
 // The head's own rehearsal playbooks, which act on nothing outside the engine, give the action
 // kernel something to run without an app
 const actions = server(9, { OCTARR_ACTIONS_REHEARSAL: '1' })
@@ -146,6 +172,11 @@ export default defineConfig({
 			use: { ...devices['Desktop Chrome'], baseURL: healer.origin },
 		},
 		{
+			name: 'healer-incidents',
+			testMatch: 'healer-incidents.spec.ts',
+			use: { ...devices['Desktop Chrome'], baseURL: healerIncidents.origin },
+		},
+		{
 			name: 'actions',
 			testMatch: 'actions.spec.ts',
 			use: { ...devices['Desktop Chrome'], baseURL: actions.origin },
@@ -163,6 +194,8 @@ export default defineConfig({
 		downloadMocks,
 		downloads.webServer,
 		healer.webServer,
+		healerIncidentMocks,
+		healerIncidents.webServer,
 		actions.webServer,
 	],
 })

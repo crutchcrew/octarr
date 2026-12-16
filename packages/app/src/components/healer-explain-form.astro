@@ -1,0 +1,77 @@
+---
+import { Button } from '@octarr/ui/button'
+import { Field, FieldLabel } from '@octarr/ui/field'
+import { Input } from '@octarr/ui/input'
+import { Select } from '@octarr/ui/select'
+
+interface Props {
+	/* What the page was asked, as its address has it. */
+	query: URLSearchParams
+}
+
+const { query } = Astro.props
+
+function value(key: string): string {
+	return query.get(key) ?? ''
+}
+
+// A plain form that asks for the page again: the answer needs no script
+---
+
+<form
+	method="get"
+	action="/healer/explain"
+	role="search"
+	aria-label="Ask why something is missing"
+	class="grid gap-3 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr_auto] lg:items-end"
+	data-explain-form
+>
+	<Field>
+		<FieldLabel for="explain-title">Title</FieldLabel>
+		<Input
+			id="explain-title"
+			name="q"
+			type="search"
+			value={value('q')}
+			maxlength={200}
+			placeholder="A show or a movie, or part of its title"
+		/>
+	</Field>
+	<Field>
+		<FieldLabel for="explain-season">Season</FieldLabel>
+		<Input
+			id="explain-season"
+			name="season"
+			type="number"
+			inputmode="numeric"
+			min={0}
+			value={value('season')}
+		/>
+	</Field>
+	<Field>
+		<FieldLabel for="explain-episode">Episode</FieldLabel>
+		<Input
+			id="explain-episode"
+			name="episode"
+			type="number"
+			inputmode="numeric"
+			min={0}
+			value={value('episode')}
+		/>
+	</Field>
+	<Field>
+		<FieldLabel for="explain-type">Kind</FieldLabel>
+		<Select id="explain-type" name="type">
+			<option value="">Shows and movies</option>
+			<option value="episode" selected={value('type') === 'episode' || undefined}>
+				Shows
+			</option>
+			<option value="movie" selected={value('type') === 'movie' || undefined}>
+				Movies
+			</option>
+		</Select>
+	</Field>
+	<Button type="submit">Explain</Button>
+	{value('series') !== '' && <input type="hidden" name="series" value={value('series')} />}
+	{value('app') !== '' && <input type="hidden" name="app" value={value('app')} />}
+</form>

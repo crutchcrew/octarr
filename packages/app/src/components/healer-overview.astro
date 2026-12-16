@@ -14,7 +14,7 @@ import {
 } from '@octarr/ui/table'
 import { Time } from '@octarr/ui/time'
 
-import { reach, spoken } from '#/lib/healer'
+import { explainHref, incidentHref, reach, spoken } from '#/lib/healer'
 import type { AppRow, OverviewAnswer } from '#/server/engine/api/healer-overview'
 import type { Answer } from '#/server/engine/client'
 
@@ -130,8 +130,13 @@ const numbers = overview.ok
 							{overview.data.incidents.map((incident) => (
 								<TableRow data-incident={incident.cause}>
 									<TableHead scope="row">
-										<span class="font-mono text-xs text-muted-foreground">{incident.cause}</span>{' '}
-										{incident.causeTitle}
+										<a
+											href={incidentHref(incident.id)}
+											class="underline-offset-4 hover:underline focus-visible:underline"
+										>
+											<span class="font-mono text-xs text-muted-foreground">{incident.cause}</span>{' '}
+											{incident.causeTitle}
+										</a>
 									</TableHead>
 									<TableCell class="text-muted-foreground">{incident.scope}</TableCell>
 									<TableCell class="text-end tabular-nums">{incident.items}</TableCell>
@@ -168,7 +173,14 @@ const numbers = overview.ok
 						<TableBody>
 							{overview.data.overdue.map((item) => (
 								<TableRow>
-									<TableHead scope="row">{item.title}</TableHead>
+									<TableHead scope="row">
+										<a
+											href={explainHref(item.key)}
+											class="underline-offset-4 hover:underline focus-visible:underline"
+										>
+											{item.title}
+										</a>
+									</TableHead>
 									<TableCell>
 										<Badge>{spoken(item.state)}</Badge>
 									</TableCell>

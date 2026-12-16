@@ -167,9 +167,29 @@ impl Entry {
 
 /// The clients of `entries`, as the services get them.
 fn clients(entries: &BTreeMap<String, Entry>) -> Apps {
-	entries.iter().fold(Apps::new(), |apps, (name, entry)| {
-		entry.client.add_to(apps, name)
-	})
+	let secrets = credentials(entries);
+
+	entries
+		.iter()
+		.fold(Apps::new(), |apps, (name, entry)| {
+			entry.client.add_to(apps, name)
+		})
+		.with_secrets(secrets.iter().map(String::as_str))
+}
+
+/// Every credential `entries` hold, as written, a login's user name with its password.
+fn credentials(entries: &BTreeMap<String, Entry>) -> Vec<String> {
+	entries
+		.values()
+		.flat_map(|entry| match &entry.app.credential {
+			Credential::None => Vec::new(),
+			Credential::Key(secret) => vec![secret.expose().to_owned()],
+			Credential::Login { username, password } => {
+				vec![username.clone(), password.expose().to_owned()]
+			}
+		})
+		.filter(|secret| !secret.is_empty())
+		.collect()
 }
 
 /// A configuration the registry turned down, and why.
@@ -324,20 +344,7 @@ impl AppRegistry {
 	/// Every credential the configured apps hold, as written, a login's user name with its
 	/// password: what no notification may show.
 	pub fn secrets(&self) -> Vec<String> {
-		self.view(|snapshot| {
-			snapshot
-				.entries
-				.values()
-				.flat_map(|entry| match &entry.app.credential {
-					Credential::None => Vec::new(),
-					Credential::Key(secret) => vec![secret.expose().to_owned()],
-					Credential::Login { username, password } => {
-						vec![username.clone(), password.expose().to_owned()]
-					}
-				})
-				.filter(|secret| !secret.is_empty())
-				.collect()
-		})
+		self.view(|snapshot| credentials(&snapshot.entries))
 	}
 
 	/// What the registry holds now, read while nothing can change it: `read` may look at the

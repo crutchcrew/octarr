@@ -18,6 +18,8 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
+use crate::notify::Redactor;
+
 /// The app a tentacle reaches into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -161,6 +163,9 @@ struct Entry {
 pub struct Apps {
 	/// Sorted by name, which is unique.
 	entries: Arc<Vec<Entry>>,
+	/// Hides the credential of every configured app, of every kind, also in the set a service
+	/// gets: what a service shows may hold an app's text, and an app's text may hold a key.
+	redactor: Arc<Redactor>,
 }
 
 impl fmt::Debug for Apps {
@@ -202,7 +207,25 @@ impl Apps {
 
 		Self {
 			entries: Arc::new(entries),
+			redactor: Arc::clone(&self.redactor),
 		}
+	}
+
+	/// This set, hiding `secrets`, the credentials of every configured app, in what
+	/// [`redactor`](Self::redactor) scrubs.
+	#[must_use]
+	pub fn with_secrets<'a>(self, secrets: impl IntoIterator<Item = &'a str>) -> Self {
+		Self {
+			entries: self.entries,
+			redactor: Arc::new(Redactor::new(secrets)),
+		}
+	}
+
+	/// What scrubs the credentials of every configured app out of a text, whatever kinds this
+	/// set was narrowed to. It never gives a credential back.
+	#[must_use]
+	pub fn redactor(&self) -> &Redactor {
+		&self.redactor
 	}
 
 	/// Whether no app is configured.
@@ -267,6 +290,7 @@ impl Apps {
 					.cloned()
 					.collect(),
 			),
+			redactor: Arc::clone(&self.redactor),
 		}
 	}
 }

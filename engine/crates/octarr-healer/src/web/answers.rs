@@ -86,6 +86,9 @@ pub struct StateCount {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export_to = "healer-overview.ts"))]
 pub struct IncidentRow {
+	/// What `incidents/{id}` reads: a link names an incident by it, not by its key.
+	#[cfg_attr(feature = "ts", ts(type = "number"))]
+	pub id: i64,
 	pub key: String,
 	/// The catalogue id: `F-Q9`.
 	pub cause: String,

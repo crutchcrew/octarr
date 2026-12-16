@@ -30,6 +30,12 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reminders reach your phone with a button to the page of each answer that destroys nothing, while
   the defaults and weekly reminders wait for a daily digest at `OCTARR_NOTIFY_DIGEST_HOUR` in
   `OCTARR_NOTIFY_TIMEZONE`. No message shows a credential of your apps.
+- Healer answers "why is it missing?": an Incidents page with filters by state, cause, stage and
+  app, a page per incident with its evidence, its items and what octarr would do about it, and a
+  page that explains any show, season, episode or movie and reports each show's completeness,
+  unmonitored seasons included. The same answers are under `/api/v1/healer/incidents`,
+  `/api/v1/healer/explain` and `/api/v1/healer/completeness` for a token with `read`, and the
+  `ask-octarr-first` skill tells an agent to ask there before it touches an app.
 - A strict Content-Security-Policy on every page: scripts and styles only from octarr itself, or
   inline with a nonce made for that page, and no frames, plugins or other origins. Responses also
   carry `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy` and a `Permissions-Policy`

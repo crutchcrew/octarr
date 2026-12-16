@@ -63,8 +63,10 @@ test.describe('healer', () => {
 
 		await expect(page.getByRole('navigation', { name: 'Healer' }).getByRole('link')).toHaveText([
 			'Overview',
+			'Incidents',
 			'Library',
 			'Queue',
+			'Why missing?',
 		])
 		expect(await shown(page, '[data-count="missing"] dd')).toBeGreaterThan(0)
 		await Promise.all(

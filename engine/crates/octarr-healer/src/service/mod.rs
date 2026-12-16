@@ -287,11 +287,12 @@ async fn heartbeat(db: &ServiceDatabase) -> Result<(i64, Option<i64>), DbError> 
 	.await
 }
 
+/// The heartbeat and the apps the healer reads. Scrubbed like every answer of the healer: an
+/// app's name is the owner's text, and nothing keeps it from matching another app's login.
 async fn status(context: Context) -> Response {
-	match heartbeat(context.db()).await {
-		Ok((beats, last_beat_at)) => json(
-			StatusCode::OK,
-			&HealerStatus {
+	let answer = match heartbeat(context.db()).await {
+		Ok((beats, last_beat_at)) => {
+			let status = HealerStatus {
 				beats,
 				last_beat_at,
 				apps: context
@@ -303,13 +304,18 @@ async fn status(context: Context) -> Response {
 						name: name.to_string(),
 					})
 					.collect(),
-			},
-		),
+			};
+			crate::explain::scrubbed_value(&context, status).map(|status| (StatusCode::OK, status))
+		}
+		Err(error) => Err(error),
+	};
+	match answer {
+		Ok((code, status)) => json(code, &status),
 		Err(error) => json(
 			StatusCode::SERVICE_UNAVAILABLE,
 			&Unanswered {
 				error: "unavailable",
-				message: error.to_string(),
+				message: context.apps().redactor().scrub(&error.to_string()),
 			},
 		),
 	}
@@ -434,7 +440,8 @@ impl Service for Healer {
 	}
 
 	fn routes(&self, context: &Context) -> Result<Router, MountError> {
-		let router = crate::web::routes(context, &self.shared);
+		let router =
+			crate::web::routes(context, &self.shared).merge(crate::explain::routes(context));
 		let context = context.clone();
 		let router = router.route("/status", get(move || status(context.clone())));
 

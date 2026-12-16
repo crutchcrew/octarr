@@ -117,6 +117,20 @@ impl SonarrState {
 
 		state
 	}
+
+	/// The example, and one more show whose second episode aired long ago, is monitored, has no
+	/// file and is in no queue: overdue for a search, so the first pass opens an incident for it.
+	#[must_use]
+	pub fn overdue(api_key: &str) -> Self {
+		let mut state = Self::example(api_key);
+		state.series.push(series(3, "Overdue Example Show"));
+		state.episodes.extend([
+			episode(301, 3, 1, 1, Some(503)),
+			episode(302, 3, 1, 2, None),
+		]);
+		state.episode_files.push(episode_file(503, 3, 1));
+		state
+	}
 }
 
 /// A continuing, monitored series with one season.

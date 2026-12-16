@@ -104,6 +104,38 @@ if (HEALER.dir === '') {
 }
 
 /**
+ * What the healer incidents spec's engine reads its apps from: a Sonarr of its own, whose library
+ * holds an episode overdue for a search so the first pass opens an incident, and the services
+ * spec's Radarr and qBittorrent.
+ */
+export const HEALER_INCIDENTS = {
+	dir: env.E2E_HEALER_INCIDENTS_DIR ?? '',
+	ports: { sonarr: Number(port) + 56 },
+}
+
+if (HEALER_INCIDENTS.dir === '') {
+	HEALER_INCIDENTS.dir = mkdtempSync(join(tmpdir(), 'octarr-e2e-healer-incidents-'))
+	env.E2E_HEALER_INCIDENTS_DIR = HEALER_INCIDENTS.dir
+
+	const sonarr = `127.0.0.1:${HEALER_INCIDENTS.ports.sonarr}`
+	const { ports, keys } = SERVICES
+
+	mkdirSync(join(HEALER_INCIDENTS.dir, 'config'))
+	writeFileSync(
+		join(HEALER_INCIDENTS.dir, 'mocks.json'),
+		JSON.stringify({ sonarr: { listen: sonarr, apiKey: keys.SONARR_API_KEY, overdue: true } }),
+	)
+	writeFileSync(
+		join(HEALER_INCIDENTS.dir, 'config', 'apps.toml'),
+		[
+			declared('sonarr', `http://${sonarr}`, 'SONARR_API_KEY'),
+			declared('radarr', `http://127.0.0.1:${ports.radarr}`, 'RADARR_API_KEY'),
+			declared('qbittorrent', `http://127.0.0.1:${ports.qbittorrent}`, 'QBITTORRENT_API_KEY'),
+		].join('\n'),
+	)
+}
+
+/**
  * What the downloads spec's engine reads its download clients from: a mock qBittorrent and a mock
  * Transmission, and a second Transmission whose port nothing listens on until the spec starts it.
  */
