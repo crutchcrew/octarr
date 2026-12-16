@@ -22,6 +22,7 @@ use octarr_core::apps::Kind;
 use crate::diagnose::Incident;
 use crate::observe::model::{AppHealth, Library, LibraryApp, QueueRead, Reach};
 use crate::observe::pass::{ItemMemory, Memory, PassOutcome, RowMemory, TransferMemory};
+use crate::playbooks::m3::heal::{Carried, Holds};
 use crate::state::{ItemKey, ItemState};
 
 /// Passes kept on record.
@@ -1204,6 +1205,68 @@ fn write_library(tx: &Transaction<'_>, app: &LibraryApp) -> Result<(), rusqlite:
 	}
 
 	Ok(())
+}
+
+/// The holds the playbooks kept, for the first heal run after a restart. A row that no longer
+/// reads is left out rather than failing the rest.
+pub async fn load_holds(db: &ServiceDatabase) -> Result<Holds, DbError> {
+	db.read(|connection| {
+		let mut holds = Holds::default();
+		let mut transfers =
+			connection.prepare("SELECT client, transfer_id, title, removed FROM healer_holds")?;
+		let mut rows = transfers.query([])?;
+		while let Some(row) = rows.next()? {
+			let removed: i64 = row.get(3)?;
+			holds.0.insert(
+				(row.get(0)?, row.get(1)?),
+				Carried {
+					title: row.get(2)?,
+					items: Vec::new(),
+					removed: removed != 0,
+				},
+			);
+		}
+
+		let mut items =
+			connection.prepare("SELECT client, transfer_id, app, item FROM healer_held_items")?;
+		let mut rows = items.query([])?;
+		while let Some(row) = rows.next()? {
+			let key: String = row.get(3)?;
+			let Some(key) = parse_item_key(&key) else {
+				continue;
+			};
+			if let Some(carried) = holds.0.get_mut(&(row.get(0)?, row.get(1)?)) {
+				carried.items.push((row.get(2)?, key));
+			}
+		}
+
+		Ok::<_, DbError>(holds)
+	})
+	.await
+}
+
+/// Writes the holds the playbooks keep in place of the last.
+pub async fn save_holds(db: &ServiceDatabase, holds: Holds) -> Result<(), DbError> {
+	db.write(move |tx| {
+		tx.execute("DELETE FROM healer_held_items", [])?;
+		tx.execute("DELETE FROM healer_holds", [])?;
+		let mut transfer = tx.prepare(
+			"INSERT INTO healer_holds (client, transfer_id, title, removed) VALUES (?1, ?2, ?3, ?4)",
+		)?;
+		let mut item = tx.prepare(
+			"INSERT OR IGNORE INTO healer_held_items (client, transfer_id, app, item)
+			VALUES (?1, ?2, ?3, ?4)",
+		)?;
+		for ((client, id), carried) in &holds.0 {
+			transfer.execute(params![client, id, carried.title, flag(carried.removed)])?;
+			for (app, key) in &carried.items {
+				item.execute(params![client, id, app, item_key(*key)])?;
+			}
+		}
+
+		Ok::<_, DbError>(())
+	})
+	.await
 }
 
 /// Counts a webhook call for `app`: taken, or turned away.

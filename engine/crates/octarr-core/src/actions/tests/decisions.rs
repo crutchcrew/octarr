@@ -126,6 +126,34 @@ async fn an_a3_action_waits_for_the_owner_and_runs_once_approved() {
 }
 
 #[tokio::test]
+async fn a_person_confirms_what_they_asked_for_on_the_page_and_nowhere_else() {
+	let rig = Rig::new().await;
+	let person = Actor::user("alice");
+
+	let outcome = asked(&rig, "remove", "abc", person.clone()).await;
+	let id = outcome.decision_id.clone().unwrap_or_default();
+	// Over the API it is still whoever prepared it answering
+	let over_the_api = err(rig
+		.kernel
+		.answer(&id, approve(true, Via::Api), person.clone())
+		.await);
+	let confirmed = ok(rig
+		.kernel
+		.answer(&id, approve(true, Via::Page), person)
+		.await);
+
+	assert!(matches!(
+		over_the_api,
+		ActionError::Forbidden("proposer_cannot_answer", _)
+	));
+	assert_eq!(
+		confirmed.outcome.map(|outcome| outcome.result),
+		Some(OutcomeKind::Succeeded)
+	);
+	assert_eq!(rig.app.executed(), 1);
+}
+
+#[tokio::test]
 async fn whoever_prepared_a_decision_cannot_answer_it_with_any_token_of_theirs() {
 	let rig = Rig::new().await;
 	let agent = Actor::token("agent", "alice");

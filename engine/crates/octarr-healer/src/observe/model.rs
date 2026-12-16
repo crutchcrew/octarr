@@ -388,6 +388,9 @@ pub struct TransferRecord {
 	pub category: Option<String>,
 	pub added_at: Option<i64>,
 	pub completed_at: Option<i64>,
+	/// Its place in the client's queue, as the client counts. Not kept in the database: a list
+	/// carried from an earlier read has none, and nothing is moved on it.
+	pub queue_position: Option<u32>,
 }
 
 /// The transfers of one download client.

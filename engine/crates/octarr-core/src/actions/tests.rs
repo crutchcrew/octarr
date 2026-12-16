@@ -449,6 +449,12 @@ impl Rig {
 			playbook("Remove", Class::A2).destructive(),
 		));
 		ok(kernel.register(SERVICE, "tidy", playbook("Tidy", Class::A2)));
+		ok(kernel.register(
+			SERVICE,
+			"careful",
+			playbook("Careful", Class::A1).observe_until_enabled(),
+		));
+		ok(kernel.register(SERVICE, "drop", playbook("Drop", Class::A1).removes()));
 		ok(kernel.register(SERVICE, "ask", playbook("Ask", Class::A3)));
 		ok(kernel.register(
 			SERVICE,

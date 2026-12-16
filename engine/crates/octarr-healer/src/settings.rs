@@ -8,6 +8,13 @@
 //! - `OCTARR_HEALER_DOWNLOAD_PATHS`: where the download clients' folders are seen from here, as
 //!   `client=local` pairs separated by `;`. Without one, finished downloads are not looked into.
 //! - `OCTARR_HEALER_SENTINEL`: a file that is there whenever the media storage is mounted.
+//! - `OCTARR_HEALER_COVERAGE`: `all_aired` to monitor aired seasons nobody monitors, or
+//!   `as_requested` to only report them. Unset is `as_requested`: nothing is monitored until the
+//!   owner says so.
+//! - `OCTARR_HEALER_COVERAGE_AS_REQUESTED`: shows reported only, whatever the default, as
+//!   `<app>/<series id>` separated by commas.
+//! - `OCTARR_HEALER_COVERAGE_KEEP`: shows whose seasons the owner chose, left as they are and not
+//!   reported, in the same form.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -20,6 +27,41 @@ pub const WEBHOOK_SECRET: &str = "OCTARR_HEALER_WEBHOOK_SECRET";
 pub const VPN_APPS: &str = "OCTARR_HEALER_VPN_APPS";
 pub const DOWNLOAD_PATHS: &str = "OCTARR_HEALER_DOWNLOAD_PATHS";
 pub const SENTINEL: &str = "OCTARR_HEALER_SENTINEL";
+pub const COVERAGE: &str = "OCTARR_HEALER_COVERAGE";
+pub const COVERAGE_AS_REQUESTED: &str = "OCTARR_HEALER_COVERAGE_AS_REQUESTED";
+pub const COVERAGE_KEEP: &str = "OCTARR_HEALER_COVERAGE_KEEP";
+
+/// What the owner wants done with aired seasons nobody monitors.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Coverage {
+	/// Monitor them, rather than only report them. Off unless the owner turns it on.
+	pub all_aired: bool,
+	/// The shows only reported, whatever the default, as `(app, series id)`.
+	pub as_requested: BTreeSet<(String, i64)>,
+	/// The shows whose seasons the owner chose: neither monitored nor reported.
+	pub keep: BTreeSet<(String, i64)>,
+}
+
+/// The shows of a `<app>/<series id>,...` list; a part that is not one is a problem.
+fn shows(value: &str, name: &str, problems: &mut Vec<String>) -> BTreeSet<(String, i64)> {
+	value
+		.split(',')
+		.map(str::trim)
+		.filter(|part| !part.is_empty())
+		.filter_map(|part| {
+			let show = part
+				.rsplit_once('/')
+				.and_then(|(app, id)| Some((app.trim().to_owned(), id.trim().parse().ok()?)))
+				.filter(|(app, _): &(String, i64)| !app.is_empty());
+			if show.is_none() {
+				problems.push(format!(
+					"{name} has a part that is not <app>/<series id>; it is left out"
+				));
+			}
+			show
+		})
+		.collect()
+}
 
 /// The fewest characters a webhook secret may have: it is all that stands between anyone who
 /// holds an API token and a refresh of every library.
@@ -41,6 +83,7 @@ pub struct Settings {
 	pub vpn_apps: BTreeSet<String>,
 	pub download_paths: Vec<PathMap>,
 	pub sentinel: Option<PathBuf>,
+	pub coverage: Coverage,
 }
 
 impl fmt::Debug for Settings {
@@ -53,6 +96,7 @@ impl fmt::Debug for Settings {
 			.field("vpn_apps", &self.vpn_apps)
 			.field("download_paths", &self.download_paths)
 			.field("sentinel", &self.sentinel)
+			.field("coverage", &self.coverage)
 			.finish()
 	}
 }
@@ -116,12 +160,33 @@ impl Settings {
 			}
 		});
 
+		let all_aired = match env.get(COVERAGE).map(str::trim) {
+			None | Some("as_requested") => false,
+			Some("all_aired") => true,
+			Some(_) => {
+				problems.push(format!(
+					"{COVERAGE} is neither all_aired nor as_requested; seasons are only reported"
+				));
+				false
+			}
+		};
+		let coverage = Coverage {
+			all_aired,
+			as_requested: env
+				.get(COVERAGE_AS_REQUESTED)
+				.map_or_default(|value| shows(value, COVERAGE_AS_REQUESTED, &mut problems)),
+			keep: env
+				.get(COVERAGE_KEEP)
+				.map_or_default(|value| shows(value, COVERAGE_KEEP, &mut problems)),
+		};
+
 		(
 			Self {
 				webhook_secret,
 				vpn_apps,
 				download_paths,
 				sentinel,
+				coverage,
 			},
 			problems,
 		)
@@ -320,5 +385,28 @@ mod tests {
 		};
 
 		assert!(!format!("{settings:?}").contains("a-secret"));
+	}
+
+	#[test]
+	fn coverage_only_reports_until_the_owner_asks_for_every_aired_season() {
+		let unset = Settings::read(&Env::default()).0;
+		let env: Env = [
+			(COVERAGE, "all_aired"),
+			(COVERAGE_AS_REQUESTED, "shows/7, shows/x, /3"),
+			(COVERAGE_KEEP, "shows/9"),
+		]
+		.into_iter()
+		.collect();
+
+		let (set, problems) = Settings::read(&env);
+
+		assert!(!unset.coverage.all_aired);
+		assert!(set.coverage.all_aired);
+		assert_eq!(
+			set.coverage.as_requested,
+			BTreeSet::from([("shows".to_owned(), 7)])
+		);
+		assert_eq!(set.coverage.keep, BTreeSet::from([("shows".to_owned(), 9)]));
+		assert_eq!(problems.len(), 2);
 	}
 }

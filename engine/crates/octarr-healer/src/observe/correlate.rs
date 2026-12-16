@@ -237,6 +237,7 @@ mod tests {
 			category: None,
 			added_at: None,
 			completed_at: None,
+			queue_position: None,
 		}
 	}
 

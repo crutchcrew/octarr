@@ -1313,8 +1313,12 @@ fn may_answer(
 		));
 	}
 
-	// One agent holding two tokens, one to propose and one to approve, is still the proposer
-	if decision.proposed_by.same_as(answerer) {
+	// One agent holding two tokens, one to propose and one to approve, is still the proposer. A
+	// person who asked on a page for what needs their confirmation gives it there, in person
+	let own_confirmation =
+		decision.proposed_by.kind == ActorKind::User && answer.in_person(answerer);
+
+	if decision.proposed_by.same_as(answerer) && !own_confirmation {
 		return Err(ActionError::Forbidden(
 			"proposer_cannot_answer",
 			"Whoever prepared a decision can't answer it, with this token or another of theirs."

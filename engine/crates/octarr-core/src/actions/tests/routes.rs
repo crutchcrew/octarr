@@ -938,3 +938,49 @@ async fn a_token_asking_for_an_undo_that_destroys_something_is_told_it_is_page_o
 	assert_eq!(a3_body["code"], "page_only");
 	assert_eq!(rig.app.undone.load(std::sync::atomic::Ordering::Acquire), 0);
 }
+
+#[tokio::test]
+async fn a_removal_of_class_a1_still_takes_act_a2_from_a_token() {
+	let rig = Rig::new().await;
+	let a1 = Who::Token(token(&[Scope::Read, Scope::ActA1]));
+	let a2 = Who::Token(token(&[Scope::Read, Scope::ActA1, Scope::ActA2]));
+
+	let (refused, refused_body) = call(
+		&rig,
+		"POST",
+		"/api/v1/core/actions",
+		&a1,
+		Some(items("drop", &["a"])),
+	)
+	.await;
+	let (taken, taken_body) = call(
+		&rig,
+		"POST",
+		"/api/v1/core/actions",
+		&a2,
+		Some(items("drop", &["a"])),
+	)
+	.await;
+
+	assert_eq!(refused, StatusCode::FORBIDDEN);
+	assert_eq!(refused_body["scope"], "act:a2");
+	assert_eq!(taken, StatusCode::OK);
+	assert_eq!(taken_body["outcomes"][0]["result"], "succeeded");
+	assert_eq!(rig.app.executed(), 1);
+}
+
+#[tokio::test]
+async fn a_removal_asked_about_still_takes_act_a2_from_a_token() {
+	let rig = Rig::new().await;
+	let a1 = Who::Token(token(&[Scope::Read, Scope::ActA1]));
+	let mut asked = items("drop", &["a"]);
+	asked["items"][0]["ask"] = true.into();
+
+	let (refused, body) = call(&rig, "POST", "/api/v1/core/actions", &a1, Some(asked)).await;
+	let decisions = ok(rig.kernel.decisions().await);
+
+	assert_eq!(refused, StatusCode::FORBIDDEN);
+	assert_eq!(body["scope"], "act:a2");
+	assert_eq!(decisions.open.len(), 0);
+	assert_eq!(rig.app.executed(), 0);
+}

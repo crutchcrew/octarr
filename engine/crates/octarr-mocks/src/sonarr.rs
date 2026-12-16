@@ -13,13 +13,17 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{delete, get};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use crate::arr::command;
-use crate::arr::{authorized, by_id, moved, not_found, of_parent, page, start_command};
+pub use crate::arr::release;
+use crate::arr::{
+	authorized, by_id, grab_release, moved, not_found, of_parent, page, releases_for,
+	remove_queue_row, start_command,
+};
 use crate::server::{self, App, Fault, Mock, lock};
 
 /// What the mock serves.
@@ -52,6 +56,12 @@ pub struct SonarrState {
 	/// How Sonarr handles files, as a `MediaManagementConfigResource` value.
 	#[serde(default = "media_management")]
 	pub media_management: Value,
+	/// What an interactive search finds, as `ReleaseResource` values.
+	pub releases: Vec<Value>,
+	/// The releases grabbed, in the order they were.
+	pub grabbed: Vec<Value>,
+	/// The rows taken out of the queue, with the flags each was taken out with.
+	pub removed: Vec<Value>,
 	/// How far a paged list has been moved by [`Fault::ReorderPages`].
 	#[serde(skip)]
 	moved: usize,
@@ -392,10 +402,12 @@ pub async fn start_on(listen: SocketAddr, state: SonarrState) -> io::Result<Mock
 	let routes = Router::new()
 		.route("/api/v3/system/status", get(system_status))
 		.route("/api/v3/series", get(all_series))
-		.route("/api/v3/series/{id}", get(one_series))
+		.route("/api/v3/series/{id}", get(one_series).put(update_series))
 		.route("/api/v3/episode", get(episodes))
 		.route("/api/v3/episodefile", get(episode_files))
 		.route("/api/v3/queue", get(queue))
+		.route("/api/v3/queue/{id}", delete(remove_from_queue))
+		.route("/api/v3/release", get(releases).post(grab))
 		.route("/api/v3/wanted/missing", get(wanted_missing))
 		.route("/api/v3/qualityprofile", get(quality_profiles))
 		.route("/api/v3/rootfolder", get(root_folders))
@@ -574,4 +586,73 @@ async fn media_management_config(State(state): Shared) -> Json<Value> {
 /// here so that a write that should not have been sent has an effect a test can see.
 async fn start_command_route(State(state): Shared, Json(body): Json<Value>) -> Response {
 	start_command(&mut lock(&state).commands, &body)
+}
+
+async fn releases(State(state): Shared, Query(params): Params) -> Json<Value> {
+	releases_for(&lock(&state).releases, &params)
+}
+
+async fn grab(State(state): Shared, Json(body): Json<Value>) -> Response {
+	let mut state = lock(&state);
+	let state = &mut *state;
+
+	grab_release(&state.releases, &mut state.grabbed, &body)
+}
+
+async fn remove_from_queue(
+	State(state): Shared,
+	Path(id): Path<i64>,
+	Query(params): Params,
+) -> Response {
+	let mut state = lock(&state);
+	let state = &mut *state;
+
+	remove_queue_row(&mut state.queue, &mut state.removed, id, &params)
+}
+
+/// Replaces a series whole, as the app does, and monitors or unmonitors the episodes of each
+/// season whose monitoring changed.
+async fn update_series(
+	State(state): Shared,
+	Path(id): Path<i64>,
+	Json(body): Json<Value>,
+) -> Response {
+	let mut state = lock(&state);
+	let Some(index) = state
+		.series
+		.iter()
+		.position(|series| series["id"] == json!(id))
+	else {
+		return crate::arr::bad_request("NotFound");
+	};
+	let before = state.series.get(index).cloned().unwrap_or_default();
+	let monitored = |series: &Value, season: &Value| {
+		series["seasons"]
+			.as_array()
+			.and_then(|seasons| {
+				seasons
+					.iter()
+					.find(|entry| entry["seasonNumber"] == *season)
+			})
+			.map(|entry| entry["monitored"] == json!(true))
+	};
+
+	for season in body["seasons"].as_array().cloned().unwrap_or_default() {
+		let number = season["seasonNumber"].clone();
+		let now = monitored(&body, &number);
+
+		if now.is_some() && now != monitored(&before, &number) {
+			for episode in &mut state.episodes {
+				if episode["seriesId"] == json!(id) && episode["seasonNumber"] == number {
+					episode["monitored"] = json!(now);
+				}
+			}
+		}
+	}
+
+	if let Some(series) = state.series.get_mut(index) {
+		*series = body.clone();
+	}
+
+	(StatusCode::ACCEPTED, Json(body)).into_response()
 }

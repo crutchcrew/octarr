@@ -1033,6 +1033,7 @@ fn transfer(transfer: &octarr_tentacles::download::Transfer) -> TransferRecord {
 		category: transfer.category.clone(),
 		added_at: ms(transfer.added),
 		completed_at: ms(transfer.completed),
+		queue_position: transfer.queue_position,
 	}
 }
 

@@ -1,7 +1,8 @@
 //! The downloads list as a service of the head: what it needs, its table, its routes, its job,
 //! its page and what it says on Home. It reads every download client through the one
 //! [`DownloadClient`](octarr_tentacles::download::DownloadClient) trait, so a new client needs
-//! nothing here, and it only reads: no route or job of it changes anything in a client.
+//! nothing here. No route or job of it changes anything in a client: a change is a playbook of
+//! [`crate::actions`], proposed to the action kernel.
 
 #[cfg(test)]
 mod tests;
@@ -11,11 +12,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{Path, Request};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Request};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{get, post};
 use octarr_core::apps::Kind;
+use octarr_core::auth::{RequireScope, scope};
 use octarr_core::db::rusqlite::OptionalExtension as _;
 use octarr_core::db::{DbError, MigrationSet, ServiceDatabase};
 use octarr_core::jobs::{Job, JobError};
@@ -27,6 +30,7 @@ use octarr_core::service::{
 use octarr_tentacles::Instant;
 use serde::Serialize;
 
+use crate::actions::{self, Staged};
 use crate::model::{self, ClientHealth, DownloadState, ListQuery, RawQuery, TransferAnswer};
 use crate::poll::{Missing, POLL_DEADLINE, Poller, TICK, transfer_topic};
 
@@ -50,6 +54,10 @@ pub struct Downloads {
 	tick: Duration,
 	/// Set as the routes are, at boot: the summary shares its looks.
 	poller: Arc<OnceLock<Arc<Poller>>>,
+	/// Torrent files sent ahead of the action that adds them.
+	staged: Staged,
+	/// Set once the playbooks are registered with the kernel.
+	registered: Arc<OnceLock<()>>,
 }
 
 impl Default for Downloads {
@@ -65,7 +73,15 @@ impl Downloads {
 		Self {
 			tick,
 			poller: Arc::default(),
+			staged: Staged::default(),
+			registered: Arc::default(),
 		}
+	}
+
+	/// The torrent files that wait for the action that adds them.
+	#[must_use]
+	pub fn staged(&self) -> &Staged {
+		&self.staged
 	}
 
 	/// The poller, once the service was mounted.
@@ -255,6 +271,65 @@ async fn transfer(
 	}
 }
 
+/// What `GET /magnet` and `POST /files` answer: what an addition of it is aimed at, for the
+/// proposal that adds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdditionTarget {
+	/// `download` for a magnet link, named by its torrent hash; `torrent_file` for a file, named
+	/// by its SHA-256.
+	pub kind: String,
+	pub id: String,
+	/// For a file: the torrent's info-hash, which the proposal that adds it names as its
+	/// `infoHash`.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub info_hash: Option<String>,
+}
+
+/// `GET /magnet?link=…`: what adding the link is aimed at, read as the client's tentacle reads
+/// it. Nothing is sent to a client.
+fn magnet(query: Option<&str>) -> Response {
+	let link = url::form_urlencoded::parse(query.unwrap_or("").as_bytes())
+		.find(|(key, _)| key == "link")
+		.map_or_else(String::new, |(_, value)| value.into_owned());
+
+	match octarr_tentacles::download::parse_magnet(&link) {
+		Ok(magnet) => json(
+			StatusCode::OK,
+			&AdditionTarget {
+				kind: magnet.target.kind,
+				id: magnet.target.id,
+				info_hash: None,
+			},
+		),
+		Err(why) => refusal(
+			StatusCode::UNPROCESSABLE_ENTITY,
+			"not_a_magnet",
+			format!("That is {why}."),
+		),
+	}
+}
+
+/// `POST /files`: keeps a torrent file for the action that adds it, and says what that action
+/// names. A script with `act:a1` sends one; nothing is sent to a client.
+fn stage(staged: &Staged, file: &Bytes) -> Response {
+	match staged.stage(file.to_vec()) {
+		Ok(staged) => json(
+			StatusCode::OK,
+			&AdditionTarget {
+				kind: staged.target.kind,
+				id: staged.target.id,
+				info_hash: Some(staged.info_hash),
+			},
+		),
+		Err(refused) => refusal(
+			StatusCode::UNPROCESSABLE_ENTITY,
+			"refused",
+			refused.as_str(),
+		),
+	}
+}
+
 /// "1.5 MB/s": a rate for a headline.
 fn rate(bytes_per_second: u64) -> String {
 	const UNITS: [&str; 5] = ["B/s", "kB/s", "MB/s", "GB/s", "TB/s"];
@@ -395,6 +470,13 @@ impl Service for Downloads {
 			runtime.spawn(Arc::clone(&poller).watch(context.clone()));
 		}
 
+		// Once: a reload mounts no service again, and the kernel takes each playbook once
+		if self.registered.set(()).is_ok() {
+			actions::register(context, &self.staged)
+				.map_err(|error| MountError(format!("its playbooks: {error}")))?;
+		}
+
+		let staged = self.staged.clone();
 		let on_status = context.clone();
 		let (on_list, list_poller) = (context.clone(), Arc::clone(&poller));
 		let (on_one, one_poller) = (context.clone(), poller);
@@ -406,6 +488,20 @@ impl Service for Downloads {
 				get(move |request: Request| {
 					transfers(on_list.clone(), Arc::clone(&list_poller), request)
 				}),
+			)
+			.route(
+				"/magnet",
+				get(|request: Request| async move { magnet(request.uri().query()) }),
+			)
+			.route(
+				"/files",
+				post(
+					move |_: RequireScope<scope::ActA1>, file: Bytes| async move {
+						stage(&staged, &file)
+					},
+				)
+				// As much as the front door takes and no more, where axum's own default is larger
+				.layer(DefaultBodyLimit::max(actions::STAGED_FILE_MAX)),
 			)
 			.route(
 				"/transfers/{client}/{id}",

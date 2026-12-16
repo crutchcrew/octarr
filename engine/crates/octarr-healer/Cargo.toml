@@ -33,3 +33,4 @@ octarr-mocks.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
+uuid.workspace = true

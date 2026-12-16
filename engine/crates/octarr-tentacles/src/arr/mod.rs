@@ -9,6 +9,7 @@
 //! through the app it talks to: `sonarr::QueueStatus`, `radarr::QueueStatus`.
 
 mod models;
+pub(crate) mod write;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +25,11 @@ pub use models::{
 	Command, CommandResult, CommandStatus, CommandTrigger, DownloadProtocol, MediaInfo, Quality,
 	QualityModel, QualityProfile, QualityProfileItem, QueueStatus, RootFolder, StatusMessage,
 	SystemStatus, Tag, TrackedDownloadState, TrackedDownloadStatus,
+};
+
+pub use write::{
+	QUEUE_ROW, RELEASE, Release, Removal, SEASON, operation, queue_row_target, release_target,
+	season_target,
 };
 
 use models::PageEnvelope;

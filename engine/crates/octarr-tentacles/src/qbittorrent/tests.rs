@@ -1490,6 +1490,10 @@ impl DownloadClient for Broken {
 		self.inner.list(deadline)
 	}
 
+	fn list_now(&self, deadline: Instant) -> BoxFuture<'_, Result<Vec<Transfer>, Error>> {
+		self.inner.list_now(deadline)
+	}
+
 	fn detail<'a>(
 		&'a self,
 		id: &'a TransferId,
@@ -1675,5 +1679,29 @@ async fn sends_the_magnet_link_as_read_with_the_one_hash_the_permit_names() -> T
 			Some(Error::Invalid("not one magnet link")),
 		]
 	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_list_read_now_sees_a_change_a_kept_one_does_not() -> TestResult {
+	let rig = Rig::start().await?;
+	let client = rig.client(Options::default())?;
+	let hash = mock::hash(9);
+	let category = |list: &[Transfer]| {
+		list.iter()
+			.find(|transfer| transfer.id.as_str().eq_ignore_ascii_case(&hash))
+			.and_then(|transfer| transfer.category.clone())
+	};
+	let before = client.list(far()).await?;
+	if let Some(torrent) = rig.mock.state().torrent(&hash) {
+		torrent.category = "kept".to_owned();
+	}
+
+	let kept = client.list(far()).await?;
+	let now = client.list_now(far()).await?;
+
+	assert_ne!(category(&before), Some("kept".to_owned()));
+	assert_eq!(category(&kept), category(&before));
+	assert_eq!(category(&now), Some("kept".to_owned()));
 	Ok(())
 }

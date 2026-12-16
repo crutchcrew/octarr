@@ -1,8 +1,9 @@
 //! The Sonarr tentacle: reads of the library, the queue and the commands, over API v3.
 //!
 //! Sonarr 3 and Sonarr 4 both serve API v3, and every path and field here was checked against
-//! the OpenAPI file in Sonarr's source. The tentacle only reads: it has no method that takes a
-//! `WritePermit`, so it cannot change anything in Sonarr.
+//! the OpenAPI file in Sonarr's source. It reads freely, and changes Sonarr only through the few
+//! methods that take a `WritePermit`: grabbing one release, taking one row out of the queue and
+//! monitoring one season.
 //!
 //! This is the tentacle to copy for a new app:
 //!
@@ -22,11 +23,13 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
+use octarr_core::actions::WritePermit;
+
 use crate::arr;
 use crate::cache::{Cache, Subscription};
 use crate::contract::{Contract, Drift, VersionRange};
 use crate::health::{Base, Health, Kind, Tentacle, TentacleId};
-use crate::http::{Connector, Error, Request, Secret, Settings};
+use crate::http::{Connector, Error, Method, Request, Secret, Settings};
 use crate::paging::{Paged, Walk};
 use crate::{BoxFuture, Instant};
 
@@ -34,6 +37,10 @@ pub use crate::arr::{
 	Command, CommandResult, CommandStatus, CommandTrigger, DownloadProtocol, MediaInfo, Quality,
 	QualityModel, QualityProfile, QualityProfileItem, QueueStatus, RootFolder, StatusMessage,
 	SystemStatus, Tag, TrackedDownloadState, TrackedDownloadStatus,
+};
+pub use crate::arr::{
+	QUEUE_ROW, RELEASE, Release, Removal, SEASON, operation, queue_row_target, release_target,
+	season_target,
 };
 pub use models::{
 	Episode, EpisodeFile, MediaManagementConfig, QueueItem, Season, SeasonStatistics, Series,
@@ -213,6 +220,17 @@ impl Sonarr {
 		self.queue.get(&(), deadline).await
 	}
 
+	/// The whole queue as the app has it now, read past any copy kept: what a write is checked
+	/// against before it is sent and read back with after.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of a page's request.
+	pub async fn queue_now(&self, deadline: Instant) -> Result<Arc<Paged<QueueItem>>, Error> {
+		self.queue.invalidate(&());
+		self.queue.get(&(), deadline).await
+	}
+
 	/// Keeps the queue fresh, by reading it every `every`, for as long as the returned
 	/// subscription lives. Await `changed()` on it to hear when the queue differs.
 	#[must_use]
@@ -258,6 +276,129 @@ impl Sonarr {
 	/// Any [`Error`] of the request.
 	pub async fn tags(&self, deadline: Instant) -> Result<Arc<Vec<Tag>>, Error> {
 		self.tags.get(&(), deadline).await
+	}
+
+	/// The releases an interactive search finds for one episode. A read that sends the indexers
+	/// a search: the planner paces it like one.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn releases_for_episode(
+		&self,
+		episode_id: i64,
+		deadline: Instant,
+	) -> Result<Vec<Release>, Error> {
+		arr::write::releases(self.base.client(), &[("episodeId", episode_id)], deadline).await
+	}
+
+	/// The releases an interactive search finds for one season of a series, packs included.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn releases_for_season(
+		&self,
+		series_id: i64,
+		season: i64,
+		deadline: Instant,
+	) -> Result<Vec<Release>, Error> {
+		arr::write::releases(
+			self.base.client(),
+			&[("seriesId", series_id), ("seasonNumber", season)],
+			deadline,
+		)
+		.await
+	}
+
+	/// Grabs one release a search found, within the app's cache window. Whether it was grabbed
+	/// is read back from the queue, never from the answer.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] when the permit is not for this release, or any [`Error`] of the
+	/// request.
+	pub async fn grab(
+		&self,
+		permit: &WritePermit,
+		indexer_id: i64,
+		guid: &str,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let sent = arr::write::grab(self.base.client(), permit, indexer_id, guid, deadline).await;
+		self.queue.invalidate(&());
+		sent
+	}
+
+	/// Takes the row `id` out of the queue, every flag of `removal` sent as it is.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] when the permit is not for this row, or any [`Error`] of the request.
+	pub async fn remove_from_queue(
+		&self,
+		permit: &WritePermit,
+		id: i64,
+		removal: Removal,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let sent =
+			arr::write::remove_from_queue(self.base.client(), permit, id, removal, deadline).await;
+		self.queue.invalidate(&());
+		sent
+	}
+
+	/// Monitors the season `season` of the series `series_id`, and the series with it. Sonarr
+	/// takes a series whole, so it is read first and sent back with that one season changed;
+	/// Sonarr then monitors the season's episodes. A permit for another season sends nothing,
+	/// not even the read.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] when the permit is not for this season or the series has no such
+	/// season, or any [`Error`] of the requests.
+	pub async fn monitor_season(
+		&self,
+		permit: &WritePermit,
+		series_id: i64,
+		season: i64,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let client = self.base.client();
+		let target = arr::season_target(series_id, season);
+		arr::write::may_spend(permit, arr::operation::MONITOR_SEASON, client, &target)?;
+
+		let mut series: serde_json::Value = client
+			.json(
+				Request::get(format!("/api/v3/series/{series_id}")),
+				deadline,
+			)
+			.await?;
+		let seasons = series
+			.get_mut("seasons")
+			.and_then(serde_json::Value::as_array_mut)
+			.ok_or(Error::Invalid("the series lists no seasons"))?;
+		let found = seasons
+			.iter_mut()
+			.find(|entry| {
+				entry
+					.get("seasonNumber")
+					.and_then(serde_json::Value::as_i64)
+					== Some(season)
+			})
+			.ok_or(Error::Invalid("the series has no such season"))?;
+		found["monitored"] = serde_json::Value::Bool(true);
+		series["monitored"] = serde_json::Value::Bool(true);
+
+		let spend = arr::write::take(permit, arr::operation::MONITOR_SEASON, client, &target)?;
+		let request =
+			Request::write(spend, Method::PUT, format!("/api/v3/series/{series_id}")).json(&series);
+		let sent = client.send(request, deadline).await.map(drop);
+
+		self.series.invalidate(&());
+		self.episodes.invalidate(&series_id);
+		self.missing.invalidate(&());
+		sent
 	}
 
 	/// The commands Sonarr is running or ran lately. Never cached: a caller asks to see progress.

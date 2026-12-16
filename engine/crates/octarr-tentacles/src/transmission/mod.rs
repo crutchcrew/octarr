@@ -394,6 +394,11 @@ impl DownloadClient for Transmission {
 		Box::pin(async move { Ok(self.transfers.get(&(), deadline).await?.to_vec()) })
 	}
 
+	fn list_now(&self, deadline: Instant) -> BoxFuture<'_, Result<Vec<Transfer>, Error>> {
+		self.transfers.invalidate(&());
+		self.list(deadline)
+	}
+
 	fn detail<'a>(
 		&'a self,
 		id: &'a TransferId,

@@ -18,6 +18,7 @@ pub mod import;
 pub mod media;
 pub mod observe;
 pub mod outcomes;
+pub mod playbooks;
 pub mod release;
 pub mod search;
 pub mod settings;

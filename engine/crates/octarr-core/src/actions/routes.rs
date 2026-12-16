@@ -10,7 +10,7 @@
 //!   cover waits for the owner, whatever a rule says.
 //! - Undoing: the scope of the action's class; an A3 action only from an admin's session.
 //! - Answering a decision: `approve`, never by whoever prepared it or another token of the same
-//!   agent. A standing rule, an answer that destroys or replaces something, and letting a playbook
+//!   agent. A person who asked for something on a page confirms it there themselves. A standing rule, an answer that destroys or replaces something, and letting a playbook
 //!   try again only from an admin signed in, on the decisions page's route.
 //! - The switches (modes, safe mode, taking a standing rule away): an admin, signed in. Never a
 //!   token.
@@ -197,7 +197,12 @@ fn scope_to_propose(
 	service: &str,
 	proposal: &Proposal,
 ) -> Result<Scope, ActionError> {
-	let class = kernel.class_of(service, proposal)?;
+	// A removal takes act:a2 even as a question for the owner
+	if kernel.removes(service, proposal)? {
+		return Ok(Scope::ActA2);
+	}
+
+	let class = kernel.authority_needed(service, proposal)?;
 
 	Ok(match class {
 		Class::A2 if !proposal.ask => Scope::ActA2,
@@ -589,6 +594,7 @@ pub fn routes(kernel: Kernel) -> Router {
 				 bytes: Bytes| answer(kernel, principal, id, bytes, Via::Api),
 			),
 		)
+		.route("/internal/core/actions", post(propose))
 		.route("/internal/core/actions/mode", post(switch))
 		.route(
 			"/internal/core/actions/{id}/undo",

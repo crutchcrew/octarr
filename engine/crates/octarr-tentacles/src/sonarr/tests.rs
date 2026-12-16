@@ -652,3 +652,188 @@ async fn watching_the_queue_reports_a_new_item_and_stops_asking_when_dropped() -
 	assert_eq!(rig.mock.requests(), []);
 	Ok(())
 }
+
+/// A permit as the kernel binds one: one operation, at the tentacle's instance, at one target.
+fn permit_for(operation: &str, target: octarr_core::actions::Target) -> WritePermit {
+	WritePermit::for_tests_of(operation, "main", target, 1)
+}
+
+#[tokio::test]
+async fn a_queue_row_leaves_with_every_flag_sent_as_asked() -> TestResult {
+	let rig = Rig::start().await?;
+	let sonarr = rig.sonarr(no_cache())?;
+	let removal = Removal {
+		remove_from_client: true,
+		blocklist: true,
+		skip_redownload: true,
+		change_category: false,
+	};
+
+	sonarr
+		.remove_from_queue(
+			&permit_for(operation::REMOVE_FROM_QUEUE, queue_row_target(1)),
+			1,
+			removal,
+			far(),
+		)
+		.await?;
+
+	let writes = rig.mock.writes();
+	let removed = rig.mock.state().removed.clone();
+	assert_eq!(writes.len(), 1);
+	assert_eq!(
+		writes
+			.first()
+			.map(|write| (write.method.as_str(), write.path.as_str())),
+		Some(("DELETE", "/api/v3/queue/1"))
+	);
+	assert_eq!(
+		writes.first().map(|write| write.query.clone()),
+		Some(
+			"removeFromClient=true&blocklist=true&skipRedownload=true&changeCategory=false"
+				.to_owned()
+		)
+	);
+	let flags = removed.first().map(|row| {
+		(
+			row["id"].clone(),
+			row["removeFromClient"].clone(),
+			row["blocklist"].clone(),
+			row["skipRedownload"].clone(),
+			row["changeCategory"].clone(),
+		)
+	});
+	assert_eq!(removed.len(), 1);
+	assert_eq!(
+		flags,
+		Some((
+			json!(1),
+			json!(true),
+			json!(true),
+			json!(true),
+			json!(false)
+		))
+	);
+	assert!(
+		sonarr
+			.queue(far())
+			.await?
+			.records
+			.iter()
+			.all(|row| row.id != 1)
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_permit_for_one_row_removes_no_other_and_sends_nothing() -> TestResult {
+	let rig = Rig::start().await?;
+	let sonarr = rig.sonarr(no_cache())?;
+	let permit = permit_for(operation::REMOVE_FROM_QUEUE, queue_row_target(1));
+
+	let other = sonarr
+		.remove_from_queue(&permit, 2, Removal::default(), far())
+		.await;
+	let grab = sonarr.grab(&permit, 1, "guid-1", far()).await;
+
+	assert!(matches!(other, Err(Error::Invalid(_))), "{other:?}");
+	assert!(matches!(grab, Err(Error::Invalid(_))), "{grab:?}");
+	assert_eq!(rig.mock.writes(), []);
+	assert_eq!(permit.remaining(), 1);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_release_a_search_found_is_grabbed_by_its_digest() -> TestResult {
+	let rig = Rig::start().await?;
+	rig.mock.state().releases = vec![
+		mock::release("guid-pack", 3, "Example Show S01 1080p", Some(1), &[]),
+		mock::release("guid-one", 3, "Example Show S01E02 1080p", Some(1), &[2]),
+	];
+	let sonarr = rig.sonarr(no_cache())?;
+
+	let found = sonarr.releases_for_season(1, 1, far()).await?;
+	let pack = found
+		.iter()
+		.find(|release| release.full_season)
+		.ok_or("no pack")?;
+	let permit = permit_for(operation::GRAB, pack.target());
+	let wrong = sonarr.grab(&permit, 3, "guid-one", far()).await;
+	sonarr
+		.grab(&permit, pack.indexer_id, &pack.guid, far())
+		.await?;
+
+	assert_eq!(found.len(), 2);
+	assert!(matches!(wrong, Err(Error::Invalid(_))), "{wrong:?}");
+	assert_eq!(rig.mock.state().grabbed.len(), 1);
+	assert_eq!(
+		rig.mock.state().grabbed[0]["guid"],
+		json!("guid-pack"),
+		"only the release the permit names was grabbed"
+	);
+	assert_eq!(pack.target(), release_target(3, "guid-pack"));
+	assert_eq!(pack.target().id.len(), 64);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_season_is_monitored_with_its_episodes_and_nothing_else_changes() -> TestResult {
+	let rig = Rig::start().await?;
+	{
+		let mut state = rig.mock.state();
+		if let Some(seasons) = state.series[0]["seasons"].as_array_mut() {
+			seasons.push(json!({ "seasonNumber": 2, "monitored": false }));
+		}
+		let mut unmonitored = mock::episode(103, 1, 2, 1, None);
+		unmonitored["monitored"] = json!(false);
+		state.episodes.push(unmonitored);
+	}
+	let sonarr = rig.sonarr(no_cache())?;
+
+	let refused = sonarr
+		.monitor_season(
+			&permit_for(operation::MONITOR_SEASON, season_target(1, 1)),
+			1,
+			2,
+			far(),
+		)
+		.await;
+	sonarr
+		.monitor_season(
+			&permit_for(operation::MONITOR_SEASON, season_target(1, 2)),
+			1,
+			2,
+			far(),
+		)
+		.await?;
+
+	let series = sonarr.series(far()).await?;
+	let season = series
+		.iter()
+		.find(|series| series.id == 1)
+		.and_then(|series| {
+			series
+				.seasons
+				.iter()
+				.find(|season| season.season_number == 2)
+		})
+		.map(|season| season.monitored);
+	let episodes = sonarr.episodes(1, far()).await?;
+
+	assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+	assert_eq!(season, Some(true));
+	assert!(
+		episodes
+			.iter()
+			.any(|episode| episode.id == 103 && episode.monitored)
+	);
+	assert_eq!(
+		rig.mock
+			.writes()
+			.iter()
+			.map(|write| (write.method.clone(), write.path.clone()))
+			.collect::<Vec<_>>(),
+		[("PUT".to_owned(), "/api/v3/series/1".to_owned())]
+	);
+	Ok(())
+}

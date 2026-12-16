@@ -11,7 +11,15 @@ import {
 } from '#/server/engine'
 
 import type { ActionSettings } from './api/core-action-settings'
-import type { ActionView, LedgerAnswer, Mode, Outcome, PlaybookMode } from './api/core-actions'
+import type {
+	ActionView,
+	LedgerAnswer,
+	Mode,
+	Outcome,
+	PlaybookMode,
+	ProposeAnswer,
+	Target,
+} from './api/core-actions'
 import type { AppsAnswer } from './api/core-apps'
 import type { ConfigAnswer } from './api/core-config'
 import type { AnswerOutcome, DecisionsAnswer, OneTapAnswer } from './api/core-decisions'
@@ -55,8 +63,23 @@ export interface DecisionAnswer {
 	confirmed: boolean
 }
 
+/** One action a page asks the kernel for: one playbook, aimed at one thing. */
+export interface ProposalItem {
+	playbook: string
+	target: Target
+	/** What it does, in a sentence, as the ledger shows it. */
+	description: string
+	/** What the playbook's handler needs to do it. */
+	params: object
+}
+
 /** What a page writes to the kernel. */
-type Written = ModeChange | DecisionAnswer | { token: string } | { confirmed: boolean }
+type Written =
+	| ModeChange
+	| DecisionAnswer
+	| { token: string }
+	| { confirmed: boolean }
+	| { service: string; items: ProposalItem[] }
 
 /** What every refusal of the API carries, whatever else it says. */
 const Refusal = v.object({ message: v.string() })
@@ -118,6 +141,12 @@ export interface EngineApi {
 	answer: (request: Request, id: string, answer: DecisionAnswer) => Promise<Answer<AnswerOutcome>>
 	/** Answers a decision with what a one-tap link names. */
 	answerOneTap: (request: Request, token: string) => Promise<Answer<AnswerOutcome>>
+	/** Proposes one action of `service` per item, each through every guard of the kernel. */
+	propose: (
+		request: Request,
+		service: string,
+		items: ProposalItem[],
+	) => Promise<Answer<ProposeAnswer>>
 }
 
 /** `path` with `query` after it, or alone when the query is empty. */
@@ -232,6 +261,7 @@ export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): 
 		answer: async (request, id, answer) =>
 			post(request, `core/decisions/${encodeURIComponent(id)}/answer`, answer),
 		answerOneTap: async (request, token) => post(request, 'core/decisions/one-tap', { token }),
+		propose: async (request, service, items) => post(request, 'core/actions', { service, items }),
 	}
 }
 

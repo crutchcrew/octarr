@@ -21,6 +21,7 @@
 
 mod arr;
 pub mod jellyfin;
+mod metainfo;
 pub mod prowlarr;
 pub mod qbittorrent;
 pub mod radarr;

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::WritePermit;
-use super::model::{Class, Replacement, Target};
+use super::model::{ActorKind, Class, Replacement, Target};
 use crate::service::BoxFuture;
 
 /// One admitted action, as its handler sees it.
@@ -22,6 +22,10 @@ pub struct Planned {
 	pub params: Value,
 	/// When this is an undo: what the action's own call recorded to change it back.
 	pub undoing: Option<Value>,
+	/// Who proposed it: a playbook of the service itself, a person or a token. `None` where
+	/// that is not known, such as when only the reach of a rule is asked; a handler that grants
+	/// its own playbooks more than anyone else grants nothing then.
+	pub proposed_by: Option<ActorKind>,
 }
 
 /// What the world looked like just before the call.
@@ -181,6 +185,10 @@ pub trait Handler: Send + Sync + 'static {
 
 /// A playbook as a service registers it: its class and what its actions may do, and its handler.
 #[derive(Clone)]
+#[expect(
+	clippy::struct_excessive_bools,
+	reason = "each is one thing a service declares about its playbook, read by one guard"
+)]
 pub struct Playbook {
 	pub(super) title: String,
 	pub(super) class: Class,
@@ -194,6 +202,10 @@ pub struct Playbook {
 	/// What changes one of its actions back, when the playbook says: the inverse operation and
 	/// whether it destroys something.
 	pub(super) inverse: Option<Inverse>,
+	/// Whether it observes until an owner gives it a mode of its own.
+	pub(super) observing: bool,
+	/// Whether its actions take something out of an app: a queue row, a transfer.
+	pub(super) removes: bool,
 	pub(super) handler: Arc<dyn Handler>,
 }
 
@@ -215,6 +227,8 @@ impl fmt::Debug for Playbook {
 			.field("calls", &self.calls)
 			.field("operation", &self.operation)
 			.field("inverse", &self.inverse)
+			.field("observing", &self.observing)
+			.field("removes", &self.removes)
 			.finish_non_exhaustive()
 	}
 }
@@ -231,6 +245,8 @@ impl Playbook {
 			calls: 1,
 			operation: None,
 			inverse: None,
+			observing: false,
+			removes: false,
 			handler: Arc::new(handler),
 		}
 	}
@@ -292,6 +308,31 @@ impl Playbook {
 	pub fn calls(mut self, calls: u32) -> Self {
 		self.calls = calls.max(1);
 		self
+	}
+
+	/// It observes until an owner enables it: until the playbook has a mode of its own, every
+	/// action of it is a shadow row, whatever the global and the service's mode say. A new
+	/// playbook that writes on its own starts like this, so the owner reads what it would have
+	/// done before it does anything.
+	#[must_use]
+	pub fn observe_until_enabled(mut self) -> Self {
+		self.observing = true;
+		self
+	}
+
+	/// Its actions delete something from an app (a row from an arr's queue, say, or a download
+	/// from its client), whatever their class: a person or a token proposes one only with the
+	/// authority of A2, and below that it waits for the owner.
+	#[must_use]
+	pub fn removes(mut self) -> Self {
+		self.removes = true;
+		self
+	}
+
+	/// Whether it observes until an owner enables it.
+	#[must_use]
+	pub fn observes_until_enabled(&self) -> bool {
+		self.observing
 	}
 
 	/// Its actions try something again. They stop during an outage, as destructive ones do.

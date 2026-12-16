@@ -57,6 +57,56 @@ async fn a_playbook_in_observe_shadows_while_the_rest_acts() {
 }
 
 #[tokio::test]
+async fn a_new_playbook_observes_until_an_owner_enables_it() {
+	let rig = Rig::new().await;
+
+	let before = rig.propose("careful", "abc").await;
+	let settings = ok(rig.kernel.settings().await);
+	let shown = settings
+		.playbooks
+		.iter()
+		.find(|playbook| playbook.playbook == "careful")
+		.map(|playbook| playbook.mode);
+
+	assert_eq!(before.result, OutcomeKind::Shadow);
+	assert_eq!(shown, Some(PlaybookMode::Observe));
+	assert_eq!(rig.app.executed(), 0);
+
+	ok(rig
+		.kernel
+		.set_playbook_mode(
+			SERVICE,
+			Some("careful"),
+			Some(PlaybookMode::Auto),
+			&Actor::user("owner"),
+		)
+		.await);
+	let after = rig.propose("careful", "abc").await;
+
+	assert_eq!(after.result, OutcomeKind::Succeeded);
+	assert_eq!(rig.app.executed(), 1);
+}
+
+#[tokio::test]
+async fn a_service_mode_does_not_enable_a_playbook_that_observes_until_enabled() {
+	let rig = Rig::new().await;
+	ok(rig
+		.kernel
+		.set_playbook_mode(
+			SERVICE,
+			None,
+			Some(PlaybookMode::Auto),
+			&Actor::user("owner"),
+		)
+		.await);
+
+	let outcome = rig.propose("careful", "abc").await;
+
+	assert_eq!(outcome.result, OutcomeKind::Shadow);
+	assert_eq!(rig.app.executed(), 0);
+}
+
+#[tokio::test]
 async fn a_playbook_switched_off_is_blocked() {
 	let rig = Rig::new().await;
 	ok(rig
@@ -605,7 +655,7 @@ async fn the_settings_show_the_budgets_and_the_playbooks() {
 		Some((10, 1))
 	);
 	assert_eq!(settings.attempts, 3);
-	assert_eq!(settings.playbooks.len(), 8);
+	assert_eq!(settings.playbooks.len(), 10);
 	assert!(
 		settings
 			.playbooks
@@ -1226,6 +1276,36 @@ async fn a_batch_naming_more_than_a_tenth_of_the_library_pauses_before_any_item(
 }
 
 #[tokio::test]
+async fn a_list_is_checked_as_it_would_be_proposed_and_nothing_is_written() {
+	let rig = Rig::new().await;
+	rig.app.set_library(Some(40));
+	let over: Vec<_> = (1..=5)
+		.map(|n| proposal("fix", &format!("item{n}")))
+		.collect();
+	let long: Vec<_> = (1..=51)
+		.map(|n| proposal("fix", &format!("long{n}")))
+		.collect();
+	let fewer: Vec<_> = (1..=4)
+		.map(|n| proposal("fix", &format!("other{n}")))
+		.collect();
+
+	let too_much = err(rig.kernel.check_each(SERVICE, &over).await);
+	let too_long = err(rig.kernel.check_each(SERVICE, &long).await);
+	ok(rig.kernel.check_each(SERVICE, &fewer).await);
+	let written = rig
+		.count("SELECT (SELECT count(*) FROM action_ledger) + (SELECT count(*) FROM decisions)")
+		.await;
+
+	assert!(matches!(
+		too_much,
+		ActionError::Conflict("library_blast_radius", _)
+	));
+	assert!(matches!(too_long, ActionError::Invalid(_)));
+	assert_eq!(written, 0);
+	assert_eq!(rig.app.executed(), 0);
+}
+
+#[tokio::test]
 async fn an_undo_reads_the_app_first_and_two_at_once_run_one() {
 	let rig = Rig::new().await;
 	let owner = Actor::user("owner");
@@ -1443,4 +1523,37 @@ async fn an_undo_gets_a_permit_for_the_inverse_its_playbook_declared() {
 			.unwrap_or_else(PoisonError::into_inner),
 		[[Ok(()), Err(PermitRefusal::Operation)]]
 	);
+}
+
+#[tokio::test]
+async fn a_removal_of_class_a1_waits_for_the_owner_when_its_proposer_covers_only_a1() {
+	let rig = Rig::new().await;
+	ok(rig.kernel.set_mode(Mode::Auto, &Actor::user("owner")).await);
+	let a1 = crate::auth::Principal::Token(super::token(&[
+		crate::auth::Scope::Read,
+		crate::auth::Scope::ActA1,
+	]));
+
+	let held = ok(rig
+		.kernel
+		.propose_as(
+			SERVICE,
+			proposal("drop", "a"),
+			Actor::of(&a1),
+			Authority::of(&a1),
+		)
+		.await);
+	let run = ok(rig
+		.kernel
+		.propose_as(
+			SERVICE,
+			proposal("drop", "b"),
+			Actor::playbook(),
+			Authority::FULL,
+		)
+		.await);
+
+	assert_eq!(held.result, OutcomeKind::NeedsDecision);
+	assert_eq!(run.result, OutcomeKind::Succeeded);
+	assert_eq!(rig.app.executed(), 1);
 }

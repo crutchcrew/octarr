@@ -1,6 +1,8 @@
 //! The healer as a service of the head: what it needs, its tables, its routes, its jobs, its page
-//! and what it says on Home. It observes and explains; it sends no write to any app.
+//! and what it says on Home. It observes and explains, and its playbooks propose each repair to
+//! the action kernel, which alone lets a write reach an app.
 
+pub(crate) mod heal;
 mod reconcile;
 #[cfg(test)]
 mod tests;
@@ -45,11 +47,12 @@ pub const RECONCILE_JOB: &str = "reconcile";
 /// How often the heartbeat job runs.
 const HEARTBEAT_EVERY: Duration = Duration::from_mins(5);
 
-const MIGRATIONS: MigrationSet = MigrationSet::new(
+pub(crate) const MIGRATIONS: MigrationSet = MigrationSet::new(
 	ID,
 	&[
 		octarr_core::migration!("migrations/0001_heartbeat.sql"),
 		octarr_core::migration!("migrations/0002_observe.sql"),
+		octarr_core::migration!("migrations/0003_holds.sql"),
 	],
 );
 
@@ -110,6 +113,10 @@ pub struct Shared {
 	read_budgets: ReadBudgets,
 	/// The windows every queue and client read is paced by, for the service's life.
 	pub(crate) pacer: QueuePacer,
+	/// The last pass's world, for the playbooks, and what they keep between passes.
+	heal: Mutex<heal::Slot>,
+	/// The newest world, for the agent's requests.
+	latest: crate::playbooks::m3::proposals::Latest,
 }
 
 /// The pacer of the queue and client reads: [`crate::service::reconcile::QUEUE_REQUESTS_PER_MINUTE`]
@@ -164,6 +171,15 @@ static OPEN_ROUTES: [OpenRoute; 1] = [OpenRoute {
 }];
 
 impl Shared {
+	/// A healer's shared state with `settings`, for a test that hands it worlds itself.
+	#[cfg(test)]
+	pub(crate) fn with(settings: Settings) -> Self {
+		Self {
+			settings,
+			..Self::default()
+		}
+	}
+
 	pub(crate) const fn settings(&self) -> &Settings {
 		&self.settings
 	}
@@ -220,6 +236,18 @@ impl Shared {
 	/// never does (it timed out) leaves the next to start from the database.
 	pub(crate) fn take(&self) -> Observed {
 		std::mem::take(&mut *self.observed.lock().unwrap_or_else(PoisonError::into_inner))
+	}
+
+	/// Hands the playbooks the world a pass saw. One they have not taken yet is replaced: they
+	/// act on the newest only, and on each at most once.
+	pub(crate) fn offer(&self, world: crate::playbooks::m3::world::World) {
+		// The owner's coverage choices are part of the world before anything acts on it
+		let world = world.covered_as(&self.settings.coverage);
+		*self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(world.clone());
+		self.heal
+			.lock()
+			.unwrap_or_else(PoisonError::into_inner)
+			.world = Some(world);
 	}
 
 	pub(crate) fn keep(&self, observed: Observed) {
@@ -443,6 +471,13 @@ impl Service for Healer {
 		let router =
 			crate::web::routes(context, &self.shared).merge(crate::explain::routes(context));
 		let context = context.clone();
+		let router = router.merge(crate::playbooks::m3::proposals::routes(
+			&crate::playbooks::m3::proposals::Desk {
+				actions: context.actions().clone(),
+				pipeline: Arc::new(crate::playbooks::m3::pipeline::Live::new(context.clone())),
+				latest: Arc::clone(&self.shared.latest),
+			},
+		));
 		let router = router.route("/status", get(move || status(context.clone())));
 
 		// A route that panics, for the end-to-end suite to show that a panic stays with the
@@ -484,7 +519,27 @@ impl Service for Healer {
 			}
 		};
 
+		let pipeline: Arc<dyn crate::playbooks::m3::pipeline::Pipeline> =
+			Arc::new(crate::playbooks::m3::pipeline::Live::new(context.clone()));
+		crate::playbooks::m3::heal::register(context.actions(), &pipeline)
+			.map_err(|error| MountError(format!("the healer's playbooks: {error}")))?;
+		let heal = {
+			let context = context.clone();
+			let shared = Arc::clone(&self.shared);
+			move |job| {
+				heal::run(
+					context.clone(),
+					Arc::clone(&shared),
+					Arc::clone(&pipeline),
+					job,
+				)
+			}
+		};
+
 		Ok(vec![
+			context
+				.job(heal::HEAL_JOB, heal::HEAL_EVERY, heal)
+				.timeout(heal::TIMEOUT),
 			context.job("heartbeat", HEARTBEAT_EVERY, move |job| {
 				beat(db.clone(), beats.clone(), job.now_ms())
 			}),

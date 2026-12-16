@@ -1662,10 +1662,12 @@ dependencies = [
  "octarr-tentacles",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tower",
  "ts-rs",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -1714,6 +1716,7 @@ dependencies = [
  "tower",
  "ts-rs",
  "unicode-normalization",
+ "uuid",
 ]
 
 [[package]]

@@ -135,6 +135,26 @@ pub(super) fn mode_of(
 		.fold(PlaybookMode::from(global), PlaybookMode::min)
 }
 
+/// The same for a playbook that observes until it is enabled: until an owner gives it a mode of
+/// its own, it observes, whatever its service's and the global mode say.
+pub(super) fn mode_of_observing(
+	overrides: &[(String, String, PlaybookMode)],
+	global: Mode,
+	service: &str,
+	playbook: &str,
+) -> PlaybookMode {
+	let enabled = overrides
+		.iter()
+		.any(|(of, named, _)| of == service && named == playbook);
+	let mode = mode_of(overrides, global, service, playbook);
+
+	if enabled {
+		mode
+	} else {
+		mode.min(PlaybookMode::Observe)
+	}
+}
+
 /// Says `source` is down (`Some` with why) or back (`None`); false when that changes nothing.
 pub(super) fn set_outage(
 	connection: &Connection,

@@ -151,3 +151,106 @@ pub(crate) fn start_command(commands: &mut Vec<Value>, body: &Value) -> Response
 
 	(StatusCode::CREATED, Json(started)).into_response()
 }
+
+/// A release an interactive search finds, in the shape both apps write it. `episodes` are its
+/// episode numbers in `season`; a release of a movie has none.
+#[must_use]
+pub fn release(
+	guid: &str,
+	indexer_id: i64,
+	title: &str,
+	season: Option<i64>,
+	episodes: &[i64],
+) -> Value {
+	json!({
+		"guid": guid,
+		"indexerId": indexer_id,
+		"indexer": "Example Indexer",
+		"title": title,
+		"size": 1_500_000_000_i64,
+		"approved": true,
+		"rejected": false,
+		"rejections": [],
+		"downloadAllowed": true,
+		"fullSeason": season.is_some() && episodes.is_empty(),
+		"seasonNumber": season,
+		"episodeNumbers": episodes,
+		"quality": { "quality": { "id": 7, "name": "WEBDL-1080p", "resolution": 1080 } },
+		"customFormatScore": 0,
+		"seeders": 25,
+		"protocol": "torrent",
+	})
+}
+
+/// The releases of `releases` a search with `params` finds: those whose fields match every
+/// parameter the mock reads.
+pub(crate) fn releases_for(releases: &[Value], params: &HashMap<String, String>) -> Json<Value> {
+	let matches = |release: &&Value| {
+		["episodeId", "seriesId", "seasonNumber", "movieId"]
+			.iter()
+			.all(
+				|key| match params.get(*key).and_then(|value| value.parse::<i64>().ok()) {
+					Some(wanted) => release.get(*key).is_none_or(|have| *have == json!(wanted)),
+					None => true,
+				},
+			)
+	};
+
+	Json(Value::Array(
+		releases.iter().filter(matches).cloned().collect(),
+	))
+}
+
+/// A grab of the release `body` names: the release must be one a search found, and the grab is
+/// kept, as the app keeps what it handed to a client.
+pub(crate) fn grab_release(releases: &[Value], grabbed: &mut Vec<Value>, body: &Value) -> Response {
+	let found = releases.iter().find(|release| {
+		release["guid"] == body["guid"] && release["indexerId"] == body["indexerId"]
+	});
+
+	match found {
+		Some(release) => {
+			grabbed.push(release.clone());
+			Json(release.clone()).into_response()
+		}
+		// The app's cache of the search's answers expired, or never held it
+		None => not_found_now(),
+	}
+}
+
+fn not_found_now() -> Response {
+	(
+		StatusCode::NOT_FOUND,
+		Json(json!({ "message": "Couldn't find requested release in cache, cache timeout probably expired." })),
+	)
+		.into_response()
+}
+
+/// Takes the row `id` out of `queue`, keeping the flags it was asked with in `removed`.
+pub(crate) fn remove_queue_row(
+	queue: &mut Vec<Value>,
+	removed: &mut Vec<Value>,
+	id: i64,
+	params: &HashMap<String, String>,
+) -> Response {
+	let Some(index) = queue.iter().position(|row| row["id"] == json!(id)) else {
+		return (
+			StatusCode::NOT_FOUND,
+			Json(json!({ "message": "NotFound" })),
+		)
+			.into_response();
+	};
+	let row = queue.remove(index);
+	let flag = |name: &str| params.get(name).map(|value| value == "true");
+
+	removed.push(json!({
+		"id": id,
+		"downloadId": row["downloadId"],
+		"removeFromClient": flag("removeFromClient"),
+		"blocklist": flag("blocklist"),
+		"skipRedownload": flag("skipRedownload"),
+		"changeCategory": flag("changeCategory"),
+	}));
+
+	StatusCode::OK.into_response()
+}

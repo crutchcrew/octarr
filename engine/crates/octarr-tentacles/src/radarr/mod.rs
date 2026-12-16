@@ -2,9 +2,9 @@
 //! API v3.
 //!
 //! Every path and field here was checked against the OpenAPI file and the controllers in
-//! Radarr's source at the tag `v7.0.3.10918`. Each request is a `GET`, and each was read in the
-//! controller that serves it: none changes anything in Radarr. The tentacle only reads: it has no
-//! method that takes a `WritePermit`.
+//! Radarr's source at the tag `v7.0.3.10918`. Every read is a `GET`, each read in the controller
+//! that serves it. Radarr changes only through the two methods that take a `WritePermit`: grabbing
+//! one release and taking one row out of the queue.
 //!
 //! It follows the Sonarr tentacle, and takes from the crate's `arr` module what the two apps
 //! truly share. A movie is not a series: the records of the library are Radarr's own.
@@ -15,6 +15,8 @@ mod tests;
 
 use std::sync::Arc;
 use std::time::Duration;
+
+use octarr_core::actions::WritePermit;
 
 use crate::arr;
 use crate::cache::{Cache, Subscription};
@@ -28,6 +30,9 @@ pub use crate::arr::{
 	Command, CommandResult, CommandStatus, CommandTrigger, DownloadProtocol, MediaInfo, Quality,
 	QualityModel, QualityProfile, QualityProfileItem, QueueStatus, RootFolder, StatusMessage,
 	SystemStatus, Tag, TrackedDownloadState, TrackedDownloadStatus,
+};
+pub use crate::arr::{
+	QUEUE_ROW, RELEASE, Release, Removal, operation, queue_row_target, release_target,
 };
 pub use models::{
 	Collection, CollectionMovie, MediaManagementConfig, Movie, MovieCollection, MovieFile,
@@ -170,6 +175,19 @@ impl Radarr {
 		self.movies.get(&(), deadline).await
 	}
 
+	/// One movie as Radarr has it now, never from a copy kept: whether it has a file decides
+	/// whether a write may take its download.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request; a movie Radarr does not have is [`Error::Status`] 404.
+	pub async fn movie_now(&self, movie_id: i64, deadline: Instant) -> Result<Movie, Error> {
+		self.base
+			.client()
+			.json(Request::get(format!("/api/v3/movie/{movie_id}")), deadline)
+			.await
+	}
+
 	/// The files of one movie. Radarr keeps one file per movie, so the list holds one file or
 	/// none.
 	///
@@ -195,6 +213,17 @@ impl Radarr {
 	///
 	/// Any [`Error`] of a page's request.
 	pub async fn queue(&self, deadline: Instant) -> Result<Arc<Paged<QueueItem>>, Error> {
+		self.queue.get(&(), deadline).await
+	}
+
+	/// The whole queue as the app has it now, read past any copy kept: what a write is checked
+	/// against before it is sent and read back with after.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of a page's request.
+	pub async fn queue_now(&self, deadline: Instant) -> Result<Arc<Paged<QueueItem>>, Error> {
+		self.queue.invalidate(&());
 		self.queue.get(&(), deadline).await
 	}
 
@@ -253,6 +282,57 @@ impl Radarr {
 	/// Any [`Error`] of the request.
 	pub async fn collections(&self, deadline: Instant) -> Result<Arc<Vec<Collection>>, Error> {
 		self.collections.get(&(), deadline).await
+	}
+
+	/// The releases an interactive search finds for one movie. A read that sends the indexers a
+	/// search: the planner paces it like one.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn releases_for_movie(
+		&self,
+		movie_id: i64,
+		deadline: Instant,
+	) -> Result<Vec<Release>, Error> {
+		arr::write::releases(self.base.client(), &[("movieId", movie_id)], deadline).await
+	}
+
+	/// Grabs one release a search found, within the app's cache window. Whether it was grabbed
+	/// is read back from the queue, never from the answer.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] when the permit is not for this release, or any [`Error`] of the
+	/// request.
+	pub async fn grab(
+		&self,
+		permit: &WritePermit,
+		indexer_id: i64,
+		guid: &str,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let sent = arr::write::grab(self.base.client(), permit, indexer_id, guid, deadline).await;
+		self.queue.invalidate(&());
+		sent
+	}
+
+	/// Takes the row `id` out of the queue, every flag of `removal` sent as it is.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] when the permit is not for this row, or any [`Error`] of the request.
+	pub async fn remove_from_queue(
+		&self,
+		permit: &WritePermit,
+		id: i64,
+		removal: Removal,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let sent =
+			arr::write::remove_from_queue(self.base.client(), permit, id, removal, deadline).await;
+		self.queue.invalidate(&());
+		sent
 	}
 
 	/// The commands Radarr is running or ran lately. Never cached: a caller asks to see progress.

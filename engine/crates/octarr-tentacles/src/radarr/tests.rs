@@ -824,3 +824,83 @@ async fn watching_the_queue_reports_a_new_item_and_stops_asking_when_dropped() -
 	assert_eq!(rig.mock.requests(), []);
 	Ok(())
 }
+
+#[tokio::test]
+async fn a_movie_release_is_grabbed_and_its_row_leaves_with_every_flag() -> TestResult {
+	let rig = Rig::start().await?;
+	rig.mock.state().releases = vec![mock::release(
+		"guid-movie",
+		4,
+		"Example Movie 1080p",
+		None,
+		&[],
+	)];
+	let radarr = rig.radarr(no_cache())?;
+
+	let found = radarr.releases_for_movie(1, far()).await?;
+	let release = found.first().ok_or("no release")?;
+	radarr
+		.grab(
+			&WritePermit::for_tests_of(operation::GRAB, "main", release.target(), 1),
+			release.indexer_id,
+			&release.guid,
+			far(),
+		)
+		.await?;
+	radarr
+		.remove_from_queue(
+			&WritePermit::for_tests_of(
+				operation::REMOVE_FROM_QUEUE,
+				"main",
+				queue_row_target(1),
+				1,
+			),
+			1,
+			Removal::default(),
+			far(),
+		)
+		.await?;
+
+	let writes = rig.mock.writes();
+	assert_eq!(rig.mock.state().grabbed.len(), 1);
+	assert_eq!(
+		writes
+			.iter()
+			.map(|write| write.query.clone())
+			.collect::<Vec<_>>(),
+		[
+			String::new(),
+			"removeFromClient=false&blocklist=false&skipRedownload=false&changeCategory=false"
+				.to_owned()
+		]
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_movie_and_the_queue_read_now_are_never_a_kept_copy() -> TestResult {
+	let rig = Rig::start().await?;
+	let radarr = rig.radarr(Options::default())?;
+	let kept_movies = radarr.movies(far()).await?;
+	let kept_queue = radarr.queue(far()).await?;
+	let first = kept_movies.first().ok_or("no movie")?.clone();
+	{
+		let mut state = rig.mock.state();
+		for movie in &mut state.movies {
+			if movie["id"] == first.id {
+				movie["hasFile"] = (!first.has_file).into();
+			}
+		}
+		state.queue.clear();
+	}
+
+	let movie = radarr.movie_now(first.id, far()).await?;
+	let queue = radarr.queue_now(far()).await?;
+	let still = radarr.queue(far()).await?;
+
+	assert_eq!(movie.has_file, !first.has_file);
+	assert_ne!(kept_queue.records.len(), 0);
+	assert_eq!(queue.records.len(), 0);
+	assert_eq!(still.records.len(), 0);
+	Ok(())
+}

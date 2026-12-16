@@ -169,6 +169,7 @@ fn transfer(id: &str) -> TransferRecord {
 		category: None,
 		added_at: None,
 		completed_at: None,
+		queue_position: None,
 	}
 }
 

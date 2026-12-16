@@ -640,10 +640,15 @@ pub fn hash(number: u32) -> String {
 	format!("{number:040x}")
 }
 
-/// The id the mock gives a torrent file it is sent: forty hex digits from the file's bytes. It is
-/// not a real info-hash, only the same for the same file.
+/// The id the mock gives a torrent file it is sent: its v1 info-hash, as a client names it, when
+/// the file holds an `info` dictionary, and otherwise forty hex digits from the file's bytes, only
+/// the same for the same file.
 #[must_use]
 pub fn hash_of_file(bytes: &[u8]) -> String {
+	if let Some(info_hash) = crate::metainfo::info_hash(bytes) {
+		return info_hash;
+	}
+
 	// FNV-1a, repeated to fill forty digits
 	let mut digest = 0xcbf2_9ce4_8422_2325_u64;
 

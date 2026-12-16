@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { defineConfig, devices } from '@playwright/test'
 
 import {
+	DOWNLOAD_ACTIONS,
 	DOWNLOADS,
 	engine,
 	HEALER,
@@ -108,6 +109,20 @@ const healerIncidentMocks = {
 // kernel something to run without an app
 const actions = server(9, { OCTARR_ACTIONS_REHEARSAL: '1' })
 
+const downloadActions = server(11, {
+	OCTARR_CONFIG_DIR: join(DOWNLOAD_ACTIONS.dir, 'config'),
+	...DOWNLOAD_ACTIONS.keys,
+})
+
+/** The mock download clients the downloads actions spec changes, up before its engine. */
+const downloadActionMocks = {
+	reuseExistingServer: false,
+	stdout: 'pipe',
+	stderr: 'pipe',
+	command: `"${mockBinary}" "${join(DOWNLOAD_ACTIONS.dir, 'mocks.json')}"`,
+	port: DOWNLOAD_ACTIONS.ports.transmission,
+} as const
+
 /** The mock apps, up before the engines that read them. */
 const mocks = {
 	reuseExistingServer: false,
@@ -181,6 +196,11 @@ export default defineConfig({
 			testMatch: 'actions.spec.ts',
 			use: { ...devices['Desktop Chrome'], baseURL: actions.origin },
 		},
+		{
+			name: 'download-actions',
+			testMatch: 'downloads-actions.spec.ts',
+			use: { ...devices['Desktop Chrome'], baseURL: downloadActions.origin },
+		},
 	],
 	webServer: [
 		accounts.webServer,
@@ -197,5 +217,7 @@ export default defineConfig({
 		healerIncidentMocks,
 		healerIncidents.webServer,
 		actions.webServer,
+		downloadActionMocks,
+		downloadActions.webServer,
 	],
 })

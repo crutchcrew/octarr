@@ -326,6 +326,37 @@ impl Kernel {
 		Ok(self.playbook(service, &proposal.playbook)?.class)
 	}
 
+	/// The class whose authority proposing `proposal` takes: its own, and A2 at least for a
+	/// playbook that removes something.
+	///
+	/// # Errors
+	///
+	/// [`ActionError::UnknownPlaybook`] for a playbook nobody registered.
+	pub fn authority_needed(
+		&self,
+		service: &str,
+		proposal: &Proposal,
+	) -> Result<Class, ActionError> {
+		let playbook = self.playbook(service, &proposal.playbook)?;
+
+		Ok(if playbook.removes {
+			playbook.class.max(Class::A2)
+		} else {
+			playbook.class
+		})
+	}
+
+	/// Whether `proposal`'s playbook takes something out of an app. Proposing one takes the
+	/// authority of A2 even when it only asks the owner: a proposer below that may not put a
+	/// removal in front of them at all.
+	///
+	/// # Errors
+	///
+	/// [`ActionError::UnknownPlaybook`].
+	pub fn removes(&self, service: &str, proposal: &Proposal) -> Result<bool, ActionError> {
+		Ok(self.playbook(service, &proposal.playbook)?.removes)
+	}
+
 	/// What a standing rule about `proposal` covers, as its playbook's handler names it.
 	pub(super) fn rule_scope(
 		&self,
@@ -341,6 +372,7 @@ impl Kernel {
 			target: proposal.target.clone(),
 			params: proposal.params.clone(),
 			undoing: None,
+			proposed_by: None,
 		});
 
 		guards::concrete(&scope).map_err(not_concrete)?;
@@ -632,7 +664,11 @@ impl Kernel {
 					};
 
 					PlaybookView {
-						mode: store::mode_of(&overrides, settings.mode, &service, &name),
+						mode: if playbook.observing {
+							store::mode_of_observing(&overrides, settings.mode, &service, &name)
+						} else {
+							store::mode_of(&overrides, settings.mode, &service, &name)
+						},
 						own: own(&name),
 						service_mode: own(""),
 						title: playbook.title.clone(),
@@ -759,6 +795,54 @@ impl Kernel {
 		actor: &Actor,
 		authority: Authority,
 	) -> Result<Vec<Outcome>, ActionError> {
+		self.list_limits(&items)?;
+
+		if let Some(over) = self.over_the_library(service, &items).await? {
+			self.escalate(super::decisions::Escalation {
+				service: service.to_owned(),
+				playbook: over.playbook.clone(),
+				target: over.first,
+				title: format!("The {} playbook asked for too much at once", over.playbook),
+				summary: over.why.clone(),
+				incident_key: format!("library_blast_radius:{service}/{}", over.playbook),
+				proposed_by: actor.clone(),
+				reset: None,
+			})
+			.await?;
+
+			return Err(ActionError::Conflict("library_blast_radius", over.why));
+		}
+
+		let mut outcomes = Vec::with_capacity(items.len());
+
+		for item in items {
+			outcomes.push(
+				self.propose_as(service, item, actor.clone(), authority)
+					.await?,
+			);
+		}
+
+		Ok(outcomes)
+	}
+
+	/// Checks `items` as [`propose_each`](Self::propose_each) would, and writes nothing: no row,
+	/// no decision. A preview of a list runs it, so what it shows is what a submission would be
+	/// let through.
+	///
+	/// # Errors
+	///
+	/// As [`propose_each`](Self::propose_each), before any item is proposed.
+	pub async fn check_each(&self, service: &str, items: &[Proposal]) -> Result<(), ActionError> {
+		self.list_limits(items)?;
+
+		match self.over_the_library(service, items).await? {
+			Some(over) => Err(ActionError::Conflict("library_blast_radius", over.why)),
+			None => Ok(()),
+		}
+	}
+
+	/// A list's own limits: not empty, not too long, and every item concrete.
+	fn list_limits(&self, items: &[Proposal]) -> Result<(), ActionError> {
 		if items.is_empty() {
 			return Err(ActionError::Invalid("The list names no items.".to_owned()));
 		}
@@ -773,32 +857,19 @@ impl Kernel {
 
 		// The per-item rule, for every item before any is proposed: a list with a pattern in it
 		// is refused whole
-		for item in &items {
+		for item in items {
 			guards::concrete(&item.target).map_err(not_concrete)?;
 		}
 
-		self.library_blast_radius(service, &items, actor).await?;
-
-		let mut outcomes = Vec::with_capacity(items.len());
-
-		for item in items {
-			outcomes.push(
-				self.propose_as(service, item, actor.clone(), authority)
-					.await?,
-			);
-		}
-
-		Ok(outcomes)
+		Ok(())
 	}
 
-	/// Refuses a batch that names more of a playbook's library than one batch may, and tells the
-	/// owner, before any item of it is admitted.
-	async fn library_blast_radius(
+	/// The first playbook of which a batch names more than one batch may, if any.
+	async fn over_the_library(
 		&self,
 		service: &str,
 		items: &[Proposal],
-		actor: &Actor,
-	) -> Result<(), ActionError> {
+	) -> Result<Option<Over>, ActionError> {
 		let mut named: BTreeMap<&str, Vec<&Proposal>> = BTreeMap::new();
 
 		for item in items {
@@ -821,29 +892,20 @@ impl Kernel {
 			};
 
 			if guards::too_much_of_the_library(self.limits(), items.len(), size) {
-				let why = format!(
-					"A list named {} of the {size} things the {service}/{name} playbook keeps track of: more than one list may. Nothing of it was admitted.",
-					items.len()
-				);
-				let first = items.first().map(|item| item.target.clone());
-
-				self.escalate(super::decisions::Escalation {
-					service: service.to_owned(),
+				return Ok(Some(Over {
 					playbook: name.to_owned(),
-					target: first.unwrap_or_else(|| Target::new("playbook", name)),
-					title: format!("The {name} playbook asked for too much at once"),
-					summary: why.clone(),
-					incident_key: format!("library_blast_radius:{service}/{name}"),
-					proposed_by: actor.clone(),
-					reset: None,
-				})
-				.await?;
-
-				return Err(ActionError::Conflict("library_blast_radius", why));
+					why: format!(
+						"A list named {} of the {size} things the {service}/{name} playbook keeps track of: more than one list may. Nothing of it was admitted.",
+						items.len()
+					),
+					first: items
+						.first()
+						.map_or_else(|| Target::new("playbook", name), |item| item.target.clone()),
+				}));
 			}
 		}
 
-		Ok(())
+		Ok(None)
 	}
 
 	/// Changes a succeeded action back through its handler, under the same guards as any write:
@@ -966,6 +1028,7 @@ impl Kernel {
 			target: proposal.target.clone(),
 			params: proposal.params.clone(),
 			undoing: undoing.as_ref().map(|undo| undo.payload.clone()),
+			proposed_by: Some(actor.kind),
 		};
 
 		// Nothing octarr may do itself: whatever the answer, the owner is told and nothing is sent
@@ -1068,6 +1131,8 @@ impl Kernel {
 			authority,
 			standing_allowed: classified.class <= Class::A2 && !destructive,
 			sensitive_to_outage: classified.class >= Class::A2 || destructive || playbook.retries,
+			observing: playbook.observing,
+			removes: playbook.removes,
 		};
 
 		// Every guard, before the app is asked anything
@@ -1661,6 +1726,7 @@ impl Kernel {
 				target: row.target.clone(),
 				params: row.params.clone(),
 				undoing,
+				proposed_by: Some(row.actor.kind),
 			};
 			let verified = playbook.handler.verify(&planned).await;
 			let outcome = self
@@ -1768,6 +1834,10 @@ struct Judged {
 	standing_allowed: bool,
 	/// Whether an outage stops it: of class A2 and up, destructive, or a retry.
 	sensitive_to_outage: bool,
+	/// Whether its playbook observes until an owner gives it a mode of its own.
+	observing: bool,
+	/// Whether its playbook removes something: the proposer's authority must cover A2.
+	removes: bool,
 }
 
 enum Verdict {
@@ -1802,7 +1872,11 @@ fn judge(
 	}
 
 	let overrides = store::overrides(tx)?;
-	let mode = store::mode_of(&overrides, settings.mode, &row.service, &row.playbook);
+	let mode = if judged.observing {
+		store::mode_of_observing(&overrides, settings.mode, &row.service, &row.playbook)
+	} else {
+		store::mode_of(&overrides, settings.mode, &row.service, &row.playbook)
+	};
 
 	match mode {
 		PlaybookMode::Off => {
@@ -1834,7 +1908,11 @@ fn judge(
 	let mode_runs = mode.runs_up_to().is_some_and(|most| row.class <= most);
 	let asks = row.class.needs_owner()
 		|| row.destructive
-		|| !judged.authority.covers(row.class)
+		|| !judged.authority.covers(if judged.removes {
+			row.class.max(Class::A2)
+		} else {
+			row.class
+		})
 		|| ((judged.ask || !mode_runs) && !standing);
 
 	if asks && !judged.approved {
@@ -1905,4 +1983,11 @@ pub(super) fn answerer_kind(actor: &Actor) -> &'static str {
 		ActorKind::Token => "token",
 		ActorKind::Playbook => "kernel",
 	}
+}
+
+/// A batch that names more of one playbook's library than a batch may.
+struct Over {
+	playbook: String,
+	why: String,
+	first: Target,
 }
