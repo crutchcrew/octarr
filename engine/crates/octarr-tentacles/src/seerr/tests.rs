@@ -933,3 +933,83 @@ async fn the_keys_of_the_servers_seerr_uses_are_not_read() -> TestResult {
 	);
 	Ok(())
 }
+
+fn server_permit(id: &str) -> octarr_core::actions::WritePermit {
+	octarr_core::actions::WritePermit::for_tests_of(
+		crate::settings_write::operation::SET_SERVER_DEFAULTS,
+		"main",
+		octarr_core::actions::Target::new(crate::settings_write::target::SERVER, id),
+		1,
+	)
+}
+
+#[tokio::test]
+async fn sets_a_servers_defaults_keeping_its_other_settings() -> TestResult {
+	let rig = Rig::start().await?;
+	let seerr = rig.seerr(no_cache())?;
+	let before = seerr.server_settings_raw(ServerKind::Sonarr, far()).await?;
+	let changes = serde_json::Map::from_iter([
+		("activeProfileId".to_owned(), json!(7)),
+		("activeProfileName".to_owned(), json!("Example Managed")),
+	]);
+
+	seerr
+		.set_server_defaults(
+			&server_permit("sonarr:0"),
+			ServerKind::Sonarr,
+			0,
+			&changes,
+			far(),
+		)
+		.await?;
+
+	let after = seerr.server_settings_raw(ServerKind::Sonarr, far()).await?;
+	assert_eq!(after[0]["activeProfileId"], json!(7));
+	assert_eq!(after[0]["activeProfileName"], json!("Example Managed"));
+	assert_eq!(after[0]["activeDirectory"], before[0]["activeDirectory"]);
+	assert_eq!(after[1], before[1]);
+	assert_eq!(rig.mock.writes().len(), 1);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_permit_for_another_server_sends_nothing() -> TestResult {
+	let rig = Rig::start().await?;
+	let seerr = rig.seerr(no_cache())?;
+	let changes = serde_json::Map::from_iter([("activeProfileId".to_owned(), json!(7))]);
+	let naming_id = serde_json::Map::from_iter([("id".to_owned(), json!(3))]);
+
+	let other = seerr
+		.set_server_defaults(
+			&server_permit("sonarr:1"),
+			ServerKind::Sonarr,
+			0,
+			&changes,
+			far(),
+		)
+		.await;
+	let kind = seerr
+		.set_server_defaults(
+			&server_permit("sonarr:0"),
+			ServerKind::Radarr,
+			0,
+			&changes,
+			far(),
+		)
+		.await;
+	let id = seerr
+		.set_server_defaults(
+			&server_permit("sonarr:0"),
+			ServerKind::Sonarr,
+			0,
+			&naming_id,
+			far(),
+		)
+		.await;
+
+	for refused in [other, kind, id] {
+		assert!(matches!(refused, Err(Error::Invalid(_))));
+	}
+	assert_eq!(rig.mock.requests().len(), 0);
+	Ok(())
+}

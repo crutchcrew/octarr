@@ -4,13 +4,14 @@
 //! its only constructor masks. A credential is recognized four ways:
 //!
 //! - by its key, without regard to case or separators: `apiKey`, `API_KEY`, `x-api-key`,
-//!   `password`, `passkey`, `token`, `secret`, `cookie`, `authorization`, …, at any depth;
+//!   `password`, `passkey`, `token`, `secret`, `cookie`, `authorization`, a login's
+//!   `username`, …, at any depth;
 //! - by a name and value pair, the way the arrs list an indexer's or a notification's fields:
 //!   `{ "name": "apiKey", "value": "…" }`, `{ "name": "webhookUrl", "value": "…" }`, and headers
 //!   as `{ "key": "Cookie", "value": "…" }`;
 //! - by an opaque field that carries credentials it cannot be read for, such as a block of
 //!   headers kept as text: the whole value is masked;
-//! - inside text: a password or token in a URL's user info, a credential in its query (with the
+//! - inside text: a URL's whole user info, a credential in its query (with the
 //!   parameter name percent-decoded first), the path of a webhook URL, embedded JSON masked by
 //!   these same rules, a credential member of JSON-like or `name=value` text, an `Authorization` header with its folded lines, and
 //!   `Bearer …` and its kin anywhere.
@@ -107,8 +108,11 @@ impl fmt::Display for Sanitized {
 }
 
 /// Fragments of a normalized key that make it a credential.
-const SECRET_FRAGMENTS: [&str; 13] = [
+const SECRET_FRAGMENTS: [&str; 15] = [
 	"apikey",
+	// A login's name is half of it, and says who holds the account
+	"username",
+	"login",
 	"password",
 	"passwd",
 	"passphrase",
@@ -277,11 +281,21 @@ fn sanitize_text_at(text: &str, webhook: bool, depth: usize) -> String {
 	while let Some(at) = rest.find("://") {
 		let (before, after) = rest.split_at(at + 3);
 		out.push_str(before);
-		let end = after
-			.find(|character: char| {
-				character.is_whitespace() || matches!(character, '"' | '\'' | '<' | '>')
-			})
+		let hard =
+			|character: char| character.is_whitespace() || matches!(character, '"' | '<' | '>');
+		// A quote may sit in the user info, so the authority is read through its last `@` before
+		// a quote is taken for the prose around the URL
+		let authority = after
+			.find(|character: char| hard(character) || matches!(character, '/' | '?' | '#'))
 			.unwrap_or(after.len());
+		let host = after
+			.get(..authority)
+			.and_then(|authority| authority.rfind('@'))
+			.map_or(0, |at| at + 1);
+		let end = after
+			.get(host..)
+			.and_then(|tail| tail.find(|character: char| hard(character) || character == '\''))
+			.map_or(after.len(), |at| host + at);
 		let (url, tail) = after.split_at(end);
 		out.push_str(&sanitize_url(url, webhook));
 		rest = tail;
@@ -297,10 +311,8 @@ fn sanitize_url(url: &str, webhook: bool) -> String {
 	let (authority, rest) = url.split_at(host_end);
 
 	let authority = match authority.rsplit_once('@') {
-		Some((user_info, host)) => match user_info.split_once(':') {
-			Some((user, _)) => format!("{user}:{REDACTED}@{host}"),
-			None => format!("{REDACTED}@{host}"),
-		},
+		// The user is half of the login, and says whose account it is: all of it goes
+		Some((_, host)) => format!("{REDACTED}@{host}"),
 		None => authority.to_owned(),
 	};
 

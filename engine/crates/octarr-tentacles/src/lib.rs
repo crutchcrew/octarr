@@ -35,6 +35,7 @@ pub mod prowlarr;
 pub mod qbittorrent;
 pub mod radarr;
 pub mod seerr;
+pub mod settings_write;
 pub mod sonarr;
 mod sync;
 pub mod time;

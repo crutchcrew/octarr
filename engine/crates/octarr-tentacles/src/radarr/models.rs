@@ -108,6 +108,9 @@ pub struct Movie {
 	/// and the minimum availability.
 	#[serde(default, deserialize_with = "lenient")]
 	pub release_date: Option<Timestamp>,
+	/// The language it was made in, as the app names it.
+	#[serde(default)]
+	pub original_language: Option<crate::sonarr::OriginalLanguage>,
 	/// The quality profile it uses.
 	#[serde(default)]
 	pub quality_profile_id: i64,

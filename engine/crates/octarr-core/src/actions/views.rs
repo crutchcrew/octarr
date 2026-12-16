@@ -339,6 +339,10 @@ pub struct DecisionView {
 	pub created_at: i64,
 	#[cfg_attr(feature = "ts", ts(type = "number | null"))]
 	pub answered_at: Option<i64>,
+	/// Whether an answer that runs the action has not put it in the ledger yet.
+	pub running: bool,
+	/// The decision that asked again because this one's approval no longer held when it ran.
+	pub replaced_by: Option<String>,
 }
 
 /// `GET /api/v1/core/decisions`.

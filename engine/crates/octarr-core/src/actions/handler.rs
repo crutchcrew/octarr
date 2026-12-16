@@ -197,6 +197,9 @@ pub struct Playbook {
 	pub(super) destructive: bool,
 	pub(super) replaces: bool,
 	pub(super) retries: bool,
+	/// Only its own service proposes its actions: a person or a script asks through the routes
+	/// the service opens for them, which check who is asking.
+	pub(super) service_only: bool,
 	/// How many write requests one action's permit allows.
 	pub(super) calls: u32,
 	/// The one operation its permit allows a tentacle to send.
@@ -208,18 +211,9 @@ pub struct Playbook {
 	pub(super) removes: bool,
 	/// The mode it follows until the owner sets one for it.
 	pub(super) starts_in: Option<PlaybookMode>,
-	/// What only its own service does with its actions.
-	pub(super) kept: Kept,
+	/// Only its own service approves a decision about one of its actions.
+	pub(super) approved_by_service: bool,
 	pub(super) handler: Arc<dyn Handler>,
-}
-
-/// What only a playbook's own service does with its actions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) struct Kept {
-	/// Proposes them.
-	pub(super) proposals: bool,
-	/// Approves a decision about one.
-	pub(super) approvals: bool,
 }
 
 /// The undo of a playbook's actions, as the playbook declares it.
@@ -237,12 +231,13 @@ impl fmt::Debug for Playbook {
 			.field("destructive", &self.destructive)
 			.field("replaces", &self.replaces)
 			.field("retries", &self.retries)
+			.field("service_only", &self.service_only)
 			.field("calls", &self.calls)
 			.field("operation", &self.operation)
 			.field("inverse", &self.inverse)
 			.field("removes", &self.removes)
 			.field("starts_in", &self.starts_in)
-			.field("kept", &self.kept)
+			.field("approved_by_service", &self.approved_by_service)
 			.finish_non_exhaustive()
 	}
 }
@@ -256,12 +251,13 @@ impl Playbook {
 			destructive: false,
 			replaces: false,
 			retries: false,
+			service_only: false,
 			calls: 1,
 			operation: None,
 			inverse: None,
 			removes: false,
 			starts_in: None,
-			kept: Kept::default(),
+			approved_by_service: false,
 			handler: Arc::new(handler),
 		}
 	}
@@ -280,6 +276,15 @@ impl Playbook {
 	#[must_use]
 	pub fn replaces(mut self) -> Self {
 		self.replaces = true;
+		self
+	}
+
+	/// Only its own service proposes its actions. A proposal from anyone else, a person or a
+	/// script through the kernel's own routes, is refused: the service opens routes of its own
+	/// for what a person may ask, and those check who is asking.
+	#[must_use]
+	pub fn service_only(mut self) -> Self {
+		self.service_only = true;
 		self
 	}
 
@@ -343,21 +348,13 @@ impl Playbook {
 		self
 	}
 
-	/// Only its own service proposes its actions: a proposal from a page or a script is refused,
-	/// since what its actions carry is the service's own plan.
-	#[must_use]
-	pub fn own_service(mut self) -> Self {
-		self.kept.proposals = true;
-		self
-	}
-
 	/// Only its own service approves a decision about one of its actions: through
 	/// [`ServiceActions::answer`](super::ServiceActions::answer), on a page of the service's that
 	/// checks what the owner approves first. An answer from the decisions' own routes that would
 	/// run it is refused; one that declines stands.
 	#[must_use]
 	pub fn approved_by_service(mut self) -> Self {
-		self.kept.approvals = true;
+		self.approved_by_service = true;
 		self
 	}
 

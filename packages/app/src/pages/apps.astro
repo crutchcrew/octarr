@@ -41,7 +41,12 @@ const src = asked === undefined ? '/apps' : `/apps?${new URLSearchParams({ servi
 		<h1 class="text-2xl font-semibold tracking-tight">Apps</h1>
 		<p class="text-sm text-muted-foreground">
 			The apps octarr works with. They come from the files of its config directory, so this page
-			only reads them: change a file and octarr picks it up.
+			only reads them: change a file and octarr picks it up. What changed inside an app without
+			octarr is under{' '}
+			<a href="/apps/changes" class="underline">
+				outside changes
+			</a>
+			.
 		</p>
 	</div>
 	<Live topic="core.apps" {src}>

@@ -8,6 +8,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Time } from '@octarr/ui/time'
 
 import type { TransfersAnswer } from '#/server/engine/api/downloads-transfers'
+import type { ClientView } from '#/server/engine/api/healer-runtime'
 import type { Answer } from '#/server/engine/client'
 
 import ClientPanel from './client-panel.astro'
@@ -28,9 +29,13 @@ interface Props {
 	answer: Answer<TransfersAnswer>
 	/* The list's query, as the page's address has it. */
 	query: URLSearchParams
+	/* What the healer wants of each client it reads, by name. */
+	desired?: ClientView[]
+	/* Whether the reader may change a client through its panel. */
+	controls?: boolean
 }
 
-const { answer, query } = Astro.props
+const { answer, query, desired = [], controls = false } = Astro.props
 
 const data = answer.ok ? answer.data : undefined
 
@@ -80,7 +85,11 @@ const stateCount = (data?.counts ?? []).reduce((sum, count) => sum + count.count
 				</h2>
 				<div class="grid gap-4 md:grid-cols-2">
 					{data.clients.map((client) => (
-						<ClientPanel client={client} />
+						<ClientPanel
+							client={client}
+							desired={desired.find((wanted) => wanted.name === client.name)}
+							{controls}
+						/>
 					))}
 				</div>
 			</section>

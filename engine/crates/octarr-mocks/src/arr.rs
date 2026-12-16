@@ -254,3 +254,189 @@ pub(crate) fn remove_queue_row(
 
 	StatusCode::OK.into_response()
 }
+
+/// The settings both arr mocks keep, for the routes they have in common.
+pub(crate) trait Settings: Send + 'static {
+	/// The indexers, as `IndexerResource` values.
+	fn indexers(&mut self) -> &mut Vec<Value>;
+	/// The notifications, as `NotificationResource` values.
+	fn notifications(&mut self) -> &mut Vec<Value>;
+	/// The config section called `section`, if the mock has it.
+	fn config(&mut self, section: &str) -> Option<&mut Value>;
+	/// The records whose quality profile a write may change, by kind: `series` or `movie`.
+	fn records(&mut self) -> &mut Vec<Value>;
+}
+
+type Settled<S> = axum::extract::State<std::sync::Arc<std::sync::Mutex<S>>>;
+
+/// The settings routes both arr mocks answer. Each routes its own record, and the releases a
+/// search finds.
+pub(crate) fn settings_routes<S: Settings>(
+	router: axum::Router<std::sync::Arc<std::sync::Mutex<S>>>,
+) -> axum::Router<std::sync::Arc<std::sync::Mutex<S>>> {
+	use axum::routing::{get, put};
+
+	router
+		.route(
+			"/api/v3/indexer",
+			get(indexers::<S>).post(create_indexer::<S>),
+		)
+		.route("/api/v3/indexer/{id}", put(update_indexer::<S>))
+		.route(
+			"/api/v3/notification",
+			get(notifications::<S>).post(create_notification::<S>),
+		)
+		.route("/api/v3/config/{section}", get(config::<S>))
+		.route("/api/v3/config/{section}/{id}", put(set_config::<S>))
+}
+
+/// The next id after the highest in `records`.
+fn next_id(records: &[Value]) -> i64 {
+	records
+		.iter()
+		.filter_map(|record| record["id"].as_i64())
+		.max()
+		.unwrap_or(0)
+		.saturating_add(1)
+}
+
+async fn indexers<S: Settings>(axum::extract::State(state): Settled<S>) -> Json<Value> {
+	Json(Value::Array(crate::server::lock(&state).indexers().clone()))
+}
+
+async fn create_indexer<S: Settings>(
+	axum::extract::State(state): Settled<S>,
+	Json(mut body): Json<Value>,
+) -> Response {
+	let mut state = crate::server::lock(&state);
+	let id = next_id(state.indexers());
+	body["id"] = json!(id);
+	state.indexers().push(body.clone());
+
+	(StatusCode::CREATED, Json(body)).into_response()
+}
+
+async fn update_indexer<S: Settings>(
+	axum::extract::State(state): Settled<S>,
+	axum::extract::Path(id): axum::extract::Path<i64>,
+	Json(body): Json<Value>,
+) -> Response {
+	replace(crate::server::lock(&state).indexers(), id, body)
+}
+
+async fn notifications<S: Settings>(axum::extract::State(state): Settled<S>) -> Json<Value> {
+	Json(Value::Array(
+		crate::server::lock(&state).notifications().clone(),
+	))
+}
+
+async fn create_notification<S: Settings>(
+	axum::extract::State(state): Settled<S>,
+	Json(mut body): Json<Value>,
+) -> Response {
+	let mut state = crate::server::lock(&state);
+	let id = next_id(state.notifications());
+	body["id"] = json!(id);
+	state.notifications().push(body.clone());
+
+	(StatusCode::CREATED, Json(body)).into_response()
+}
+
+async fn config<S: Settings>(
+	axum::extract::State(state): Settled<S>,
+	axum::extract::Path(section): axum::extract::Path<String>,
+) -> Response {
+	match crate::server::lock(&state).config(&section) {
+		Some(config) => Json(config.clone()).into_response(),
+		None => missing(),
+	}
+}
+
+async fn set_config<S: Settings>(
+	axum::extract::State(state): Settled<S>,
+	axum::extract::Path((section, id)): axum::extract::Path<(String, i64)>,
+	Json(body): Json<Value>,
+) -> Response {
+	let mut state = crate::server::lock(&state);
+	let Some(config) = state.config(&section) else {
+		return missing();
+	};
+	if config["id"] != json!(id) || body["id"] != json!(id) {
+		return bad_request("the id does not match");
+	}
+	*config = body.clone();
+
+	(StatusCode::ACCEPTED, Json(body)).into_response()
+}
+
+/// Replaces a record whole, as a `PUT` of the app's record route does.
+pub(crate) async fn set_record<S: Settings>(
+	axum::extract::State(state): Settled<S>,
+	axum::extract::Path(id): axum::extract::Path<i64>,
+	Json(body): Json<Value>,
+) -> Response {
+	replace(crate::server::lock(&state).records(), id, body)
+}
+
+/// Replaces the record of `records` with this `id` by `body`, as a `PUT` does.
+fn replace(records: &mut [Value], id: i64, body: Value) -> Response {
+	if body["id"] != json!(id) {
+		return bad_request("the id does not match");
+	}
+	match records.iter_mut().find(|record| record["id"] == json!(id)) {
+		Some(record) => {
+			*record = body.clone();
+			(StatusCode::ACCEPTED, Json(body)).into_response()
+		}
+		None => missing(),
+	}
+}
+
+/// The apps' 404.
+fn missing() -> Response {
+	(
+		StatusCode::NOT_FOUND,
+		Json(json!({ "message": "NotFound" })),
+	)
+		.into_response()
+}
+
+/// An invented indexer, `enable`d, with a base URL and a key that are made up.
+#[must_use]
+pub fn indexer(id: i64, name: &str) -> Value {
+	json!({
+		"id": id,
+		"name": name,
+		"enableRss": true,
+		"enableAutomaticSearch": true,
+		"enableInteractiveSearch": true,
+		"supportsRss": true,
+		"supportsSearch": true,
+		"protocol": "torrent",
+		"priority": 25,
+		"downloadClientId": 0,
+		"implementation": "Torznab",
+		"implementationName": "Torznab",
+		"configContract": "TorznabSettings",
+		"enable": true,
+		"tags": [],
+		"fields": [
+			{ "name": "baseUrl", "value": format!("https://indexer{id}.example/api") },
+			{ "name": "apiPath", "value": "/api" },
+			{ "name": "apiKey", "value": format!("example-indexer-key-{id}0f3a") },
+			{ "name": "minimumSeeders", "value": 1 },
+		],
+	})
+}
+
+/// The download client settings of a fresh install.
+#[must_use]
+pub fn download_client_config() -> Value {
+	json!({ "id": 1, "enableCompletedDownloadHandling": true, "autoRedownloadFailed": true })
+}
+
+/// The indexer settings of a fresh install.
+#[must_use]
+pub fn indexer_config() -> Value {
+	json!({ "id": 1, "minimumAge": 0, "retention": 0, "maximumSize": 0, "rssSyncInterval": 60 })
+}

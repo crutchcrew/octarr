@@ -47,7 +47,17 @@ pub mod operation {
 	pub const ADD_MAGNET: &str = "add_magnet";
 	pub const ADD_TORRENT_FILE: &str = "add_torrent_file";
 	pub const ADD_NZB: &str = "add_nzb";
+	/// The client's own preferences: the bound interface, the listen port, the active limit.
+	pub const SET_PREFERENCES: &str = "set_preferences";
+	/// The client's global download and upload limits.
+	pub const SET_SPEED_LIMITS: &str = "set_speed_limits";
+	/// Whether the client's alternative speed limits are on.
+	pub const SET_ALT_SPEEDS: &str = "set_alt_speeds";
 }
+
+/// The kind of target a write permit names a client's own settings by, with the client's
+/// instance name as its id: the preferences, the speed limits, the alternative speeds.
+pub const CLIENT: &str = "client";
 
 /// The kind of target a write permit names a torrent file to add by: the SHA-256 of its bytes,
 /// in lower-case hex. A file names its torrent only once it is parsed, and two files of one

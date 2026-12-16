@@ -55,6 +55,10 @@ fn credential_keys_are_matched_without_regard_to_case_or_separators() {
 		"signature",
 		"sid",
 		"rssKey",
+		"username",
+		"proxy_username",
+		"user_name",
+		"web_ui_login",
 	];
 	for key in secret_keys {
 		assert!(is_secret_key(key), "{key} is a credential");
@@ -63,7 +67,6 @@ fn credential_keys_are_matched_without_regard_to_case_or_separators() {
 		"name",
 		"enable",
 		"baseUrl",
-		"username",
 		"priority",
 		"authenticationMethod",
 		"bypassIfHighestQuality",
@@ -205,7 +208,7 @@ fn credentials_inside_text_are_masked() {
 	let cases = [
 		(
 			format!("https://user:{SECRET}@indexer.example/api"),
-			"https://user:[redacted]@indexer.example/api".to_owned(),
+			"https://[redacted]@indexer.example/api".to_owned(),
 		),
 		(
 			format!("https://{SECRET}@indexer.example/rss"),
@@ -237,6 +240,34 @@ fn credentials_inside_text_are_masked() {
 	for (input, expected) in cases {
 		assert_eq!(sanitize_text(&input, false), expected, "{input}");
 		assert_eq!(sanitized(node_text(&input)), node_text(&expected));
+	}
+}
+
+#[test]
+fn a_quote_in_the_user_info_does_not_end_the_url_before_its_host() {
+	let cases = [
+		(
+			"https://alice:ab'cd@example.test/".to_owned(),
+			"https://[redacted]@example.test/".to_owned(),
+		),
+		(
+			"'https://alice:secret@example.test/'".to_owned(),
+			"'https://[redacted]@example.test/'".to_owned(),
+		),
+		(
+			format!("see 'https://alice:{SECRET}@example.test/path?x=1' for it"),
+			"see 'https://[redacted]@example.test/path?x=1' for it".to_owned(),
+		),
+		(
+			"see 'https://example.test/path' and 'mail@example.test'".to_owned(),
+			"see 'https://example.test/path' and 'mail@example.test'".to_owned(),
+		),
+	];
+	for (input, expected) in cases {
+		let masked = sanitize_text(&input, false);
+
+		assert_eq!(masked, expected, "{input}");
+		assert!(!masked.contains("alice"), "{masked}");
 	}
 }
 

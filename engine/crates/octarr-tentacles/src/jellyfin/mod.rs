@@ -16,9 +16,10 @@
 //! - Jellyfin cannot filter items by a provider's id or by a path. [`Jellyfin::items`] walks a
 //!   library once and indexes it: its documentation says what that costs.
 //!
-//! The tentacle only reads: it has no method that takes a `WritePermit`. The writes come later,
-//! and two of them send a whole object back. [`LibraryOptions`] and [`UserConfiguration`] are
-//! read so that such a write returns every field Jellyfin sent.
+//! Two writes send a whole object back: a library's options and a user's configuration. Each takes
+//! a `WritePermit` aimed at that one library or user, and the caller sends what it read with only
+//! its changes in it. [`LibraryOptions`] and [`UserConfiguration`] are read so that such a write
+//! returns every field Jellyfin sent.
 
 mod index;
 mod models;
@@ -28,13 +29,16 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
+use octarr_core::actions::WritePermit;
 use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 
 use crate::cache::Cache;
 use crate::contract::{Contract, Drift, VersionRange};
 use crate::health::{Base, Health, Kind, Tentacle, TentacleId};
-use crate::http::{Client, Connector, Credential, Error, Request, Secret, Settings};
+use crate::http::{Client, Connector, Credential, Error, Method, Request, Secret, Settings};
 use crate::paging::{self, Page, Walk};
+use crate::settings_write::{operation, spend, target};
 use crate::{BoxFuture, Instant};
 
 pub use index::LibraryItems;
@@ -247,6 +251,128 @@ impl Jellyfin {
 		let page: ItemsPage = self.base.client().json(request, deadline).await?;
 
 		Ok(page.items.into_iter().next())
+	}
+
+	/// Every library's name, item id and options as Jellyfin writes them, with every field it
+	/// sent. Never cached: a write sends the options back.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn library_options_raw(
+		&self,
+		deadline: Instant,
+	) -> Result<Vec<(String, String, Value)>, Error> {
+		let folders: Vec<Value> = self
+			.base
+			.client()
+			.json(Request::get("/Library/VirtualFolders"), deadline)
+			.await?;
+
+		Ok(folders
+			.into_iter()
+			.filter_map(|mut folder| {
+				let name = folder.get("Name")?.as_str()?.to_owned();
+				let id = folder.get("ItemId")?.as_str()?.to_owned();
+				let options = folder
+					.get_mut("LibraryOptions")
+					.map_or(Value::Null, Value::take);
+
+				Some((name, id, options))
+			})
+			.collect())
+	}
+
+	/// Replaces the options of the library `item_id` with `options`. The permit is aimed at the
+	/// library.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] for an id that is not a Jellyfin id or a permit for another library,
+	/// before anything is sent; any [`Error`] of the request.
+	pub async fn set_library_options(
+		&self,
+		permit: &WritePermit,
+		item_id: &str,
+		options: &Value,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let client = self.base.client();
+		let id = self::item_id(item_id)?;
+		let spend = spend(
+			permit,
+			operation::SET_LIBRARY_OPTIONS,
+			client,
+			(target::LIBRARY, item_id),
+		)?;
+		let body = json!({ "Id": id, "LibraryOptions": options });
+		let request = Request::write(
+			spend,
+			Method::POST,
+			"/Library/VirtualFolders/LibraryOptions",
+		)
+		.json(&body);
+		let sent = client.send(request, deadline).await.map(drop);
+
+		self.virtual_folders.invalidate(&());
+
+		sent
+	}
+
+	/// The configuration of the user `user_id` as Jellyfin writes it, with every field it sent;
+	/// null when the user has none. Never cached: a write sends it back.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`], and nothing sent, for an id that is not a Jellyfin id; any [`Error`]
+	/// of the request.
+	pub async fn user_configuration_raw(
+		&self,
+		user_id: &str,
+		deadline: Instant,
+	) -> Result<Value, Error> {
+		let path = format!("/Users/{}", self::item_id(user_id)?);
+		let mut user: Value = self
+			.base
+			.client()
+			.json(Request::get(path), deadline)
+			.await?;
+
+		Ok(user
+			.get_mut("Configuration")
+			.map_or(Value::Null, Value::take))
+	}
+
+	/// Replaces the configuration of the user `user_id` with `configuration`. The permit is
+	/// aimed at the user.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] for an id that is not a Jellyfin id or a permit for another user, before
+	/// anything is sent; any [`Error`] of the request.
+	pub async fn set_user_configuration(
+		&self,
+		permit: &WritePermit,
+		user_id: &str,
+		configuration: &Value,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let client = self.base.client();
+		let id = self::item_id(user_id)?;
+		let spend = spend(
+			permit,
+			operation::SET_USER_CONFIGURATION,
+			client,
+			(target::USER, user_id),
+		)?;
+		let request = Request::write(spend, Method::POST, "/Users/Configuration")
+			.query("userId", id)
+			.json(configuration);
+		let sent = client.send(request, deadline).await.map(drop);
+
+		self.users.invalidate(&());
+
+		sent
 	}
 }
 

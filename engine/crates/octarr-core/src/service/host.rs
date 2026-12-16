@@ -21,8 +21,8 @@ use super::context::{Context, Live, Runtime, pinned};
 use super::isolate::{Failure, isolated};
 use super::open::OpenPattern;
 use super::{
-	API_PREFIX, APPS_PAGE, MountError, NavEntry, Needs, Off, Service, ServiceError,
-	ServiceErrorCode, State, Summary, SummaryError,
+	API_PREFIX, APPS_PAGE, INTERNAL_PREFIX, MountError, NavEntry, Needs, Off, Service,
+	ServiceError, ServiceErrorCode, State, Summary, SummaryError,
 };
 use crate::actions::{Kernel, ServiceActions};
 use crate::apps::Apps;
@@ -678,7 +678,7 @@ impl Services {
 			.collect()
 	}
 
-	/// Every service's API, each under `/api/v1/<id>`: its own routes behind a guard that
+	/// Every service's API, each under `/api/v1/<id>` and, for the pages, `/internal/<id>`: its own routes behind a guard that
 	/// answers for it while it is off, keeps a panic to the request that caused it, and answers
 	/// what no route of it takes with a 404 of its own. The routes are taken once: a second call
 	/// has none.
@@ -719,7 +719,11 @@ impl Services {
 					guard_service,
 				));
 
-			router = router.nest(&format!("{API_PREFIX}/{}", slot.id()), api);
+			// The pages write through `/internal/<id>`, which only the web process reaches, as
+			// the reader whose session it relays; each route still checks who that is
+			router = router
+				.nest(&format!("{INTERNAL_PREFIX}/{}", slot.id()), api.clone())
+				.nest(&format!("{API_PREFIX}/{}", slot.id()), api);
 		}
 
 		router

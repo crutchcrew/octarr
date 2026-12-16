@@ -471,6 +471,16 @@ pub struct QBittorrentState {
 	pub interface: String,
 	/// `connected`, `firewalled` or `disconnected`.
 	pub connection_status: String,
+	/// How many downloads run at once.
+	pub max_active_downloads: i64,
+	/// Whether slow torrents count against the active limit.
+	pub dont_count_slow_torrents: bool,
+	/// File-name patterns never downloaded, one per line.
+	pub excluded_file_names: String,
+	/// Every interface value `app/setPreferences` was sent, in order, whatever it was: what a
+	/// test reads to show that nothing but the tunnel was ever asked for.
+	#[serde(skip)]
+	pub interface_writes: Vec<String>,
 	/// Endpoints this build does not have, such as `torrents/topPrio`.
 	pub missing_endpoints: Vec<String>,
 	/// The torrents that were deleted: the hash, and whether the files went too.
@@ -506,6 +516,10 @@ impl QBittorrentState {
 			listen_port: 51413,
 			interface: "tun0".to_owned(),
 			connection_status: "connected".to_owned(),
+			max_active_downloads: 3,
+			dont_count_slow_torrents: false,
+			excluded_file_names: String::new(),
+			interface_writes: Vec::new(),
 			missing_endpoints: Vec::new(),
 			removed: Vec::new(),
 			sync: Sync::default(),
@@ -864,8 +878,13 @@ fn read(state: &mut QBittorrentState, endpoint: &str, input: &Input) -> Response
 			"alt_dl_limit": state.alt_dl_limit,
 			"alt_up_limit": state.alt_up_limit,
 			"save_path": "/example/downloads",
-			"max_active_downloads": 3,
+			"max_active_downloads": state.max_active_downloads,
+			"dont_count_slow_torrents": state.dont_count_slow_torrents,
+			"excluded_file_names_enabled": !state.excluded_file_names.is_empty(),
+			"excluded_file_names": state.excluded_file_names,
 			"web_ui_port": 8080,
+			"web_ui_username": "admin",
+			"web_ui_password": "",
 		}))
 		.into_response(),
 		"transfer/info" => {
@@ -1075,9 +1094,48 @@ fn write(state: &mut QBittorrentState, endpoint: &str, input: &Input) -> Respons
 			state.alt_speeds = input.get("mode") != "0";
 			ok()
 		}
+		"app/setPreferences" => set_preferences(state, input.get("json")),
 		// Accepted and ignored: nothing the tentacles read depends on them
 		_ => ok(),
 	}
+}
+
+/// Applies what `app/setPreferences` was sent, as the real app does: the keys it knows, each of
+/// the type it expects, and nothing else. A body that is not a JSON object is refused.
+fn set_preferences(state: &mut QBittorrentState, json: &str) -> Response {
+	let Ok(Value::Object(changes)) = serde_json::from_str::<Value>(json) else {
+		return text(StatusCode::BAD_REQUEST, "Bad Request");
+	};
+
+	for (key, value) in &changes {
+		match (key.as_str(), value) {
+			("current_network_interface", Value::String(name)) => {
+				state.interface_writes.push(name.clone());
+				state.interface.clone_from(name);
+			}
+			("listen_port", value) => {
+				if let Some(port) = value.as_u64().and_then(|port| u16::try_from(port).ok()) {
+					state.listen_port = port;
+				}
+			}
+			("max_active_downloads", value) => {
+				if let Some(limit) = value.as_i64() {
+					state.max_active_downloads = limit;
+				}
+			}
+			("dont_count_slow_torrents", Value::Bool(dont)) => {
+				state.dont_count_slow_torrents = *dont;
+			}
+			("excluded_file_names", Value::String(patterns)) => {
+				state.excluded_file_names.clone_from(patterns);
+			}
+			("dl_limit", value) => state.dl_limit = value.as_i64().unwrap_or(state.dl_limit),
+			("up_limit", value) => state.up_limit = value.as_i64().unwrap_or(state.up_limit),
+			_ => {}
+		}
+	}
+
+	text(StatusCode::OK, "")
 }
 
 fn each(

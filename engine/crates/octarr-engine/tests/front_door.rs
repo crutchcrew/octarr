@@ -3351,7 +3351,7 @@ fn assert_refused_to_boot(code: Option<i32>, output: &str, parts: &[&str]) {
 }
 
 /// Every table a fresh database holds once the head and every service migrated it.
-const TABLES: [&str; 44] = [
+const TABLES: [&str; 58] = [
 	"action_attempt_resets",
 	"action_ledger",
 	"action_modes",
@@ -3362,10 +3362,17 @@ const TABLES: [&str; 44] = [
 	"decision_notifications",
 	"decisions",
 	"downloads_heartbeat",
+	"healer_advice",
+	"healer_aliases",
 	"healer_apps",
+	"healer_contracts",
+	"healer_dead_ends",
+	"healer_desired",
 	"healer_download_files",
+	"healer_drift",
 	"healer_episodes",
 	"healer_files",
+	"healer_forced_grabs",
 	"healer_heartbeat",
 	"healer_held_items",
 	"healer_holds",
@@ -3377,15 +3384,22 @@ const TABLES: [&str; 44] = [
 	"healer_incidents",
 	"healer_items",
 	"healer_movies",
+	"healer_outside_changes",
+	"healer_own_created",
 	"healer_passes",
 	"healer_queue",
+	"healer_runtime_incidents",
 	"healer_seasons",
 	"healer_series",
 	"healer_settings_snapshots",
+	"healer_stopgaps",
 	"healer_transfers",
 	"healer_unknown_messages",
 	"healer_wanted",
 	"healer_wanted_lists",
+	"healer_watched",
+	"healer_watched_at",
+	"healer_watched_reads",
 	"healer_webhooks",
 	"job_leases",
 	"job_runs",
@@ -3412,13 +3426,15 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 		&[
 			&format!(
 				"[engine] database {} open, migrations applied: core 0001_init, core 0002_auth, \
-				 core 0003_api_tokens, core 0004_action_kernel, healer 0001_heartbeat, healer \
-				 0002_observe, healer 0003_holds, healer 0004_import_reviews, downloads 0001_heartbeat\n",
+				 core 0003_api_tokens, core 0004_action_kernel, core 0005_decision_successor, healer \
+				 0001_heartbeat, healer 0002_observe, healer 0003_holds, healer 0004_import_reviews, \
+				 healer 0005_releases_runtime, downloads 0001_heartbeat\n",
 				database.display()
 			),
 			"[engine] jobs scheduled: core/actions-sweep, core/actions-watch, core/apps-health, \
 			 core/db-maintenance, core/job-runs-prune, core/notify, core/sessions-sweep, \
-			 downloads/heartbeat, healer/heal, healer/heartbeat, healer/import, healer/reconcile\n",
+			 downloads/heartbeat, healer/heal, healer/heartbeat, healer/import, healer/reconcile, \
+			 healer/runtime\n",
 			"fake-child: listening on ",
 		],
 	);
@@ -3492,7 +3508,7 @@ async fn a_database_ahead_of_the_binary_stops_the_boot_before_the_web_process() 
 	sqlite(&database)
 		.execute(
 			"INSERT INTO schema_migrations (owner, version, name, checksum, applied_at)
-				VALUES ('core', 5, 'later', 'unknown', 0)",
+				VALUES ('core', 6, 'later', 'unknown', 0)",
 			[],
 		)
 		.unwrap_or_else(|e| panic!("{e}"));
@@ -3506,7 +3522,7 @@ async fn a_database_ahead_of_the_binary_stops_the_boot_before_the_web_process() 
 		&output,
 		&[
 			&format!("[engine] cannot migrate {}: ", database.display()),
-			"the database has migration 5 of core, but this binary only knows up to 4",
+			"the database has migration 6 of core, but this binary only knows up to 5",
 		],
 	);
 	// Nothing was left listening where the web process would be
@@ -3588,7 +3604,7 @@ async fn a_shutdown_stops_the_jobs_then_closes_the_database_after_the_web_proces
 			|row| row.get(0),
 		)
 		.unwrap_or_else(|e| panic!("{e}"));
-	assert_eq!((sound.as_str(), migrations), ("ok", 4));
+	assert_eq!((sound.as_str(), migrations), ("ok", 5));
 	// No job was running, so none left its lease behind
 	let leases: i64 = connection
 		.query_row("SELECT count(*) FROM job_leases", [], |row| row.get(0))

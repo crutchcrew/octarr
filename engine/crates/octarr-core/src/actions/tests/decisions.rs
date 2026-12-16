@@ -729,6 +729,7 @@ async fn an_approval_holds_only_for_the_replacement_the_owner_saw() {
 		.kernel
 		.decision(asked_again.decision_id.as_deref().unwrap_or_default())
 		.await);
+	let first = ok(rig.kernel.decision(&id).await);
 	let approved = ok(rig
 		.kernel
 		.answer(&fresh.id, approve(true, Via::Page), Actor::user("owner"))
@@ -736,6 +737,9 @@ async fn an_approval_holds_only_for_the_replacement_the_owner_saw() {
 
 	assert_eq!(asked_again.result, OutcomeKind::NeedsDecision);
 	assert_ne!(fresh.id, id);
+	// The first one ran nothing and says which decision asked again in its stead
+	assert_eq!(first.replaced_by.as_deref(), Some(fresh.id.as_str()));
+	assert_eq!((first.action_id, first.running), (None, false));
 	assert_eq!(fresh.preview, Some(changed.preview()));
 	assert!(fresh.summary.contains("changed since it was approved"));
 	assert_eq!(
@@ -1492,7 +1496,10 @@ async fn a_playbook_its_service_keeps_takes_no_proposal_or_approval_from_outside
 		.await);
 	let still = ok(rig.kernel.decision(&id).await);
 
-	assert!(matches!(proposed, ActionError::Forbidden("own_service", _)));
+	assert!(matches!(
+		proposed,
+		ActionError::Forbidden("service_only", _)
+	));
 	assert_eq!(outcome.result, OutcomeKind::NeedsDecision);
 	assert!(matches!(
 		by_token,

@@ -18,12 +18,11 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub use crate::arr::command;
-pub use crate::arr::release;
 use crate::arr::{
-	authorized, by_id, grab_release, moved, not_found, of_parent, page, releases_for,
-	remove_queue_row, start_command,
+	Settings, authorized, by_id, grab_release, moved, not_found, of_parent, page, releases_for,
+	remove_queue_row, set_record, settings_routes, start_command,
 };
+pub use crate::arr::{command, download_client_config, indexer, indexer_config, release};
 use crate::server::{self, App, Fault, Mock, lock};
 
 /// What the mock serves.
@@ -59,6 +58,16 @@ pub struct RadarrState {
 	pub grabbed: Vec<Value>,
 	/// The rows taken out of the queue, with the flags each was taken out with.
 	pub removed: Vec<Value>,
+	/// The indexers, as `IndexerResource` values.
+	pub indexers: Vec<Value>,
+	/// The notifications, webhooks among them, as `NotificationResource` values.
+	pub notifications: Vec<Value>,
+	/// How finished downloads are handled, as a `DownloadClientConfigResource` value.
+	#[serde(default = "download_client_config")]
+	pub download_client: Value,
+	/// What applies to every indexer, as an `IndexerConfigResource` value.
+	#[serde(default = "indexer_config")]
+	pub indexer_config: Value,
 	/// How far a paged list has been moved by [`Fault::ReorderPages`].
 	#[serde(skip)]
 	moved: usize,
@@ -72,6 +81,8 @@ impl RadarrState {
 			api_key: api_key.to_owned(),
 			version: "7.0.3.10918".to_owned(),
 			media_management: media_management(),
+			download_client: download_client_config(),
+			indexer_config: indexer_config(),
 			..Self::default()
 		}
 	}
@@ -117,6 +128,10 @@ impl RadarrState {
 			queue_item(2, Some(2), "Another Example Movie 2020 Second Copy"),
 			blocked,
 			failed,
+		];
+		state.indexers = vec![
+			indexer(1, "Example Indexer"),
+			indexer(2, "Example Indexer Two"),
 		];
 		state.quality_profiles = vec![quality_profile(1, "Example Profile")];
 		state.collections = vec![collection(1, "Example Collection", 1)];
@@ -419,10 +434,13 @@ pub async fn start(state: RadarrState) -> io::Result<MockRadarr> {
 pub async fn start_on(listen: SocketAddr, state: RadarrState) -> io::Result<MockRadarr> {
 	let api_key = state.api_key.clone();
 	let state = Arc::new(Mutex::new(state));
-	let routes = Router::new()
+	let routes = settings_routes(Router::new())
 		.route("/api/v3/system/status", get(system_status))
 		.route("/api/v3/movie", get(movies))
-		.route("/api/v3/movie/{id}", get(one_movie))
+		.route(
+			"/api/v3/movie/{id}",
+			get(one_movie).put(set_record::<RadarrState>),
+		)
 		.route("/api/v3/moviefile", get(movie_files))
 		.route("/api/v3/queue", get(queue))
 		.route("/api/v3/queue/{id}", delete(remove_from_queue))
@@ -616,4 +634,27 @@ async fn remove_from_queue(
 	let state = &mut *state;
 
 	remove_queue_row(&mut state.queue, &mut state.removed, id, &params)
+}
+
+impl Settings for RadarrState {
+	fn indexers(&mut self) -> &mut Vec<Value> {
+		&mut self.indexers
+	}
+
+	fn notifications(&mut self) -> &mut Vec<Value> {
+		&mut self.notifications
+	}
+
+	fn config(&mut self, section: &str) -> Option<&mut Value> {
+		match section {
+			"mediamanagement" => Some(&mut self.media_management),
+			"downloadclient" => Some(&mut self.download_client),
+			"indexer" => Some(&mut self.indexer_config),
+			_ => None,
+		}
+	}
+
+	fn records(&mut self) -> &mut Vec<Value> {
+		&mut self.movies
+	}
 }

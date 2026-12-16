@@ -135,6 +135,9 @@ pub struct Series {
 	/// Its id at the TVDB.
 	#[serde(default)]
 	pub tvdb_id: i64,
+	/// The language it was made in, as the app names it.
+	#[serde(default)]
+	pub original_language: Option<OriginalLanguage>,
 	/// Its folder on disk.
 	#[serde(default)]
 	pub path: Option<String>,
@@ -353,4 +356,12 @@ pub struct MediaManagementConfig {
 	/// Whether Sonarr reads the media info of a file.
 	#[serde(default)]
 	pub enable_media_info: bool,
+}
+
+/// The language a series or movie was made in.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct OriginalLanguage {
+	/// Its English name, such as `English`.
+	#[serde(default)]
+	pub name: Option<String>,
 }

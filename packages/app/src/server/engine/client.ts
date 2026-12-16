@@ -20,17 +20,19 @@ import type { ServicesAnswer } from './api/core-services'
 import type { DownloadsStatus } from './api/downloads-status'
 import type { TransferAnswer } from './api/downloads-transfer'
 import type { TransfersAnswer } from './api/downloads-transfers'
-import type { CompletenessAnswer } from './api/healer-completeness'
-import type { ExplainAnswer } from './api/healer-explain'
-import type { IncidentDetail, IncidentsAnswer } from './api/healer-incidents'
-import type { LibraryAnswer } from './api/healer-library'
-import type { MappingAnswer, MappingView } from './api/healer-mapping'
-import type { OverviewAnswer } from './api/healer-overview'
-import type { QueueAnswer } from './api/healer-queue'
-import type { HealerStatus } from './api/healer-status'
-import type { DecisionAnswer, MappingSubmission, ModeChange, ProposalItem, Written } from './writes'
+import { type HealerApi, healerApi } from './healer'
+import type { DecisionAnswer, ModeChange, ProposalItem, Sending, Written } from './writes'
 
-export type { DecisionAnswer, MappingSubmission, ModeChange, ProposalItem } from './writes'
+export type { HealerApi } from './healer'
+
+export type {
+	AliasAsk,
+	ClientControl,
+	DecisionAnswer,
+	MappingSubmission,
+	ModeChange,
+	ProposalItem,
+} from './writes'
 
 /** An answer of the engine's API, or why there is none. */
 export type Answer<T> = { ok: true; data: T } | Failure
@@ -42,12 +44,6 @@ export const UNREADABLE: Failure = {
 	message: "octarr's engine answered in a way this page can't read. Reload to try again.",
 }
 
-/** A write, and the headers it goes with beside the engine's own. */
-interface Sending {
-	body: Written
-	headers?: Record<string, string>
-}
-
 /** What every refusal of the API carries, whatever else it says. */
 const Refusal = v.object({ message: v.string() })
 
@@ -56,7 +52,7 @@ const Refusal = v.object({ message: v.string() })
  * the engine's own structs (`bun run types`), so they are not checked a second time here: an
  * answer that is not JSON, or a status other than 200, is a failure the page shows instead.
  */
-export interface EngineApi {
+export interface EngineApi extends HealerApi {
 	/** The services, on or off and why, and the entries of the main navigation. */
 	services: (request: Request) => Promise<Answer<ServicesAnswer>>
 	/** Each service's card on Home, and the apps' health in a few numbers. */
@@ -65,24 +61,6 @@ export interface EngineApi {
 	apps: (request: Request) => Promise<Answer<AppsAnswer>>
 	/** The configuration that runs, and the last version that was turned down. */
 	config: (request: Request) => Promise<Answer<ConfigAnswer>>
-	healerStatus: (request: Request) => Promise<Answer<HealerStatus>>
-	/** What the healer's last pass found: its numbers, the open incidents, the apps it read. */
-	healerOverview: (request: Request) => Promise<Answer<OverviewAnswer>>
-	/** Every series with its seasons, and every movie, as the last pass left them. */
-	healerLibrary: (request: Request) => Promise<Answer<LibraryAnswer>>
-	/** Every queue row with the transfer it is joined to, or why it has none. */
-	healerQueue: (request: Request) => Promise<Answer<QueueAnswer>>
-	/** The incidents on record that match the page's filters, and what each would get done. */
-	healerIncidents: (request: Request, filter: URLSearchParams) => Promise<Answer<IncidentsAnswer>>
-	/** One incident with its evidence, its items and what octarr would do about it. */
-	healerIncident: (request: Request, key: string) => Promise<Answer<IncidentDetail>>
-	/** Why the items the query names are where they are. */
-	healerExplain: (request: Request, query: URLSearchParams) => Promise<Answer<ExplainAnswer>>
-	/** Each season of the shows the query names, with what has aired and what has a file. */
-	healerCompleteness: (
-		request: Request,
-		query: URLSearchParams,
-	) => Promise<Answer<CompletenessAnswer>>
 	downloadsStatus: (request: Request) => Promise<Answer<DownloadsStatus>>
 	/** One page of every download client's transfers, and every client's panel. */
 	downloadsTransfers: (request: Request, query: URLSearchParams) => Promise<Answer<TransfersAnswer>>
@@ -114,23 +92,6 @@ export interface EngineApi {
 		service: string,
 		items: ProposalItem[],
 	) => Promise<Answer<ProposeAnswer>>
-	/** One review of how a download's files map to episodes. */
-	mapping: (request: Request, id: string) => Promise<Answer<MappingView>>
-	/** The review whose import a decision of the inbox runs. */
-	mappingOfDecision: (request: Request, decision: string) => Promise<Answer<MappingView>>
-	/** Takes a mapping, checked against the arr as it is now; answers its problems otherwise. */
-	submitMapping: (
-		request: Request,
-		id: string,
-		submission: MappingSubmission,
-	) => Promise<Answer<MappingAnswer>>
-}
-
-/** `path` with `query` after it, or alone when the query is empty. */
-function withQuery(path: string, query: URLSearchParams): string {
-	const search = query.toString()
-
-	return search === '' ? path : `${path}?${search}`
 }
 
 export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): EngineApi {
@@ -202,20 +163,11 @@ export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): 
 	}
 
 	return {
+		...healerApi({ get, post, call }),
 		services: async (request) => get(request, 'core/services'),
 		home: async (request) => get(request, 'core/home'),
 		apps: async (request) => get(request, 'core/apps'),
 		config: async (request) => get(request, 'core/config'),
-		healerStatus: async (request) => get(request, 'healer/status'),
-		healerOverview: async (request) => get(request, 'healer/overview'),
-		healerLibrary: async (request) => get(request, 'healer/library'),
-		healerQueue: async (request) => get(request, 'healer/queue'),
-		healerIncidents: async (request, filter) => get(request, withQuery('healer/incidents', filter)),
-		healerIncident: async (request, key) =>
-			get(request, `healer/incidents/${encodeURIComponent(key)}`),
-		healerExplain: async (request, query) => get(request, withQuery('healer/explain', query)),
-		healerCompleteness: async (request, query) =>
-			get(request, withQuery('healer/completeness', query)),
 		downloadsStatus: async (request) => get(request, 'downloads/status'),
 		downloadsTransfers: async (request, query) => {
 			const search = query.toString()
@@ -240,16 +192,6 @@ export function createEngineApi(settings: EngineSettings, send: Fetch = fetch): 
 			post(request, `core/decisions/${encodeURIComponent(id)}/answer`, answer),
 		answerOneTap: async (request, token) => post(request, 'core/decisions/one-tap', { token }),
 		propose: async (request, service, items) => post(request, 'core/actions', { service, items }),
-		mapping: async (request, id) => get(request, `healer/mapping/${encodeURIComponent(id)}`),
-		mappingOfDecision: async (request, decision) =>
-			get(request, `healer/mapping/by-decision/${encodeURIComponent(decision)}`),
-		// A service's writes are under `/api/v1/` alone. The visitor's post passed the engine's
-		// origin check on its way to this page, so the page says the write is its own
-		submitMapping: async (request, id, submission) =>
-			call(request, `/api/v1/healer/mapping/${encodeURIComponent(id)}`, {
-				body: submission,
-				headers: { 'Sec-Fetch-Site': 'same-origin' },
-			}),
 	}
 }
 

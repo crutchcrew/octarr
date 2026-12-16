@@ -76,7 +76,7 @@ pub fn playbooks(
 		PlaybookMode::Off
 	};
 	let import = |kind| Import::new(Arc::clone(arrs), Arc::clone(reviews), kind, polling);
-	let own = |playbook: Playbook, mode| playbook.own_service().starts_in(mode);
+	let own = |playbook: Playbook, mode| playbook.service_only().starts_in(mode);
 
 	vec![
 		(

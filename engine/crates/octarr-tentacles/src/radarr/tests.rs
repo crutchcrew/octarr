@@ -13,6 +13,7 @@ use super::*;
 use crate::breaker::BreakerState;
 use crate::contract::ContractStatus;
 use crate::http::{Class, ErrorClass};
+use crate::settings_write;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -902,5 +903,228 @@ async fn a_movie_and_the_queue_read_now_are_never_a_kept_copy() -> TestResult {
 	assert_ne!(kept_queue.records.len(), 0);
 	assert_eq!(queue.records.len(), 0);
 	assert_eq!(still.records.len(), 0);
+	Ok(())
+}
+
+fn permit(operation: &str, kind: &str, id: &str) -> octarr_core::actions::WritePermit {
+	octarr_core::actions::WritePermit::for_tests_of(
+		operation,
+		"main",
+		octarr_core::actions::Target::new(kind, id),
+		1,
+	)
+}
+
+#[tokio::test]
+async fn reads_the_settings_as_the_app_writes_them() -> TestResult {
+	let rig = Rig::start().await?;
+	let app = rig.radarr(no_cache())?;
+
+	let indexers = app.indexers_raw(far()).await?;
+	let config = app.config_raw(ConfigSection::DownloadClient, far()).await?;
+	let profiles = app.quality_profiles_raw(far()).await?;
+
+	assert_eq!(indexers.len(), 2);
+	assert_eq!(indexers[0]["name"], json!("Example Indexer"));
+	assert_eq!(config["enableCompletedDownloadHandling"], json!(true));
+	assert_eq!(profiles.len(), 1);
+	assert_eq!(app.notifications_raw(far()).await?.len(), 0);
+	assert_eq!(app.tags_raw(far()).await?.len(), 0);
+
+	assert_eq!(rig.mock.writes().len(), 0);
+	Ok(())
+}
+
+#[tokio::test]
+async fn sets_a_config_section() -> TestResult {
+	let rig = Rig::start().await?;
+	let app = rig.radarr(no_cache())?;
+	let mut config = app
+		.config_raw(ConfigSection::MediaManagement, far())
+		.await?;
+	config["recycleBinCleanupDays"] = json!(30);
+	let permit = permit(
+		settings_write::operation::SET_CONFIG,
+		settings_write::target::CONFIG,
+		"mediamanagement",
+	);
+
+	app.set_config(&permit, ConfigSection::MediaManagement, &config, far())
+		.await?;
+
+	let read = app
+		.config_raw(ConfigSection::MediaManagement, far())
+		.await?;
+	assert_eq!(read["recycleBinCleanupDays"], json!(30));
+	assert_eq!(rig.mock.writes().len(), 1);
+	Ok(())
+}
+
+#[tokio::test]
+async fn updates_one_indexer_and_refuses_a_body_of_another() -> TestResult {
+	let rig = Rig::start().await?;
+	let app = rig.radarr(no_cache())?;
+	let mut indexer = app.indexers_raw(far()).await?.remove(0);
+	indexer["enable"] = json!(false);
+	let permit = permit(
+		settings_write::operation::UPDATE_INDEXER,
+		settings_write::target::INDEXER,
+		"1",
+	);
+
+	let other = app.update_indexer(&permit, 2, &indexer, far()).await;
+	app.update_indexer(&permit, 1, &indexer, far()).await?;
+
+	assert!(matches!(other, Err(Error::Invalid(_))));
+	assert_eq!(app.indexers_raw(far()).await?[0]["enable"], json!(false));
+	assert_eq!(rig.mock.writes().len(), 1);
+	Ok(())
+}
+
+#[tokio::test]
+async fn creates_an_indexer_by_its_name_and_reads_its_new_id() -> TestResult {
+	let rig = Rig::start().await?;
+	let app = rig.radarr(no_cache())?;
+	let mut indexer = app.indexers_raw(far()).await?.remove(0);
+	indexer["name"] = json!("Example Indexer Again");
+	let permit = permit(
+		settings_write::operation::CREATE_INDEXER,
+		settings_write::target::INDEXER,
+		"Example Indexer Again",
+	);
+
+	let id = app.create_indexer(&permit, &indexer, far()).await?;
+
+	assert_eq!(id, Some(3));
+	let writes = rig.mock.writes();
+	assert_eq!(writes.len(), 1);
+	let sent: serde_json::Value = serde_json::from_slice(&writes[0].body)?;
+	assert!(sent.get("id").is_none());
+	Ok(())
+}
+
+#[tokio::test]
+async fn moves_a_movie_to_another_profile_keeping_every_other_field() -> TestResult {
+	let rig = Rig::start().await?;
+	let app = rig.radarr(no_cache())?;
+	let permit = permit(
+		settings_write::operation::MOVE_TO_PROFILE,
+		settings_write::target::MOVIE,
+		"1",
+	);
+
+	app.set_movie_profile(&permit, 1, 7, far()).await?;
+
+	let state = rig.mock.state();
+	let record = state.movies.iter().find(|record| record["id"] == json!(1));
+	assert_eq!(
+		record.map(|record| record["qualityProfileId"].clone()),
+		Some(json!(7))
+	);
+	assert_eq!(
+		record.map(|record| record["title"].clone()),
+		Some(json!("Example Movie"))
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn registers_the_webhook() -> TestResult {
+	let rig = Rig::start().await?;
+	let app = rig.radarr(no_cache())?;
+	let permit = permit(
+		settings_write::operation::REGISTER_WEBHOOK,
+		settings_write::target::WEBHOOK,
+		"octarr",
+	);
+
+	app.register_webhook(&permit, "octarr", "http://192.0.2.5:8686/hook", far())
+		.await?;
+
+	let notifications = app.notifications_raw(far()).await?;
+	assert_eq!(notifications.len(), 1);
+	assert_eq!(notifications[0]["implementation"], json!("Webhook"));
+	assert_eq!(
+		notifications[0]["fields"][0]["value"],
+		json!("http://192.0.2.5:8686/hook")
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn reads_the_releases_and_grabs_one() -> TestResult {
+	let rig = Rig::start().await?;
+	rig.mock.state().releases = vec![json!({ "guid": "example-guid-1", "indexerId": 1 })];
+	let app = rig.radarr(no_cache())?;
+	let permit = permit(
+		settings_write::operation::GRAB_RELEASE,
+		settings_write::target::RELEASE,
+		"example-guid-1",
+	);
+
+	let releases = app
+		.releases_raw(&[("movieId", "1".to_owned())], far())
+		.await?;
+	app.grab_release(&permit, "example-guid-1", 1, far())
+		.await?;
+
+	assert_eq!(releases.len(), 1);
+	assert_eq!(
+		rig.mock
+			.state()
+			.grabbed
+			.iter()
+			.map(|release| release["guid"].clone())
+			.collect::<Vec<_>>(),
+		[json!("example-guid-1")]
+	);
+	let read = rig.mock.requests_to("/api/v3/release");
+	assert_eq!(
+		read.first().map(|request| request.query.clone()),
+		Some("movieId=1".to_owned())
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_permit_for_another_target_sends_nothing() -> TestResult {
+	let rig = Rig::start().await?;
+	let app = rig.radarr(no_cache())?;
+	let indexer = app.indexers_raw(far()).await?.remove(0);
+	let config = app
+		.config_raw(ConfigSection::MediaManagement, far())
+		.await?;
+	let for_two = permit(
+		settings_write::operation::UPDATE_INDEXER,
+		settings_write::target::INDEXER,
+		"2",
+	);
+	let for_another = permit(
+		settings_write::operation::MOVE_TO_PROFILE,
+		settings_write::target::MOVIE,
+		"2",
+	);
+	let grab = permit(
+		settings_write::operation::GRAB_RELEASE,
+		settings_write::target::RELEASE,
+		"example-guid-2",
+	);
+	rig.mock.forget_requests();
+
+	let updated = app.update_indexer(&for_two, 1, &indexer, far()).await;
+	let config_set = app
+		.set_config(&for_two, ConfigSection::MediaManagement, &config, far())
+		.await;
+	let moved = app.set_movie_profile(&for_another, 1, 7, far()).await;
+	let grabbed = app.grab_release(&grab, "example-guid-1", 1, far()).await;
+	let webhook = app
+		.register_webhook(&grab, "octarr", "http://192.0.2.5/hook", far())
+		.await;
+
+	for refused in [updated, config_set, moved, grabbed, webhook] {
+		assert!(matches!(refused, Err(Error::Invalid(_))));
+	}
+	// The profile move reads the record first only when the permit covers it
+	assert_eq!(rig.mock.requests().len(), 0);
 	Ok(())
 }

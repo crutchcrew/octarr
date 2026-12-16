@@ -200,6 +200,23 @@ pub(super) fn set_override(
 	Ok(())
 }
 
+/// Gives the playbook its own mode `observe` unless it has one already; true when it was given.
+pub(super) fn observe_unless_set(
+	connection: &Connection,
+	service: &str,
+	playbook: &str,
+	now: i64,
+) -> Result<bool, DbError> {
+	let added = connection.execute(
+		"INSERT INTO action_modes (service, playbook, mode, updated_at, updated_by)
+		VALUES (?1, ?2, 'observe', ?3, 'default')
+		ON CONFLICT (service, playbook) DO NOTHING",
+		params![service, playbook, now],
+	)?;
+
+	Ok(added > 0)
+}
+
 /// The owner's standing answer for `scope` under the playbook, if there is one.
 pub(super) fn rule(
 	connection: &Connection,

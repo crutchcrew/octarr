@@ -1367,3 +1367,94 @@ async fn no_error_or_debug_output_holds_the_key() -> TestResult {
 	);
 	Ok(())
 }
+
+fn write_permit(operation: &str, kind: &str, id: &str) -> octarr_core::actions::WritePermit {
+	octarr_core::actions::WritePermit::for_tests_of(
+		operation,
+		"main",
+		octarr_core::actions::Target::new(kind, id),
+		1,
+	)
+}
+
+#[tokio::test]
+async fn sets_a_librarys_options() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	let libraries = jellyfin.library_options_raw(far()).await?;
+	let Some((name, id, mut options)) = libraries.into_iter().next() else {
+		return Err("no library".into());
+	};
+	options["SaveSubtitlesWithMedia"] = json!(false);
+	let permit = write_permit(
+		crate::settings_write::operation::SET_LIBRARY_OPTIONS,
+		crate::settings_write::target::LIBRARY,
+		&id,
+	);
+
+	jellyfin
+		.set_library_options(&permit, &id, &options, far())
+		.await?;
+
+	let read = jellyfin.library_options_raw(far()).await?;
+	assert_eq!(name, "Example Movies");
+	assert_eq!(read[0].2["SaveSubtitlesWithMedia"], json!(false));
+	assert_eq!(rig.mock.writes().len(), 1);
+	Ok(())
+}
+
+#[tokio::test]
+async fn sets_a_users_configuration() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	let user = mock::id(901);
+	let mut configuration = jellyfin.user_configuration_raw(&user, far()).await?;
+	configuration["SubtitleLanguagePreference"] = json!("eng");
+	let permit = write_permit(
+		crate::settings_write::operation::SET_USER_CONFIGURATION,
+		crate::settings_write::target::USER,
+		&user,
+	);
+
+	jellyfin
+		.set_user_configuration(&permit, &user, &configuration, far())
+		.await?;
+
+	let read = jellyfin.user_configuration_raw(&user, far()).await?;
+	assert_eq!(read["SubtitleLanguagePreference"], json!("eng"));
+	assert_eq!(read["SubtitleMode"], json!("Default"));
+	assert_eq!(rig.mock.writes().len(), 1);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_permit_for_another_library_or_user_sends_nothing() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	let library = write_permit(
+		crate::settings_write::operation::SET_LIBRARY_OPTIONS,
+		crate::settings_write::target::LIBRARY,
+		&mock::id(2),
+	);
+	let user = write_permit(
+		crate::settings_write::operation::SET_USER_CONFIGURATION,
+		crate::settings_write::target::USER,
+		&mock::id(902),
+	);
+
+	let options = jellyfin
+		.set_library_options(&library, &mock::id(1), &json!({}), far())
+		.await;
+	let configuration = jellyfin
+		.set_user_configuration(&user, &mock::id(901), &json!({}), far())
+		.await;
+	let not_an_id = jellyfin
+		.set_user_configuration(&user, "all", &json!({}), far())
+		.await;
+
+	for refused in [options, configuration, not_an_id] {
+		assert!(matches!(refused, Err(Error::Invalid(_))));
+	}
+	assert_eq!(rig.mock.requests().len(), 0);
+	Ok(())
+}

@@ -35,11 +35,33 @@ export interface MappingSubmission {
 	mapping: Record<string, string>
 }
 
+/** An alias of a series, as the aliases page adds or removes it. */
+export interface AliasAsk {
+	app: string
+	seriesId: number
+	title: string
+}
+
+/** One control of a download client's panel, proposed to the kernel. */
+export type ClientControl =
+	| { control: 'speedLimits'; download: number | null; upload: number | null }
+	| { control: 'altSpeeds'; on: boolean }
+	| { control: 'activeLimit'; max: number }
+
 /** What a page writes to the kernel or a service. */
 export type Written =
 	| ModeChange
 	| DecisionAnswer
 	| MappingSubmission
+	| AliasAsk
+	| ClientControl
 	| { token: string }
 	| { confirmed: boolean }
 	| { service: string; items: ProposalItem[] }
+	| Record<string, never>
+
+/** A write, and the headers it goes with beside the engine's own. */
+export interface Sending {
+	body: Written
+	headers?: Record<string, string>
+}

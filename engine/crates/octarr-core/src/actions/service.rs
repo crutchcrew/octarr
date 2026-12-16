@@ -7,7 +7,7 @@ use super::handler::Playbook;
 use super::kernel::{ActionError, Authority, Kernel};
 use super::model::{Actor, PlaybookMode, Proposal, Status};
 use super::store::Filter;
-use super::views::{ActionView, AnswerOutcome, DecisionView, Outcome};
+use super::views::{ActionView, AnswerOutcome, Outcome};
 
 /// A service's way to the kernel, from its [`Context`](crate::service::Context): it registers
 /// its own playbooks and proposes their actions, always under its own id and as its playbook.
@@ -39,6 +39,60 @@ impl ServiceActions {
 	/// [`ActionError::Invalid`] for a name that can't name a playbook, or one taken.
 	pub fn register(&self, name: &str, playbook: Playbook) -> Result<(), ActionError> {
 		self.kernel.register(self.id, name, playbook)
+	}
+
+	/// Gives the service's playbook `name` its own mode, observe, unless the owner set one. See
+	/// [`Kernel::observe_until_enabled`].
+	///
+	/// # Errors
+	///
+	/// As [`Kernel::observe_until_enabled`].
+	pub async fn observe_until_enabled(&self, name: &str) -> Result<bool, ActionError> {
+		self.kernel.observe_until_enabled(self.id, name).await
+	}
+
+	/// The kernel's ledger row `id`, for a service that reads back how its own action went.
+	///
+	/// # Errors
+	///
+	/// [`ActionError::NotFound`] for no such row, or one of another service.
+	pub async fn action(&self, id: &str) -> Result<super::ActionView, ActionError> {
+		let view = self.kernel.action(id).await?;
+		if view.service != self.id {
+			return Err(ActionError::NotFound);
+		}
+		Ok(view)
+	}
+
+	/// The decision `id`, for a service that follows one of its own proposals to the action an
+	/// answer led to.
+	///
+	/// # Errors
+	///
+	/// [`ActionError::NotFound`] for no such decision, or one of another service.
+	pub async fn decision(&self, id: &str) -> Result<super::DecisionView, ActionError> {
+		let view = self.kernel.decision(id).await?;
+		if view.service != self.id {
+			return Err(ActionError::NotFound);
+		}
+		Ok(view)
+	}
+
+	/// The service's own actions that landed, newest first, at most `limit`: what a service that
+	/// compares two reads of an app sets aside as its own doing.
+	///
+	/// # Errors
+	///
+	/// When the database can't be read.
+	pub async fn succeeded(&self, limit: u32) -> Result<Vec<super::ActionView>, ActionError> {
+		self.kernel
+			.list(super::Filter {
+				service: Some(self.id.to_owned()),
+				class: None,
+				status: Some(super::Status::Succeeded),
+				limit: Some(limit),
+			})
+			.await
 	}
 
 	/// Proposes an action of one of the service's playbooks. See [`Kernel::propose`].
@@ -135,21 +189,6 @@ impl ServiceActions {
 		self.kernel
 			.answer_for(self.id, decision, answer, answerer)
 			.await
-	}
-
-	/// One of the service's decisions.
-	///
-	/// # Errors
-	///
-	/// [`ActionError::NotFound`], for another service's decision too.
-	pub async fn decision(&self, id: &str) -> Result<DecisionView, ActionError> {
-		let decision = self.kernel.decision(id).await?;
-
-		if decision.service == self.id {
-			Ok(decision)
-		} else {
-			Err(ActionError::NotFound)
-		}
 	}
 
 	/// Where one of the service's actions stands now: a read-back the sweep settled later shows

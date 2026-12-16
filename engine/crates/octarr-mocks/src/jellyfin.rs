@@ -15,11 +15,11 @@ use std::net::SocketAddr;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use axum::extract::{Extension, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -511,6 +511,12 @@ pub async fn start_on(listen: SocketAddr, state: JellyfinState) -> io::Result<Mo
 		.route("/System/Info", get(system_info))
 		.route("/Library/VirtualFolders", get(virtual_folders))
 		.route("/Users", get(users))
+		.route("/Users/{id}", get(one_user))
+		.route("/Users/Configuration", post(set_user_configuration))
+		.route(
+			"/Library/VirtualFolders/LibraryOptions",
+			post(set_library_options),
+		)
 		.route("/Items", get(items))
 		.fallback(not_found)
 		.with_state(Arc::clone(&state));
@@ -798,6 +804,67 @@ async fn items(State(state): Shared, Query(params): Params, fault: Injected) -> 
 	}
 
 	Json(answer).into_response()
+}
+
+/// The user `id`, or the real app's 404.
+async fn one_user(State(state): Shared, Path(id): Path<String>) -> Response {
+	let id = match guid(&id) {
+		Ok(id) => id,
+		Err(refused) => return refused,
+	};
+
+	lock(&state)
+		.users
+		.iter()
+		.find(|user| user["Id"] == json!(id))
+		.map_or_else(
+			|| StatusCode::NOT_FOUND.into_response(),
+			|user| Json(user.clone()).into_response(),
+		)
+}
+
+/// Replaces the configuration of the user the query names.
+async fn set_user_configuration(
+	State(state): Shared,
+	Query(params): Params,
+	Json(body): Json<Value>,
+) -> Response {
+	let id = match guid(params.get("userId").map_or("", String::as_str)) {
+		Ok(id) => id,
+		Err(refused) => return refused,
+	};
+
+	match lock(&state)
+		.users
+		.iter_mut()
+		.find(|user| user["Id"] == json!(id))
+	{
+		Some(user) => {
+			user["Configuration"] = body;
+			StatusCode::NO_CONTENT.into_response()
+		}
+		None => StatusCode::NOT_FOUND.into_response(),
+	}
+}
+
+/// Replaces the options of the library the body names.
+async fn set_library_options(State(state): Shared, Json(body): Json<Value>) -> Response {
+	let id = match guid(body["Id"].as_str().unwrap_or_default()) {
+		Ok(id) => id,
+		Err(refused) => return refused,
+	};
+
+	match lock(&state)
+		.virtual_folders
+		.iter_mut()
+		.find(|folder| folder["ItemId"] == json!(id))
+	{
+		Some(folder) => {
+			folder["LibraryOptions"] = body["LibraryOptions"].clone();
+			StatusCode::NO_CONTENT.into_response()
+		}
+		None => StatusCode::NOT_FOUND.into_response(),
+	}
 }
 
 #[cfg(test)]

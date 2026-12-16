@@ -1,7 +1,7 @@
 ---
 interface Props {
 	/* The page it is on. */
-	here: 'overview' | 'incidents' | 'library' | 'queue' | 'explain'
+	here: 'overview' | 'incidents' | 'library' | 'queue' | 'explain' | 'aliases' | 'settings'
 }
 
 const { here } = Astro.props
@@ -12,6 +12,8 @@ const pages = [
 	{ id: 'library', label: 'Library', path: '/healer/library' },
 	{ id: 'queue', label: 'Queue', path: '/healer/queue' },
 	{ id: 'explain', label: 'Why missing?', path: '/healer/explain' },
+	{ id: 'aliases', label: 'Aliases', path: '/healer/aliases' },
+	{ id: 'settings', label: 'Settings', path: '/healer/settings' },
 ] as const
 ---
 

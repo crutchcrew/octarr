@@ -19,12 +19,11 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub use crate::arr::command;
-pub use crate::arr::release;
 use crate::arr::{
-	authorized, by_id, grab_release, moved, not_found, of_parent, page, releases_for,
-	remove_queue_row, start_command,
+	Settings, authorized, by_id, grab_release, moved, not_found, of_parent, page, releases_for,
+	remove_queue_row, settings_routes, start_command,
 };
+pub use crate::arr::{command, download_client_config, indexer, indexer_config, release};
 use crate::server::{self, App, Fault, Mock, lock};
 
 /// What the mock serves.
@@ -70,6 +69,18 @@ pub struct SonarrState {
 	pub grabbed: Vec<Value>,
 	/// The rows taken out of the queue, with the flags each was taken out with.
 	pub removed: Vec<Value>,
+	/// The indexers, as `IndexerResource` values.
+	pub indexers: Vec<Value>,
+	/// The notifications, webhooks among them, as `NotificationResource` values.
+	pub notifications: Vec<Value>,
+	/// How finished downloads are handled, as a `DownloadClientConfigResource` value.
+	#[serde(default = "download_client_config")]
+	pub download_client: Value,
+	/// What applies to every indexer, as an `IndexerConfigResource` value.
+	#[serde(default = "indexer_config")]
+	pub indexer_config: Value,
+	/// The release profiles, as `ReleaseProfileResource` values.
+	pub release_profiles: Vec<Value>,
 	/// How far a paged list has been moved by [`Fault::ReorderPages`].
 	#[serde(skip)]
 	moved: usize,
@@ -83,6 +94,8 @@ impl SonarrState {
 			api_key: api_key.to_owned(),
 			version: "4.0.15.2941".to_owned(),
 			media_management: media_management(),
+			download_client: download_client_config(),
+			indexer_config: indexer_config(),
 			..Self::default()
 		}
 	}
@@ -126,6 +139,10 @@ impl SonarrState {
 			),
 			blocked,
 			failed,
+		];
+		state.indexers = vec![
+			indexer(1, "Example Indexer"),
+			indexer(2, "Example Indexer Two"),
 		];
 		state.quality_profiles = vec![quality_profile(1, "Example Profile")];
 		state.commands = vec![
@@ -407,7 +424,7 @@ pub async fn start(state: SonarrState) -> io::Result<MockSonarr> {
 pub async fn start_on(listen: SocketAddr, state: SonarrState) -> io::Result<MockSonarr> {
 	let api_key = state.api_key.clone();
 	let state = Arc::new(Mutex::new(state));
-	let routes = Router::new()
+	let routes = settings_routes(Router::new())
 		.route("/api/v3/system/status", get(system_status))
 		.route("/api/v3/series", get(all_series))
 		.route("/api/v3/series/{id}", get(one_series).put(update_series))
@@ -428,6 +445,7 @@ pub async fn start_on(listen: SocketAddr, state: SonarrState) -> io::Result<Mock
 			"/api/v3/config/mediamanagement",
 			get(media_management_config),
 		)
+		.route("/api/v3/releaseprofile", get(release_profiles))
 		.fallback(not_found)
 		.with_state(Arc::clone(&state));
 	let app = App {
@@ -696,4 +714,42 @@ async fn update_series(
 	}
 
 	(StatusCode::ACCEPTED, Json(body)).into_response()
+}
+
+impl Settings for SonarrState {
+	fn indexers(&mut self) -> &mut Vec<Value> {
+		&mut self.indexers
+	}
+
+	fn notifications(&mut self) -> &mut Vec<Value> {
+		&mut self.notifications
+	}
+
+	fn config(&mut self, section: &str) -> Option<&mut Value> {
+		match section {
+			"mediamanagement" => Some(&mut self.media_management),
+			"downloadclient" => Some(&mut self.download_client),
+			"indexer" => Some(&mut self.indexer_config),
+			_ => None,
+		}
+	}
+
+	fn records(&mut self) -> &mut Vec<Value> {
+		&mut self.series
+	}
+}
+
+async fn release_profiles(State(state): Shared) -> Json<Value> {
+	Json(Value::Array(lock(&state).release_profiles.clone()))
+}
+
+impl SonarrState {
+	/// Removes the indexer `id`, as someone deleting it in Sonarr's settings does. Whether there
+	/// was one.
+	pub fn remove_indexer(&mut self, id: i64) -> bool {
+		let before = self.indexers.len();
+		self.indexers.retain(|indexer| indexer["id"] != json!(id));
+
+		self.indexers.len() != before
+	}
 }

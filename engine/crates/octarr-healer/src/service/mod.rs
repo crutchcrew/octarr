@@ -1,6 +1,6 @@
 //! The healer as a service of the head: what it needs, its tables, its routes, its jobs, its page
-//! and what it says on Home. It observes and explains, and its playbooks propose each repair to
-//! the action kernel, which alone lets a write reach an app.
+//! and what it says on Home. It observes and explains, and every write it makes is an action of
+//! one of its playbooks, through the action kernel, which alone lets a write reach an app.
 
 pub(crate) mod heal;
 mod reconcile;
@@ -34,6 +34,7 @@ use crate::observe::inspect::DownloadFacts;
 use crate::observe::model::{Library, QueueRead};
 use crate::observe::pass::Memory;
 use crate::observe::read::ReadBudgets;
+use crate::reconcile::{RUNTIME_EVERY, RUNTIME_JOB, RUNTIME_TIMEOUT, Runtime};
 use crate::settings::Settings;
 use crate::store;
 
@@ -60,6 +61,7 @@ pub(crate) const MIGRATIONS: MigrationSet = MigrationSet::new(
 		octarr_core::migration!("migrations/0002_observe.sql"),
 		octarr_core::migration!("migrations/0003_holds.sql"),
 		octarr_core::migration!("migrations/0004_import_reviews.sql"),
+		octarr_core::migration!("migrations/0005_releases_runtime.sql"),
 	],
 );
 
@@ -75,10 +77,27 @@ impl Healer {
 	pub fn new(settings: Settings) -> Self {
 		Self {
 			shared: Arc::new(Shared {
+				runtime: runtime_of(&settings),
 				settings,
 				..Shared::default()
 			}),
 		}
+	}
+
+	/// The healer with `settings` whose reconcilers reach `fleet` in place of the tentacles.
+	#[cfg(test)]
+	pub(crate) fn with_fleet(
+		settings: Settings,
+		fleet: Arc<dyn crate::reconcile::fleet::Fleet>,
+	) -> Self {
+		let healer = Self::new(settings);
+		*healer
+			.shared
+			.runtime
+			.fixed
+			.lock()
+			.unwrap_or_else(PoisonError::into_inner) = Some(fleet);
+		healer
 	}
 
 	/// The healer with `settings` that gives each app `budgets` to answer, for a test that waits
@@ -92,6 +111,7 @@ impl Healer {
 	) -> Self {
 		Self {
 			shared: Arc::new(Shared {
+				runtime: runtime_of(&settings),
 				settings,
 				read_budgets: budgets,
 				pacer: QueuePacer(pacer),
@@ -107,10 +127,19 @@ impl Healer {
 	}
 }
 
+fn runtime_of(settings: &Settings) -> Arc<Runtime> {
+	Arc::new(Runtime::new(
+		settings.desired.clone(),
+		settings.webhook_url.clone(),
+	))
+}
+
 /// What the passes hand on to each other, and what a webhook tells them.
 #[derive(Debug, Default)]
 pub struct Shared {
 	settings: Settings,
+	/// The reconcilers' state, shared with the kernel's handlers of the healer's playbooks.
+	pub(crate) runtime: Arc<Runtime>,
 	observed: Mutex<Observed>,
 	/// The apps a webhook named since their library was last read.
 	hints: Mutex<Hints>,
@@ -475,9 +504,14 @@ impl Service for Healer {
 	}
 
 	fn routes(&self, context: &Context) -> Result<Router, MountError> {
+		self.shared
+			.runtime
+			.register(context.actions())
+			.map_err(MountError)?;
 		let import = crate::playbooks::m4::live::mount(context, &self.shared.settings)?;
 		let router = crate::web::routes(context, &self.shared)
 			.merge(crate::explain::routes(context))
+			.merge(crate::reconcile::web::routes(context, &self.shared.runtime))
 			.merge(import.router);
 		let context = context.clone();
 		let router = router.merge(crate::playbooks::m3::proposals::routes(
@@ -565,10 +599,19 @@ impl Service for Healer {
 			}
 		};
 
+		let runtime = {
+			let context = context.clone();
+			let runtime = Arc::clone(&self.shared.runtime);
+			move |job| crate::reconcile::run(context.clone(), Arc::clone(&runtime), job)
+		};
+
 		Ok(vec![
 			context
 				.job(heal::HEAL_JOB, heal::HEAL_EVERY, heal)
 				.timeout(heal::TIMEOUT),
+			context
+				.job(RUNTIME_JOB, RUNTIME_EVERY, runtime)
+				.timeout(RUNTIME_TIMEOUT),
 			context.job("heartbeat", HEARTBEAT_EVERY, move |job| {
 				beat(db.clone(), beats.clone(), job.now_ms())
 			}),

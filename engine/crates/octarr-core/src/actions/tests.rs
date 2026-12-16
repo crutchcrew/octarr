@@ -475,7 +475,7 @@ impl Rig {
 			SERVICE,
 			"reviewed",
 			playbook("Reviewed", Class::A3)
-				.own_service()
+				.service_only()
 				.approved_by_service(),
 		));
 		kernel

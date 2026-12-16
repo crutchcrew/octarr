@@ -5,6 +5,7 @@
 //! take what they need from the caller.
 
 mod metrics;
+mod reconcile;
 mod service;
 mod store;
 mod traffic;
@@ -27,4 +28,7 @@ pub mod state;
 pub mod titles;
 pub mod web;
 
+pub use self::playbooks::m5::web::{AliasesView, AskAnswer, ReleasesView};
+pub use self::reconcile::RUNTIME_JOB;
+pub use self::reconcile::web::{ChangesView, ClientsView, DesiredView, RestoreAnswer, RuntimeView};
 pub use self::service::{Healer, HealerStatus, RECONCILE_JOB};

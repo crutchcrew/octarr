@@ -152,7 +152,7 @@ const COLUMNS: &str = "id, service, playbook, class, title, summary, preview_jso
 	default_choice, deadline_at, reminded_24h_at, reminded_72h_at, status, proposed_by_kind,
 	proposed_by_id, answered_by_kind, answered_by_id, chosen, remember, answered_via,
 	one_tap_allowed, action_id, incident_key, created_at, answered_at, proposal_json,
-	proposed_by_principal";
+	proposed_by_principal, execution, replaced_by";
 
 /// A decision as stored, with what the view leaves out.
 pub(super) struct Stored {
@@ -210,6 +210,8 @@ fn stored(row: &Row<'_>) -> rusqlite::Result<Stored> {
 			incident_key: row.get(22)?,
 			created_at: row.get(23)?,
 			answered_at: row.get(24)?,
+			running: row.get::<_, Option<String>>(27)?.as_deref() == Some("pending"),
+			replaced_by: row.get(28)?,
 		},
 		proposal,
 	})
@@ -220,7 +222,7 @@ fn load(connection: &Connection, id: &str) -> Result<Option<(Stored, Option<Stri
 		.query_row(
 			&format!("SELECT {COLUMNS}, one_tap_token_hash FROM decisions WHERE id = ?1"),
 			[id],
-			|row| Ok((stored(row)?, row.get::<_, Option<String>>(27)?)),
+			|row| Ok((stored(row)?, row.get::<_, Option<String>>(29)?)),
 		)
 		.optional()?)
 }
@@ -532,6 +534,10 @@ impl Kernel {
 				// The answer that no longer holds ran nothing: this decision asks again
 				if let Some(replaced) = &replaced {
 					mark_run(tx, replaced, None)?;
+					tx.execute(
+						"UPDATE decisions SET replaced_by = ?2 WHERE id = ?1",
+						params![replaced, row.id],
+					)?;
 				}
 
 				Ok::<_, DbError>(())
@@ -959,7 +965,7 @@ impl Kernel {
 		// the service checked it: an answer from anywhere else may only decline
 		let own = self
 			.playbook(&decision.service, &decision.playbook)
-			.is_ok_and(|playbook| playbook.kept.approvals);
+			.is_ok_and(|playbook| playbook.approved_by_service);
 
 		if own && choice.executes && service != Some(decision.service.as_str()) {
 			return Err(ActionError::Forbidden(
@@ -1126,8 +1132,8 @@ impl Kernel {
 					.query_map([], |row| {
 						Ok((
 							stored(row)?,
-							row.get::<_, Option<String>>(27)?,
-							row.get::<_, Option<String>>(28)?,
+							row.get::<_, Option<String>>(29)?,
+							row.get::<_, Option<String>>(30)?,
 						))
 					})?
 					.collect::<Result<Vec<_>, _>>()?;

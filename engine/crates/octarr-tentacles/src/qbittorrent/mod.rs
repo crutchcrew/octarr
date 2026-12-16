@@ -15,9 +15,12 @@
 //! - What the client can do is probed from the client: an endpoint that is missing in a build
 //!   shows as a capability the client does not have.
 
+mod prefs;
 #[cfg(test)]
 mod tests;
 mod wire;
+
+pub use prefs::{PreferenceChange, PreferencesRead, TUNNEL_INTERFACE, tunnel_only};
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,8 +31,8 @@ use tokio::sync::Mutex;
 use crate::cache::Cache;
 use crate::contract::{Contract, Drift, VersionRange};
 use crate::download::{
-	AddOptions, Added, Capabilities, ClientStatus, DownloadClient, QueueMove, Tracker, Transfer,
-	TransferDetail, TransferId, operation, parse_magnet, spend, torrent_file_target,
+	AddOptions, Added, CLIENT, Capabilities, ClientStatus, DownloadClient, QueueMove, Tracker,
+	Transfer, TransferDetail, TransferId, operation, parse_magnet, spend, torrent_file_target,
 };
 use crate::health::{Base, Health, Kind, Tentacle, TentacleId};
 use crate::http::{
@@ -208,6 +211,138 @@ impl QBittorrent {
 			.into_iter()
 			.next()
 			.map(TransferId::new))
+	}
+}
+
+/// The client's own settings: read fresh, and changed only with a permit for this client.
+impl QBittorrent {
+	/// The preferences as the client holds them now, never from the cache: a reconciler that
+	/// compares them with what is declared must not judge an old copy.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn preferences_now(&self, deadline: Instant) -> Result<PreferencesRead, Error> {
+		self.preferences.invalidate(&());
+		let raw: serde_json::Map<String, serde_json::Value> = self
+			.base
+			.client()
+			.json(Request::get("/api/v2/app/preferences"), deadline)
+			.await?;
+
+		Ok(PreferencesRead::from_raw(raw))
+	}
+
+	/// Changes the preferences `change` names, with a permit for `set_preferences` at this
+	/// client. The only interface it can bind the session to is [`TUNNEL_INTERFACE`].
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] for a permit that does not cover it, an empty change, or a body that
+	/// would bind anything but the tunnel, before anything is sent; any [`Error`] of the request.
+	pub async fn set_preferences(
+		&self,
+		permit: &WritePermit,
+		change: &PreferenceChange,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		self.send_preferences(permit, operation::SET_PREFERENCES, change.body(), deadline)
+			.await
+	}
+
+	/// Sets the global download and upload limits, in bytes per second; `None` lifts one.
+	///
+	/// # Errors
+	///
+	/// As [`set_preferences`](Self::set_preferences), for a permit of `set_speed_limits`.
+	pub async fn set_speed_limits(
+		&self,
+		permit: &WritePermit,
+		download: Option<u64>,
+		upload: Option<u64>,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let mut body = serde_json::Map::new();
+		body.insert("dl_limit".to_owned(), download.unwrap_or(0).into());
+		body.insert("up_limit".to_owned(), upload.unwrap_or(0).into());
+
+		self.send_preferences(permit, operation::SET_SPEED_LIMITS, body, deadline)
+			.await
+	}
+
+	/// Switches the alternative speed limits on or off.
+	///
+	/// # Errors
+	///
+	/// [`Error::Unsupported`] for a build without them, [`Error::Invalid`] for a permit that does
+	/// not cover it, before anything is sent; any [`Error`] of the request.
+	pub async fn set_alternative_speeds(
+		&self,
+		permit: &WritePermit,
+		on: bool,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let target = self.client_target();
+		crate::download::may_spend(
+			permit,
+			operation::SET_ALT_SPEEDS,
+			self.base.client().id(),
+			&target,
+		)?;
+		self.require(
+			|can| can.speed_limits,
+			"this qBittorrent has no alternative speed limits",
+			deadline,
+		)
+		.await?;
+		let spend = spend(
+			permit,
+			operation::SET_ALT_SPEEDS,
+			self.base.client().id(),
+			&target,
+		)?;
+		let request = Request::write(spend, Method::POST, "/api/v2/transfer/setSpeedLimitsMode")
+			.form("mode", if on { "1" } else { "0" });
+		let _expire = Expire(&self.snapshot);
+
+		self.base.client().send(request, deadline).await.map(drop)
+	}
+
+	/// The target a permit names this client's own settings by.
+	fn client_target(&self) -> octarr_core::actions::Target {
+		octarr_core::actions::Target::new(CLIENT, self.base.client().id().instance.to_string())
+	}
+
+	async fn send_preferences(
+		&self,
+		permit: &WritePermit,
+		operation: &'static str,
+		body: serde_json::Map<String, serde_json::Value>,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		if body.is_empty() {
+			return Err(Error::Invalid("a preference change that changes nothing"));
+		}
+		// The last word before anything leaves: no body binds the session anywhere but the tunnel
+		if !tunnel_only(&body) {
+			return Err(Error::Invalid(
+				"a qBittorrent session is only ever bound to the VPN tunnel",
+			));
+		}
+		let spend = spend(
+			permit,
+			operation,
+			self.base.client().id(),
+			&self.client_target(),
+		)?;
+		let request = Request::write(spend, Method::POST, "/api/v2/app/setPreferences")
+			.form("json", serde_json::Value::Object(body));
+		self.preferences.invalidate(&());
+		let _expire = Expire(&self.snapshot);
+		let sent = self.base.client().send(request, deadline).await.map(drop);
+		self.preferences.invalidate(&());
+
+		sent
 	}
 }
 

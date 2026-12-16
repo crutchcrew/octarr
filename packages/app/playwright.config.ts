@@ -6,7 +6,6 @@ import { join } from 'node:path'
 import { defineConfig, devices } from '@playwright/test'
 
 import {
-	DOWNLOAD_ACTIONS,
 	DOWNLOADS,
 	engine,
 	HEALER,
@@ -15,6 +14,7 @@ import {
 	port,
 	SERVICES,
 } from './tests/e2e/apps'
+import { DESIRED, DOWNLOAD_ACTIONS } from './tests/e2e/changed-apps'
 
 /** The code the suite types on the setup page. The server otherwise makes one up and logs it. */
 export const SETUP_CODE = 'e2e-setup-code'
@@ -130,6 +130,26 @@ const mapping = server(12, {
 	...SERVICES.keys,
 })
 
+/** The settings of an engine that reads the desired-state spec's own mocks. */
+const desiredSettings = {
+	OCTARR_CONFIG_DIR: join(DESIRED.dir, 'config'),
+	OCTARR_HEALER_DESIRED: join(DESIRED.dir, 'desired.toml'),
+	...SERVICES.keys,
+}
+
+const desired = server(13, desiredSettings)
+
+const apps = server(14, desiredSettings)
+
+/** The desired-state spec's mock apps, which it changes behind octarr's back. */
+const desiredMocks = {
+	reuseExistingServer: false,
+	stdout: 'pipe',
+	stderr: 'pipe',
+	command: `"${mockBinary}" "${join(DESIRED.dir, 'mocks.json')}"`,
+	port: DESIRED.ports.qbittorrent,
+} as const
+
 /** The mock apps, up before the engines that read them. */
 const mocks = {
 	reuseExistingServer: false,
@@ -213,6 +233,16 @@ export default defineConfig({
 			testMatch: 'healer-mapping.spec.ts',
 			use: { ...devices['Desktop Chrome'], baseURL: mapping.origin },
 		},
+		{
+			name: 'desired',
+			testMatch: 'healer-desired.spec.ts',
+			use: { ...devices['Desktop Chrome'], baseURL: desired.origin },
+		},
+		{
+			name: 'apps',
+			testMatch: 'apps.spec.ts',
+			use: { ...devices['Desktop Chrome'], baseURL: apps.origin },
+		},
 	],
 	webServer: [
 		accounts.webServer,
@@ -232,5 +262,8 @@ export default defineConfig({
 		downloadActionMocks,
 		downloadActions.webServer,
 		mapping.webServer,
+		desiredMocks,
+		desired.webServer,
+		apps.webServer,
 	],
 })

@@ -19,6 +19,9 @@
 //!   a pack while the rest of it downloads. Off unless set.
 //! - `OCTARR_HEALER_IMPORT_METADATA`: `on` lets the import mapper ask a metadata provider about
 //!   files it cannot place. Off unless set; while off nothing is asked.
+//! - `OCTARR_HEALER_DESIRED`: the desired-state document the reconcilers hold the apps to.
+//! - `OCTARR_HEALER_WEBHOOK_URL`: where the apps reach octarr, for the webhook it registers in
+//!   them.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -69,6 +72,8 @@ fn shows(value: &str, name: &str, problems: &mut Vec<String>) -> BTreeSet<(Strin
 }
 pub const EARLY_IMPORT: &str = "OCTARR_HEALER_EARLY_IMPORT";
 pub const IMPORT_METADATA: &str = "OCTARR_HEALER_IMPORT_METADATA";
+pub const DESIRED: &str = "OCTARR_HEALER_DESIRED";
+pub const WEBHOOK_URL: &str = "OCTARR_HEALER_WEBHOOK_URL";
 
 /// The fewest characters a webhook secret may have: it is all that stands between anyone who
 /// holds an API token and a refresh of every library.
@@ -115,6 +120,8 @@ pub struct Settings {
 	pub coverage: Coverage,
 	/// What the import playbooks may do on their own.
 	pub import: ImportPolicy,
+	pub desired: Option<PathBuf>,
+	pub webhook_url: Option<String>,
 }
 
 impl fmt::Debug for Settings {
@@ -129,7 +136,63 @@ impl fmt::Debug for Settings {
 			.field("sentinel", &self.sentinel)
 			.field("coverage", &self.coverage)
 			.field("import", &self.import)
+			.field("desired", &self.desired)
+			.field("webhook_url", &self.webhook_url)
 			.finish()
+	}
+}
+
+/// The absolute path `name` gives; any other value is a problem and is left out.
+fn absolute_path(env: &Env, name: &str, problems: &mut Vec<String>) -> Option<PathBuf> {
+	env.get(name).and_then(|path| {
+		if path.starts_with('/') {
+			Some(PathBuf::from(path))
+		} else {
+			problems.push(format!("{name} is not an absolute path; it is left out"));
+			None
+		}
+	})
+}
+
+/// What the owner wants done with aired seasons nobody monitors.
+fn coverage(env: &Env, problems: &mut Vec<String>) -> Coverage {
+	let all_aired = match env.get(COVERAGE).map(str::trim) {
+		None | Some("as_requested") => false,
+		Some("all_aired") => true,
+		Some(_) => {
+			problems.push(format!(
+				"{COVERAGE} is neither all_aired nor as_requested; seasons are only reported"
+			));
+			false
+		}
+	};
+
+	Coverage {
+		all_aired,
+		as_requested: env
+			.get(COVERAGE_AS_REQUESTED)
+			.map_or_default(|value| shows(value, COVERAGE_AS_REQUESTED, problems)),
+		keep: env
+			.get(COVERAGE_KEEP)
+			.map_or_default(|value| shows(value, COVERAGE_KEEP, problems)),
+	}
+}
+
+/// What the import playbooks may do on their own: each switch is off unless set on.
+fn import_policy(env: &Env, problems: &mut Vec<String>) -> ImportPolicy {
+	let mut switch = |name: &str| match env.get(name).map(str::trim) {
+		None | Some("" | "off" | "0" | "false") => false,
+		Some("on" | "1" | "true") => true,
+		Some(_) => {
+			problems.push(format!("{name} is neither on nor off; it stays off"));
+			false
+		}
+	};
+
+	ImportPolicy {
+		early_import: switch(EARLY_IMPORT),
+		metadata: switch(IMPORT_METADATA),
+		..ImportPolicy::default()
 	}
 }
 
@@ -181,49 +244,23 @@ impl Settings {
 				})
 				.collect()
 		});
-		let sentinel = env.get(SENTINEL).and_then(|path| {
-			if path.starts_with('/') {
-				Some(PathBuf::from(path))
+		let sentinel = absolute_path(env, SENTINEL, &mut problems);
+		let coverage = coverage(env, &mut problems);
+		let import = import_policy(env, &mut problems);
+		let desired = absolute_path(env, DESIRED, &mut problems);
+		let webhook_url = env.get(WEBHOOK_URL).and_then(|url| {
+			let url = url.trim();
+			if (url.starts_with("http://") || url.starts_with("https://"))
+				&& !url.contains(char::is_whitespace)
+			{
+				Some(url.trim_end_matches('/').to_owned())
 			} else {
 				problems.push(format!(
-					"{SENTINEL} is not an absolute path; it is left out"
+					"{WEBHOOK_URL} is not an http or https address; no webhook is registered"
 				));
 				None
 			}
 		});
-
-		let all_aired = match env.get(COVERAGE).map(str::trim) {
-			None | Some("as_requested") => false,
-			Some("all_aired") => true,
-			Some(_) => {
-				problems.push(format!(
-					"{COVERAGE} is neither all_aired nor as_requested; seasons are only reported"
-				));
-				false
-			}
-		};
-		let coverage = Coverage {
-			all_aired,
-			as_requested: env
-				.get(COVERAGE_AS_REQUESTED)
-				.map_or_default(|value| shows(value, COVERAGE_AS_REQUESTED, &mut problems)),
-			keep: env
-				.get(COVERAGE_KEEP)
-				.map_or_default(|value| shows(value, COVERAGE_KEEP, &mut problems)),
-		};
-		let mut switch = |name: &str| match env.get(name).map(str::trim) {
-			None | Some("" | "off" | "0" | "false") => false,
-			Some("on" | "1" | "true") => true,
-			Some(_) => {
-				problems.push(format!("{name} is neither on nor off; it stays off"));
-				false
-			}
-		};
-		let import = ImportPolicy {
-			early_import: switch(EARLY_IMPORT),
-			metadata: switch(IMPORT_METADATA),
-			..ImportPolicy::default()
-		};
 
 		(
 			Self {
@@ -233,6 +270,8 @@ impl Settings {
 				sentinel,
 				coverage,
 				import,
+				desired,
+				webhook_url,
 			},
 			problems,
 		)

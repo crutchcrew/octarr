@@ -147,6 +147,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Where every service's API is mounted: `/api/v1/<id>`.
 pub const API_PREFIX: &str = "/api/v1";
 
+/// Where the web process sends a page's writes to a service, behind the engine's secret.
+pub const INTERNAL_PREFIX: &str = "/internal";
+
 /// The page that lists the apps: where the pages of a service that is off lead.
 pub const APPS_PAGE: &str = "/apps";
 

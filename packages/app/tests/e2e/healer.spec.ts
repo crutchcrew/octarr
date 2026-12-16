@@ -67,6 +67,8 @@ test.describe('healer', () => {
 			'Library',
 			'Queue',
 			'Why missing?',
+			'Aliases',
+			'Settings',
 		])
 		expect(await shown(page, '[data-count="missing"] dd')).toBeGreaterThan(0)
 		await Promise.all(

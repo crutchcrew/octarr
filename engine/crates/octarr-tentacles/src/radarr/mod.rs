@@ -2,9 +2,11 @@
 //! API v3.
 //!
 //! Every path and field here was checked against the OpenAPI file and the controllers in
-//! Radarr's source at the tag `v7.0.3.10918`. Every read is a `GET`, each read in the controller
-//! that serves it. Radarr changes only through the two methods that take a `WritePermit`: grabbing
-//! one release and taking one row out of the queue.
+//! Radarr's source at the tag `v7.0.3.10918`. Each read is a `GET`, and each was read in the
+//! controller that serves it: none changes anything in Radarr. Every write takes a `WritePermit`
+//! aimed at the one thing it changes: grabbing one release, taking one row out of the queue, and
+//! the settings writes (a config section, an indexer, a movie's quality profile, the webhook),
+//! which send back what was read with only that change in it.
 //!
 //! It follows the Sonarr tentacle, and takes from the crate's `arr` module what the two apps
 //! truly share. A movie is not a series: the records of the library are Radarr's own.
@@ -17,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use octarr_core::actions::WritePermit;
+use serde_json::Value;
 
 use crate::arr;
 use crate::cache::{Cache, Subscription};
@@ -24,7 +27,10 @@ use crate::contract::{Contract, Drift, VersionRange};
 use crate::health::{Base, Health, Kind, Tentacle, TentacleId};
 use crate::http::{Connector, Error, Request, Secret, Settings};
 use crate::paging::{Paged, Walk};
+use crate::settings_write::target;
 use crate::{BoxFuture, Instant};
+
+pub use crate::settings_write::ConfigSection;
 
 pub use crate::arr::{
 	Command, CommandResult, CommandStatus, CommandTrigger, DownloadProtocol, MediaInfo, Quality,
@@ -374,6 +380,179 @@ impl Radarr {
 			.client()
 			.json(Request::get("/api/v3/config/mediamanagement"), deadline)
 			.await
+	}
+
+	/// Every indexer, as Radarr writes it. Never cached: a snapshot of what changed reads it as
+	/// it is now.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn indexers_raw(&self, deadline: Instant) -> Result<Vec<Value>, Error> {
+		arr::raw::list(self.base.client(), "/api/v3/indexer", deadline).await
+	}
+
+	/// Every notification, webhooks among them, as Radarr writes them. Never cached.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn notifications_raw(&self, deadline: Instant) -> Result<Vec<Value>, Error> {
+		arr::raw::list(self.base.client(), "/api/v3/notification", deadline).await
+	}
+
+	/// The config `section`, as Radarr writes it. Never cached.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn config_raw(
+		&self,
+		section: ConfigSection,
+		deadline: Instant,
+	) -> Result<Value, Error> {
+		let path = format!("/api/v3/config/{}", section.as_str());
+
+		arr::raw::one(self.base.client(), &path, deadline).await
+	}
+
+	/// Every quality profile, as Radarr writes it. Never cached.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn quality_profiles_raw(&self, deadline: Instant) -> Result<Vec<Value>, Error> {
+		arr::raw::list(self.base.client(), "/api/v3/qualityprofile", deadline).await
+	}
+
+	/// Every tag, as Radarr writes it. Never cached.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn tags_raw(&self, deadline: Instant) -> Result<Vec<Value>, Error> {
+		arr::raw::list(self.base.client(), "/api/v3/tag", deadline).await
+	}
+
+	/// Replaces the config `section` with `body`, which carries the section's `id`.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] for a body without an integer id or a permit that does not cover the
+	/// section, before anything is sent; any [`Error`] of the request.
+	pub async fn set_config(
+		&self,
+		permit: &WritePermit,
+		section: ConfigSection,
+		body: &Value,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		arr::raw::set_config(self.base.client(), permit, section, body, deadline).await
+	}
+
+	/// Replaces the indexer `id` with `body`, which must carry the same id.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] for a body of another indexer or a permit that does not cover this one,
+	/// before anything is sent; any [`Error`] of the request.
+	pub async fn update_indexer(
+		&self,
+		permit: &WritePermit,
+		id: i64,
+		body: &Value,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		arr::raw::update_indexer(self.base.client(), permit, id, body, deadline).await
+	}
+
+	/// Adds the indexer `body` describes, without the id it may carry, and returns the id
+	/// Radarr gave it. The permit is aimed at the indexer's name.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] for a body without a name or a permit for another one, before anything
+	/// is sent; any [`Error`] of the request.
+	pub async fn create_indexer(
+		&self,
+		permit: &WritePermit,
+		body: &Value,
+		deadline: Instant,
+	) -> Result<Option<i64>, Error> {
+		arr::raw::create_indexer(self.base.client(), permit, body, deadline).await
+	}
+
+	/// The releases a search of Radarr offers for what `query` names, such as `episodeId`,
+	/// `seriesId` with `seasonNumber`, or `movieId`. Never cached: Radarr searches the indexers
+	/// for each call.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn releases_raw(
+		&self,
+		query: &[(&str, String)],
+		deadline: Instant,
+	) -> Result<Vec<Value>, Error> {
+		arr::raw::releases(self.base.client(), query, deadline).await
+	}
+
+	/// Grabs the release `guid` that the indexer `indexer_id` offered. The permit is aimed at the
+	/// guid.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] for an empty guid or a permit for another release, before anything is
+	/// sent; any [`Error`] of the request.
+	pub async fn grab_release(
+		&self,
+		permit: &WritePermit,
+		guid: &str,
+		indexer_id: i64,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		arr::raw::grab_release(self.base.client(), permit, guid, indexer_id, deadline).await
+	}
+
+	/// Adds a webhook called `name` that posts to `url`. The permit is aimed at the name.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] for an empty name or a permit for another one, before anything is sent;
+	/// any [`Error`] of the request.
+	pub async fn register_webhook(
+		&self,
+		permit: &WritePermit,
+		name: &str,
+		url: &str,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		arr::raw::register_webhook(self.base.client(), permit, name, url, deadline).await
+	}
+
+	/// Puts the movie `movie_id` on the quality profile `profile_id`. The movie is read and sent
+	/// back with that one field changed; a permit that does not cover the movie sends neither.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] for a permit for another movie, before anything is sent; any [`Error`]
+	/// of the requests.
+	pub async fn set_movie_profile(
+		&self,
+		permit: &WritePermit,
+		movie_id: i64,
+		profile_id: i64,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		arr::raw::set_profile(
+			self.base.client(),
+			permit,
+			(target::MOVIE, movie_id),
+			&format!("/api/v3/movie/{movie_id}"),
+			profile_id,
+			deadline,
+		)
+		.await
 	}
 }
 

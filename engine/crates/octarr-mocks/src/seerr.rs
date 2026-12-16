@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -353,6 +353,7 @@ pub async fn start_on(listen: SocketAddr, state: SeerrState) -> io::Result<MockS
 		.route("/api/v1/status", get(status))
 		.route("/api/v1/settings/sonarr", get(sonarr_servers))
 		.route("/api/v1/settings/radarr", get(radarr_servers))
+		.route("/api/v1/settings/{kind}/{id}", put(set_server))
 		.route("/api/v1/request", get(requests))
 		.route("/api/v1/issue", get(issues))
 		.route("/api/v1/movie/{id}", get(movie))
@@ -704,4 +705,28 @@ fn details(state: &SeerrState, media_type: &str, tmdb_id: i64, fault: &Injected)
 	}
 
 	answer(details, fault)
+}
+
+/// Replaces one server's settings, as Seerr's settings page does.
+async fn set_server(
+	State(state): Shared,
+	Path((kind, id)): Path<(String, i64)>,
+	Json(body): Json<Value>,
+) -> Response {
+	let mut state = lock(&state);
+	let servers = match kind.as_str() {
+		"sonarr" => &mut state.sonarr_servers,
+		"radarr" => &mut state.radarr_servers,
+		_ => return StatusCode::NOT_FOUND.into_response(),
+	};
+	if body["id"] != json!(id) {
+		return StatusCode::BAD_REQUEST.into_response();
+	}
+	match servers.iter_mut().find(|server| server["id"] == json!(id)) {
+		Some(server) => {
+			*server = body.clone();
+			Json(body).into_response()
+		}
+		None => StatusCode::NOT_FOUND.into_response(),
+	}
 }

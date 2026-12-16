@@ -16,7 +16,8 @@
 //!   Seerr keeps their answers for an hour.
 //! - `/movie/{id}` and `/tv/{id}` ask TMDB for the title, and Seerr keeps that too.
 //!
-//! The tentacle only reads: it has no method that takes a `WritePermit`.
+//! One write changes a server's defaults. It takes a `WritePermit` aimed at that one server, reads
+//! the server's settings first and sends them back with only the named fields changed.
 //!
 //! `/status` is the one route here that Seerr answers without a key, so a probe does not show a
 //! key Seerr refuses. The first other read does, and the breaker opens on it.
@@ -28,13 +29,18 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
+use octarr_core::actions::WritePermit;
 use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 
 use crate::cache::Cache;
 use crate::contract::{Contract, Drift, VersionRange};
 use crate::health::{Base, Health, Kind, Tentacle, TentacleId};
-use crate::http::{Client, Connector, Credential, Error, Request as HttpRequest, Secret, Settings};
+use crate::http::{
+	Client, Connector, Credential, Error, Method, Request as HttpRequest, Secret, Settings,
+};
 use crate::paging::{self, Page, Paged, Walk};
+use crate::settings_write::{may_spend, operation, spend, target};
 use crate::{BoxFuture, Instant};
 
 pub use models::{
@@ -43,6 +49,26 @@ pub use models::{
 };
 
 use models::{Details, PageEnvelope};
+
+/// The kind of server Seerr sends requests to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ServerKind {
+	/// A Sonarr.
+	Sonarr,
+	/// A Radarr.
+	Radarr,
+}
+
+impl ServerKind {
+	/// The name Seerr's settings routes use for it.
+	#[must_use]
+	pub const fn as_str(self) -> &'static str {
+		match self {
+			Self::Sonarr => "sonarr",
+			Self::Radarr => "radarr",
+		}
+	}
+}
 
 /// The versions of Seerr that serve the API this tentacle was written for. Seerr began at 3.0:
 /// the versions before it are Overseerr's and Jellyseerr's.
@@ -245,6 +271,86 @@ impl Seerr {
 	/// Any [`Error`] of the request.
 	pub async fn tv(&self, tmdb_id: i64, deadline: Instant) -> Result<Option<Media>, Error> {
 		self.media(format!("/api/v1/tv/{tmdb_id}"), deadline).await
+	}
+
+	/// Every server of `arr` as Seerr writes it, with every field it keeps. Never cached: a write
+	/// sends one of them back.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the request.
+	pub async fn server_settings_raw(
+		&self,
+		arr: ServerKind,
+		deadline: Instant,
+	) -> Result<Vec<Value>, Error> {
+		let path = format!("/api/v1/settings/{}", arr.as_str());
+
+		self.base
+			.client()
+			.json(HttpRequest::get(path), deadline)
+			.await
+	}
+
+	/// Sets the fields `changes` names, such as `activeProfileId` or `activeDirectory`, on the
+	/// server `server_id` of `arr`. The server's settings are read and sent back whole with only
+	/// those fields changed; a permit that does not cover the server sends neither.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`] for a permit for another server, an empty change or one that names the
+	/// server's id, before anything is sent; [`Error::Status`] with 404 when Seerr has no such
+	/// server; any [`Error`] of the requests.
+	pub async fn set_server_defaults(
+		&self,
+		permit: &WritePermit,
+		arr: ServerKind,
+		server_id: i64,
+		changes: &Map<String, Value>,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let client = self.base.client();
+		let named = format!("{}:{server_id}", arr.as_str());
+		let aimed = (target::SERVER, named.as_str());
+
+		if changes.is_empty() || changes.contains_key("id") {
+			return Err(Error::Invalid(
+				"a change of a server's defaults names fields other than its id",
+			));
+		}
+		may_spend(permit, operation::SET_SERVER_DEFAULTS, client, aimed)?;
+
+		let servers = self.server_settings_raw(arr, deadline).await?;
+		let Some(mut server) = servers
+			.into_iter()
+			.find(|server| server.get("id").and_then(Value::as_i64) == Some(server_id))
+		else {
+			return Err(Error::Status {
+				code: 404,
+				body: "no such server".to_owned(),
+			});
+		};
+		let Some(fields) = server.as_object_mut() else {
+			return Err(Error::Invalid("a server's settings are not an object"));
+		};
+		for (key, value) in changes {
+			fields.insert(key.clone(), value.clone());
+		}
+
+		let spend = spend(permit, operation::SET_SERVER_DEFAULTS, client, aimed)?;
+		let request = HttpRequest::write(
+			spend,
+			Method::PUT,
+			format!("/api/v1/settings/{}/{server_id}", arr.as_str()),
+		)
+		.json(&server);
+		let sent = client.send(request, deadline).await.map(drop);
+
+		// Whatever the answer, the server may have changed: the cached lists are read again
+		self.sonarr_servers.invalidate(&());
+		self.radarr_servers.invalidate(&());
+
+		sent
 	}
 
 	async fn media(&self, path: String, deadline: Instant) -> Result<Option<Media>, Error> {

@@ -52,7 +52,7 @@ export const HEALER = {
 }
 
 /** One `[[apps]]` table of a config file, its key named by `variable`. */
-function declared(kind: string, url: string, variable: string): string {
+export function declared(kind: string, url: string, variable: string): string {
 	return `[[apps]]\nkind = "${kind}"\nname = "${kind}"\nurl = "${url}"\nkey_env = "${variable}"\n`
 }
 
@@ -160,7 +160,7 @@ export const DOWNLOADS = {
 }
 
 /** A Transmission's `[[apps]]` table, its password named by `TRANSMISSION_PASSWORD`. */
-function transmissionApp(name: string, url: string): string {
+export function transmissionApp(name: string, url: string): string {
 	return `[[apps]]\nkind = "transmission"\nname = "${name}"\nurl = "${url}"\nusername = "${DOWNLOADS.user}"\npassword_env = "TRANSMISSION_PASSWORD"\n`
 }
 
@@ -219,51 +219,6 @@ if (DOWNLOADS.dir === '') {
 			).replace('name = "qbittorrent"', 'name = "torrents"'),
 			transmissionApp('daemon', `http://127.0.0.1:${ports.transmission}`),
 			transmissionApp('spare', `http://127.0.0.1:${ports.spare}`),
-		].join('\n'),
-	)
-}
-
-/**
- * What the downloads actions spec's engine reads its clients from: a mock qBittorrent and a mock
- * Transmission of its own, so what it pauses, moves and removes is never what the downloads spec
- * counts.
- */
-export const DOWNLOAD_ACTIONS = {
-	dir: env.E2E_DOWNLOAD_ACTIONS_DIR ?? '',
-	keys: {
-		QBITTORRENT_API_KEY: 'e2e-actions-qbittorrent-key-4b8d',
-		TRANSMISSION_PASSWORD: 'e2e-actions-transmission-password-6e2c',
-	},
-	user: 'octarr',
-	ports: { qbittorrent: Number(port) + 58, transmission: Number(port) + 59 },
-}
-
-if (DOWNLOAD_ACTIONS.dir === '') {
-	DOWNLOAD_ACTIONS.dir = mkdtempSync(join(tmpdir(), 'octarr-e2e-download-actions-'))
-	env.E2E_DOWNLOAD_ACTIONS_DIR = DOWNLOAD_ACTIONS.dir
-
-	const { ports, keys, user } = DOWNLOAD_ACTIONS
-
-	const mocks = {
-		qbittorrent: { listen: `127.0.0.1:${ports.qbittorrent}`, apiKey: keys.QBITTORRENT_API_KEY },
-		transmission: {
-			listen: `127.0.0.1:${ports.transmission}`,
-			username: user,
-			password: keys.TRANSMISSION_PASSWORD,
-		},
-	}
-
-	mkdirSync(join(DOWNLOAD_ACTIONS.dir, 'config'))
-	writeFileSync(join(DOWNLOAD_ACTIONS.dir, 'mocks.json'), JSON.stringify(mocks))
-	writeFileSync(
-		join(DOWNLOAD_ACTIONS.dir, 'config', 'torrents.toml'),
-		[
-			declared(
-				'qbittorrent',
-				`http://127.0.0.1:${ports.qbittorrent}`,
-				'QBITTORRENT_API_KEY',
-			).replace('name = "qbittorrent"', 'name = "torrents"'),
-			transmissionApp('daemon', `http://127.0.0.1:${ports.transmission}`),
 		].join('\n'),
 	)
 }

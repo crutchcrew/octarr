@@ -176,3 +176,215 @@ where
 
 	paging::collect(walk, id, fetch).await
 }
+
+/// What every settings read and write of Sonarr and Radarr shares. The records stay JSON values
+/// as the app wrote them: a write sends back what was read with only the one change in it, so a
+/// field this crate does not model is never lost.
+pub(crate) mod raw {
+	use octarr_core::actions::WritePermit;
+	use serde_json::{Value, json};
+
+	use crate::Instant;
+	use crate::http::{Client, Error, Method, Request};
+	use crate::settings_write::{ConfigSection, may_spend, operation, spend, target};
+
+	/// A list the app returns whole, as JSON values. Never cached.
+	pub(crate) async fn list(
+		client: &Client,
+		path: &str,
+		deadline: Instant,
+	) -> Result<Vec<Value>, Error> {
+		client.json(Request::get(path), deadline).await
+	}
+
+	/// One record, as a JSON value. Never cached.
+	pub(crate) async fn one(
+		client: &Client,
+		path: &str,
+		deadline: Instant,
+	) -> Result<Value, Error> {
+		client.json(Request::get(path), deadline).await
+	}
+
+	/// The app's integer id of `record`.
+	fn id_of(record: &Value) -> Option<i64> {
+		record.get("id").and_then(Value::as_i64)
+	}
+
+	/// Replaces the config `section` with `body`, which names the section's id.
+	pub(crate) async fn set_config(
+		client: &Client,
+		permit: &WritePermit,
+		section: ConfigSection,
+		body: &Value,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let id = id_of(body).ok_or(Error::Invalid("a config section has an integer id"))?;
+		let spend = spend(
+			permit,
+			operation::SET_CONFIG,
+			client,
+			(target::CONFIG, section.as_str()),
+		)?;
+		let request = Request::write(
+			spend,
+			Method::PUT,
+			format!("/api/v3/config/{}/{id}", section.as_str()),
+		)
+		.json(body);
+
+		client.send(request, deadline).await.map(drop)
+	}
+
+	/// Replaces indexer `id` with `body`.
+	pub(crate) async fn update_indexer(
+		client: &Client,
+		permit: &WritePermit,
+		id: i64,
+		body: &Value,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		if id_of(body) != Some(id) {
+			return Err(Error::Invalid("the indexer's body names another indexer"));
+		}
+		let spend = spend(
+			permit,
+			operation::UPDATE_INDEXER,
+			client,
+			(target::INDEXER, &id.to_string()),
+		)?;
+		let request =
+			Request::write(spend, Method::PUT, format!("/api/v3/indexer/{id}")).json(body);
+
+		client.send(request, deadline).await.map(drop)
+	}
+
+	/// Adds the indexer `body` describes, less any id it carries, and returns the id the app
+	/// gave it.
+	pub(crate) async fn create_indexer(
+		client: &Client,
+		permit: &WritePermit,
+		body: &Value,
+		deadline: Instant,
+	) -> Result<Option<i64>, Error> {
+		let name = body
+			.get("name")
+			.and_then(Value::as_str)
+			.filter(|name| !name.is_empty())
+			.ok_or(Error::Invalid("an indexer to create has a name"))?;
+		let spend = spend(
+			permit,
+			operation::CREATE_INDEXER,
+			client,
+			(target::INDEXER, name),
+		)?;
+		let mut body = body.clone();
+		if let Some(fields) = body.as_object_mut() {
+			// The app gives the new indexer its own id
+			fields.remove("id");
+		}
+		let request = Request::write(spend, Method::POST, "/api/v3/indexer").json(&body);
+		let created: Value = client.json(request, deadline).await?;
+
+		Ok(id_of(&created))
+	}
+
+	/// Puts the record at `path`, a series or a movie of `kind` with `id`, on profile
+	/// `profile_id`: it is read, changed in that one field and sent back.
+	pub(crate) async fn set_profile(
+		client: &Client,
+		permit: &WritePermit,
+		(kind, id): (&str, i64),
+		path: &str,
+		profile_id: i64,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let named = id.to_string();
+		may_spend(permit, operation::MOVE_TO_PROFILE, client, (kind, &named))?;
+		let mut record = one(client, path, deadline).await?;
+		if id_of(&record) != Some(id) {
+			return Err(Error::Invalid("the app answered with another record"));
+		}
+		let Some(fields) = record.as_object_mut() else {
+			return Err(Error::Invalid("the record is not an object"));
+		};
+		fields.insert("qualityProfileId".to_owned(), json!(profile_id));
+		let spend = spend(permit, operation::MOVE_TO_PROFILE, client, (kind, &named))?;
+		let request = Request::write(spend, Method::PUT, path).json(&record);
+
+		client.send(request, deadline).await.map(drop)
+	}
+
+	/// The releases a search of the app offers for what `query` names. Never cached.
+	pub(crate) async fn releases(
+		client: &Client,
+		query: &[(&str, String)],
+		deadline: Instant,
+	) -> Result<Vec<Value>, Error> {
+		let mut request = Request::get("/api/v3/release");
+		for (name, value) in query {
+			request = request.query(name, value);
+		}
+
+		client.json(request, deadline).await
+	}
+
+	/// Grabs the release `guid` that the indexer `indexer_id` offered.
+	pub(crate) async fn grab_release(
+		client: &Client,
+		permit: &WritePermit,
+		guid: &str,
+		indexer_id: i64,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		if guid.is_empty() {
+			return Err(Error::Invalid("a release to grab has a guid"));
+		}
+		let spend = spend(
+			permit,
+			operation::GRAB_RELEASE,
+			client,
+			(target::RELEASE, guid),
+		)?;
+		let body = json!({ "guid": guid, "indexerId": indexer_id });
+		let request = Request::write(spend, Method::POST, "/api/v3/release").json(&body);
+
+		client.send(request, deadline).await.map(drop)
+	}
+
+	/// Adds a webhook called `name` that posts to `url` on a grab, an import, an upgrade and a
+	/// health issue.
+	pub(crate) async fn register_webhook(
+		client: &Client,
+		permit: &WritePermit,
+		name: &str,
+		url: &str,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		if name.is_empty() {
+			return Err(Error::Invalid("a webhook has a name"));
+		}
+		let spend = spend(
+			permit,
+			operation::REGISTER_WEBHOOK,
+			client,
+			(target::WEBHOOK, name),
+		)?;
+		let body = json!({
+			"name": name,
+			"implementation": "Webhook",
+			"configContract": "WebhookSettings",
+			"onGrab": true,
+			"onDownload": true,
+			"onUpgrade": true,
+			"onHealthIssue": true,
+			"fields": [
+				{ "name": "url", "value": url },
+				{ "name": "method", "value": 1 },
+			],
+		});
+		let request = Request::write(spend, Method::POST, "/api/v3/notification").json(&body);
+
+		client.send(request, deadline).await.map(drop)
+	}
+}

@@ -1,0 +1,224 @@
+---
+import { Alert } from '@octarr/ui/alert'
+import { Badge, type BadgeVariant } from '@octarr/ui/badge'
+import { Button } from '@octarr/ui/button'
+import { Card } from '@octarr/ui/card'
+import { EmptyState } from '@octarr/ui/empty-state'
+import {
+	Table,
+	TableBody,
+	TableCaption,
+	TableCell,
+	TableHead,
+	TableHeader,
+	TableRow,
+} from '@octarr/ui/table'
+import { Time } from '@octarr/ui/time'
+
+import App from '#/layouts/app.astro'
+import { epoch } from '#/lib/desired'
+import { signedOut } from '#/lib/fragment'
+import { spoken } from '#/lib/healer'
+import { engineApi } from '#/server/engine/client'
+
+import HealerNav from '#/components/healer-nav.astro'
+
+// The desired state as octarr last loaded it, and how the apps stand against it. The document is
+// a file on the server; this page only reads it, so what it asserts is changed there.
+const api = engineApi()
+
+const admin = Astro.locals.user?.role === 'admin'
+
+let error: string | null = null
+
+if (Astro.request.method === 'POST') {
+	const outcome = await api.healerCheck(Astro.request)
+
+	if (outcome.ok) {
+		// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+		return Astro.redirect('/healer/settings?done=checking', 303)
+	}
+
+	error = outcome.message
+	Astro.response.status = outcome.status
+}
+
+const [desired, runtime] = await Promise.all([
+	api.healerDesired(Astro.request),
+	api.healerRuntime(Astro.request),
+])
+
+if ([desired, runtime].some((answer) => !answer.ok && answer.status === 401)) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return signedOut(Astro.request)
+}
+
+// A service that went off since the engine let the request through sends the page to Apps
+if (!desired.ok && desired.status === 404) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return Astro.redirect('/apps?service=healer', 303)
+}
+
+const checking = Astro.url.searchParams.get('done') === 'checking'
+
+const remedies = new Map<string, BadgeVariant>([
+	['enforce', 'accent'],
+	['escalate', 'warning'],
+	['recommend', 'neutral'],
+])
+
+const open = runtime.ok
+	? runtime.data.incidents.filter((incident) => incident.resolvedAt === null)
+	: []
+---
+
+<App title="Settings · Healer">
+	<h1 class="text-2xl font-semibold tracking-tight">Healer</h1>
+	<HealerNav here="settings" />
+	{error !== null && (
+		<Alert variant="destructive" title="That didn't go through">
+			{error}
+		</Alert>
+	)}
+	{checking && error === null && (
+		<Alert variant="success">
+			A check of the apps started. Its result shows here once it ends.
+		</Alert>
+	)}
+	{admin && (
+		<form method="post">
+			<Button type="submit" variant="outline" size="sm">
+				Check now
+			</Button>
+		</form>
+	)}
+	{!desired.ok ? (
+		<Alert variant="destructive" title="The desired state couldn't be read">
+			{desired.message}
+		</Alert>
+	) : !desired.data.configured ? (
+		<EmptyState
+			title="No desired state"
+			description="Point OCTARR_HEALER_DESIRED at a TOML file and octarr compares the apps with it on every check."
+		/>
+	) : (
+		<Card class="flex flex-col gap-3" data-desired>
+			<div class="flex flex-wrap items-center gap-2">
+				<h2 class="text-base font-medium">Desired state</h2>
+				{desired.data.hashShort !== null && (
+					<code class="rounded bg-muted px-1.5 py-0.5 text-xs" data-hash={desired.data.hash}>
+						{desired.data.hashShort}
+					</code>
+				)}
+				{desired.data.loadedAt !== null && (
+					<span class="text-sm text-muted-foreground">
+						loaded <Time datetime={epoch(desired.data.loadedAt)} />
+					</span>
+				)}
+			</div>
+			{desired.data.error !== null && (
+				<Alert variant="destructive" title="The document couldn't be used">
+					{desired.data.error}
+				</Alert>
+			)}
+			<pre class="max-h-96 overflow-auto rounded-md bg-muted p-3 text-xs" data-assertions>
+				{JSON.stringify(desired.data.assertions, null, 2)}
+			</pre>
+		</Card>
+	)}
+	{desired.ok && desired.data.drift.length > 0 && (
+		<Table label="Drift" data-drift>
+			<TableCaption>
+				Where the apps differ from the desired state, as of the last check.
+			</TableCaption>
+			<TableHeader>
+				<TableRow>
+					<TableHead>Where</TableHead>
+					<TableHead>Difference</TableHead>
+					<TableHead>What happens</TableHead>
+				</TableRow>
+			</TableHeader>
+			<TableBody>
+				{desired.data.drift.map((row) => (
+					<TableRow>
+						<TableCell>
+							{row.subject} · {row.key}
+						</TableCell>
+						<TableCell class="font-mono text-xs">{row.diff}</TableCell>
+						<TableCell>
+							<Badge variant={remedies.get(row.remedy) ?? 'neutral'}>{spoken(row.remedy)}</Badge>{' '}
+							{row.detail}
+						</TableCell>
+					</TableRow>
+				))}
+			</TableBody>
+		</Table>
+	)}
+	{!runtime.ok ? (
+		<Alert variant="destructive" title="The checks couldn't be read">
+			{runtime.message}
+		</Alert>
+	) : (
+		<>
+			{runtime.data.paused.length > 0 && (
+				<Alert variant="warning" title="Nothing is written to these apps">
+					{runtime.data.paused.join(', ')}: their answers are no longer what octarr expects, so it
+					waits until they are again.
+				</Alert>
+			)}
+			<section class="flex flex-col gap-2" data-incidents>
+				<h2 class="text-base font-medium">Open incidents</h2>
+				{open.length === 0 ? (
+					<p class="text-sm text-muted-foreground">None.</p>
+				) : (
+					<ul class="flex flex-col gap-2">
+						{open.map((incident) => (
+							<li>
+								<Card class="flex flex-col gap-1" data-incident={incident.key}>
+									<span class="font-medium">{incident.summary}</span>
+									<span class="text-sm text-muted-foreground">{incident.detail}</span>
+									<span class="text-xs text-muted-foreground">
+										{incident.cause} · since <Time datetime={epoch(incident.openedAt)} />, seen{' '}
+										{incident.seen} {incident.seen === 1 ? 'time' : 'times'}
+									</span>
+								</Card>
+							</li>
+						))}
+					</ul>
+				)}
+			</section>
+			{runtime.data.contracts.length > 0 && (
+				<Table label="App contracts" data-contracts>
+					<TableCaption>Each app's version, and whether it still answers as expected.</TableCaption>
+					<TableHeader>
+						<TableRow>
+							<TableHead>App</TableHead>
+							<TableHead>Version</TableHead>
+							<TableHead>Contract</TableHead>
+							<TableHead>Checked</TableHead>
+						</TableRow>
+					</TableHeader>
+					<TableBody>
+						{runtime.data.contracts.map((contract) => (
+							<TableRow>
+								<TableCell>{contract.app}</TableCell>
+								<TableCell>{contract.version}</TableCell>
+								<TableCell>
+									<Badge variant={contract.status === 'ok' ? 'success' : 'warning'}>
+										{contract.status === 'ok' ? 'As expected' : 'Drifted'}
+									</Badge>
+									{contract.drift.length > 0 && (
+										<span class="text-sm"> {contract.drift.join('; ')}</span>
+									)}
+								</TableCell>
+								<TableCell>
+									<Time datetime={epoch(contract.checkedAt)} />
+								</TableCell>
+							</TableRow>
+						))}
+					</TableBody>
+				</Table>
+			)}
+		</>
+	)}
+</App>

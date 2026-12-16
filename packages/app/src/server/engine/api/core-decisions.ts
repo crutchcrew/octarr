@@ -90,6 +90,14 @@ export interface DecisionView {
 	incidentKey: string | null
 	createdAt: number
 	answeredAt: number | null
+	/**
+	 * Whether an answer that runs the action has not put it in the ledger yet.
+	 */
+	running: boolean
+	/**
+	 * The decision that asked again because this one's approval no longer held when it ran.
+	 */
+	replacedBy: string | null
 }
 
 /**
