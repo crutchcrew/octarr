@@ -41,16 +41,6 @@ impl ServiceActions {
 		self.kernel.register(self.id, name, playbook)
 	}
 
-	/// Gives the service's playbook `name` its own mode, observe, unless the owner set one. See
-	/// [`Kernel::observe_until_enabled`].
-	///
-	/// # Errors
-	///
-	/// As [`Kernel::observe_until_enabled`].
-	pub async fn observe_until_enabled(&self, name: &str) -> Result<bool, ActionError> {
-		self.kernel.observe_until_enabled(self.id, name).await
-	}
-
 	/// The kernel's ledger row `id`, for a service that reads back how its own action went.
 	///
 	/// # Errors
@@ -76,23 +66,6 @@ impl ServiceActions {
 			return Err(ActionError::NotFound);
 		}
 		Ok(view)
-	}
-
-	/// The service's own actions that landed, newest first, at most `limit`: what a service that
-	/// compares two reads of an app sets aside as its own doing.
-	///
-	/// # Errors
-	///
-	/// When the database can't be read.
-	pub async fn succeeded(&self, limit: u32) -> Result<Vec<super::ActionView>, ActionError> {
-		self.kernel
-			.list(super::Filter {
-				service: Some(self.id.to_owned()),
-				class: None,
-				status: Some(super::Status::Succeeded),
-				limit: Some(limit),
-			})
-			.await
 	}
 
 	/// Proposes an action of one of the service's playbooks. See [`Kernel::propose`].
@@ -151,16 +124,23 @@ impl ServiceActions {
 		self.kernel.check_each(self.id, items, actor).await
 	}
 
-	/// The ledger's rows of `service`, newest first, at most `limit`: a service reads what
-	/// another did to the apps they share, so it doesn't take that for a change from outside.
+	/// The ledger's rows of `service`, of `status` when given, newest first, at most `limit`: a
+	/// service reads what it or another did to the apps they share, so it doesn't take that for a
+	/// change from outside.
 	///
 	/// # Errors
 	///
 	/// When the database can't be read.
-	pub async fn ledger(&self, service: &str, limit: u32) -> Result<Vec<ActionView>, ActionError> {
+	pub async fn ledger(
+		&self,
+		service: &str,
+		status: Option<Status>,
+		limit: u32,
+	) -> Result<Vec<ActionView>, ActionError> {
 		self.kernel
 			.list(Filter {
 				service: Some(service.to_owned()),
+				status,
 				limit: Some(limit),
 				..Filter::default()
 			})
@@ -189,22 +169,6 @@ impl ServiceActions {
 		self.kernel
 			.answer_for(self.id, decision, answer, answerer)
 			.await
-	}
-
-	/// Where one of the service's actions stands now: a read-back the sweep settled later shows
-	/// here.
-	///
-	/// # Errors
-	///
-	/// [`ActionError::NotFound`], for another service's action too.
-	pub async fn status(&self, action: &str) -> Result<Status, ActionError> {
-		let view = self.kernel.action(action).await?;
-
-		if view.service == self.id {
-			Ok(view.status)
-		} else {
-			Err(ActionError::NotFound)
-		}
 	}
 
 	/// The mode one of the service's playbooks follows now. See [`Kernel::effective_mode`].

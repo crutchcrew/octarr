@@ -454,7 +454,7 @@ impl Scratch {
 			.unwrap_or_default()
 			.as_nanos();
 		let path = std::env::temp_dir().join(format!(
-			"octarr-healer-m3-{}-{name}-{stamp}",
+			"octarr-healer-repair-{}-{name}-{stamp}",
 			std::process::id()
 		));
 		std::fs::create_dir_all(&path)?;

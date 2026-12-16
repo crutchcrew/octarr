@@ -85,7 +85,11 @@ async fn own_writes(pass: &Pass<'_>) -> Result<Vec<OwnWrite>, String> {
 	let mut writes = Vec::new();
 	for view in pass
 		.actions
-		.succeeded(OWN_WRITES_READ)
+		.ledger(
+			pass.actions.service(),
+			Some(octarr_core::actions::Status::Succeeded),
+			OWN_WRITES_READ,
+		)
 		.await
 		.map_err(|error| error.to_string())?
 	{

@@ -2,10 +2,10 @@
 //! flags, and what it leaves alone.
 
 use super::*;
-use crate::playbooks::m3::detect::{self, Done, Strikes};
+use crate::playbooks::repair::detect::{self, Done, Strikes};
 use octarr_core::config::Env;
 
-use crate::playbooks::m3::world::{PROTECTED, Rules};
+use crate::playbooks::repair::world::{PROTECTED, Rules};
 use crate::service::{self, Shared};
 use crate::settings::{self, Settings};
 
@@ -777,10 +777,10 @@ async fn a_move_down_that_leaves_the_transfer_in_place_is_not_taken_for_one() ->
 		spec: catalogue::QUEUE_ORDER,
 		proposal: octarr_core::actions::Proposal::new(
 			catalogue::QUEUE_ORDER.name,
-			crate::playbooks::m3::handlers::transfer_target("ai02"),
+			crate::playbooks::repair::handlers::transfer_target("ai02"),
 			"Move down",
 		)
-		.params(crate::playbooks::m3::handlers::move_params(
+		.params(crate::playbooks::repair::handlers::move_params(
 			CLIENT,
 			"ai02",
 			QueueMove::Down,
@@ -823,10 +823,10 @@ async fn a_move_is_read_back_from_one_listing_even_as_the_queue_shrinks() -> Tes
 		spec: catalogue::QUEUE_ORDER,
 		proposal: octarr_core::actions::Proposal::new(
 			catalogue::QUEUE_ORDER.name,
-			crate::playbooks::m3::handlers::transfer_target("ak02"),
+			crate::playbooks::repair::handlers::transfer_target("ak02"),
 			"Move down",
 		)
-		.params(crate::playbooks::m3::handlers::move_params(
+		.params(crate::playbooks::repair::handlers::move_params(
 			CLIENT,
 			"ak02",
 			QueueMove::Down,
@@ -918,7 +918,7 @@ async fn a_stuck_row_that_blocks_every_grab_leaves_with_its_release_blocked() ->
 		vec![blocking],
 		vec![transfer("ca01", TransferState::Stalled, 10)],
 	);
-	world.items = vec![crate::playbooks::m3::world::ItemView {
+	world.items = vec![crate::playbooks::repair::world::ItemView {
 		app: SONARR.to_owned(),
 		key: crate::state::ItemKey::Episode {
 			series: 5,

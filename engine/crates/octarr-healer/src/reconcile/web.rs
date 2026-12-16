@@ -26,7 +26,7 @@ use super::follow::{Followed, follow};
 use super::store::{self, ChangeRow, ContractRow, DriftRow, RuntimeIncident};
 use super::tentacles::TentacleFleet;
 use super::write::{CLIENT_ACTIVE_LIMIT, CLIENT_ALT_SPEEDS, CLIENT_SPEED_LIMITS, FleetWrite};
-use crate::playbooks::m5::web::AskAnswer;
+use crate::playbooks::releases::web::AskAnswer;
 
 /// How many outside changes the log shows.
 const CHANGES_SHOWN: u32 = 200;
@@ -585,7 +585,7 @@ pub(crate) fn routes(context: &Context, runtime: &Arc<Runtime>) -> Router {
 				async move { check_now(&context) }
 			}),
 		)
-		.merge(crate::playbooks::m5::web::routes(context))
+		.merge(crate::playbooks::releases::web::routes(context))
 }
 
 /// Asks for a runtime pass now rather than at its next turn.

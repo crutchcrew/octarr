@@ -22,7 +22,7 @@ use octarr_core::apps::Kind;
 use crate::diagnose::Incident;
 use crate::observe::model::{AppHealth, Library, LibraryApp, QueueRead, Reach};
 use crate::observe::pass::{ItemMemory, Memory, PassOutcome, RowMemory, TransferMemory};
-use crate::playbooks::m3::heal::{Carried, Holds};
+use crate::playbooks::repair::heal::{Carried, Holds};
 use crate::state::{ItemKey, ItemState};
 
 /// Passes kept on record.

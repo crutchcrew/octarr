@@ -12,8 +12,8 @@ use octarr_tentacles::qbittorrent::{self, QBittorrent};
 use octarr_tentacles::radarr::{self, Radarr};
 
 use super::*;
-use crate::playbooks::m3::pipeline::Live;
-use crate::playbooks::m3::world::PROTECTED;
+use crate::playbooks::repair::pipeline::Live;
+use crate::playbooks::repair::world::PROTECTED;
 
 const KEY: &str = "healer-live-key";
 const FILMS: &str = "films";

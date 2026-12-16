@@ -278,18 +278,8 @@ impl ArrClient {
 		deadline: Instant,
 	) -> Result<(), Error> {
 		match self {
-			Self::Sonarr(named) => {
-				named
-					.client
-					.grab_release(permit, guid, indexer_id, deadline)
-					.await
-			}
-			Self::Radarr(named) => {
-				named
-					.client
-					.grab_release(permit, guid, indexer_id, deadline)
-					.await
-			}
+			Self::Sonarr(named) => named.client.grab(permit, indexer_id, guid, deadline).await,
+			Self::Radarr(named) => named.client.grab(permit, indexer_id, guid, deadline).await,
 		}
 	}
 

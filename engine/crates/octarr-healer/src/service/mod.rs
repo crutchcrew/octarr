@@ -166,7 +166,7 @@ pub struct Shared {
 	/// The last pass's world, for the playbooks, and what they keep between passes.
 	heal: Mutex<heal::Slot>,
 	/// The newest world, for the agent's requests.
-	latest: crate::playbooks::m3::proposals::Latest,
+	latest: crate::playbooks::repair::proposals::Latest,
 }
 
 /// The pacer of the queue and client reads: [`crate::service::reconcile::QUEUE_REQUESTS_PER_MINUTE`]
@@ -290,7 +290,7 @@ impl Shared {
 
 	/// Hands the playbooks the world a pass saw. One they have not taken yet is replaced: they
 	/// act on the newest only, and on each at most once.
-	pub(crate) fn offer(&self, world: crate::playbooks::m3::world::World) {
+	pub(crate) fn offer(&self, world: crate::playbooks::repair::world::World) {
 		// The owner's coverage choices are part of the world before anything acts on it
 		let world = world.covered_as(&self.settings.coverage);
 		*self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(world.clone());
@@ -482,7 +482,7 @@ async fn beat(db: ServiceDatabase, beats: Counter<0>, now: i64) -> Result<(), Jo
 
 /// One pass of the import playbooks over the arrs' stuck downloads.
 async fn import_pass(context: Context, shared: Arc<Shared>) -> Result<(), JobError> {
-	use crate::playbooks::m4::{enrich, live, reviews::DbReviews};
+	use crate::playbooks::imports::{enrich, live, reviews::DbReviews};
 
 	let reviews = DbReviews(context.db().clone());
 	let arrs = Arc::new(live::ContextArrs(
@@ -540,17 +540,19 @@ impl Service for Healer {
 		context
 			.verdicts()
 			.provide(ID, HealerVerdicts::new(context.clone()));
-		let import = crate::playbooks::m4::live::mount(context, &self.shared.settings)?;
+		let import = crate::playbooks::imports::live::mount(context, &self.shared.settings)?;
 		let router = crate::web::routes(context, &self.shared)
 			.merge(crate::explain::routes(context))
 			.merge(crate::reconcile::web::routes(context, &self.shared.runtime))
 			.merge(followup::web::routes(context))
 			.merge(import.router);
 		let context = context.clone();
-		let router = router.merge(crate::playbooks::m3::proposals::routes(
-			&crate::playbooks::m3::proposals::Desk {
+		let router = router.merge(crate::playbooks::repair::proposals::routes(
+			&crate::playbooks::repair::proposals::Desk {
 				actions: context.actions().clone(),
-				pipeline: Arc::new(crate::playbooks::m3::pipeline::Live::new(context.clone())),
+				pipeline: Arc::new(crate::playbooks::repair::pipeline::Live::new(
+					context.clone(),
+				)),
 				latest: Arc::clone(&self.shared.latest),
 			},
 		));
@@ -595,9 +597,10 @@ impl Service for Healer {
 			}
 		};
 
-		let pipeline: Arc<dyn crate::playbooks::m3::pipeline::Pipeline> =
-			Arc::new(crate::playbooks::m3::pipeline::Live::new(context.clone()));
-		crate::playbooks::m3::heal::register(context.actions(), &pipeline)
+		let pipeline: Arc<dyn crate::playbooks::repair::pipeline::Pipeline> = Arc::new(
+			crate::playbooks::repair::pipeline::Live::new(context.clone()),
+		);
+		crate::playbooks::repair::heal::register(context.actions(), &pipeline)
 			.map_err(|error| MountError(format!("the healer's playbooks: {error}")))?;
 		let heal = {
 			let context = context.clone();

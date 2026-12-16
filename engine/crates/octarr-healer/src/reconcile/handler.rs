@@ -215,19 +215,12 @@ pub(crate) fn register(
 		// that an admin asks; no one proposes these through the kernel's routes
 		let mut playbook = Playbook::new(spec.title, spec.class, handler)
 			.writes(spec.operation)
-			.service_only();
+			.service_only()
+			.starts_in(octarr_core::actions::PlaybookMode::Observe);
 		if spec.replaces {
 			playbook = playbook.replaces();
 		}
 		actions.register(spec.name, playbook)?;
-	}
-	Ok(())
-}
-
-/// Puts every playbook of the healer in observe until the owner switches it on.
-pub(crate) async fn observe_until_enabled(actions: &ServiceActions) -> Result<(), ActionError> {
-	for spec in PLAYBOOKS {
-		actions.observe_until_enabled(spec.name).await?;
 	}
 	Ok(())
 }

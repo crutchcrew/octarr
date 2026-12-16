@@ -327,8 +327,8 @@ pub async fn steps(
 	pipeline: &dyn Pipeline,
 	actions: &ServiceActions,
 ) -> Result<Vec<Step>, ActionError> {
-	let own = actions.ledger(actions.service(), LEDGER_ROWS).await?;
-	let downloads = actions.ledger("downloads", LEDGER_ROWS).await?;
+	let own = actions.ledger(actions.service(), None, LEDGER_ROWS).await?;
+	let downloads = actions.ledger("downloads", None, LEDGER_ROWS).await?;
 	let done = done_of(&own, world.now);
 	let quiet = quiet(&own, world.now);
 	let mut world = surveyed(world, pipeline).await;

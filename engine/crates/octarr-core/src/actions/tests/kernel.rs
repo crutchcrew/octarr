@@ -58,33 +58,6 @@ async fn a_playbook_in_observe_shadows_while_the_rest_acts() {
 }
 
 #[tokio::test]
-async fn a_playbook_that_starts_in_observe_shadows_until_the_owner_sets_its_mode() {
-	let rig = Rig::new().await;
-
-	let first = rig.propose("cautious", "abc").await;
-	let listed = ok(rig.kernel.settings().await)
-		.playbooks
-		.into_iter()
-		.find(|view| view.playbook == "cautious")
-		.map(|view| (view.mode, view.own));
-	ok(rig
-		.kernel
-		.set_playbook_mode(
-			SERVICE,
-			Some("cautious"),
-			Some(PlaybookMode::Auto),
-			&Actor::user("owner"),
-		)
-		.await);
-	let second = rig.propose("cautious", "def").await;
-
-	assert_eq!(first.result, OutcomeKind::Shadow);
-	assert_eq!(listed, Some((PlaybookMode::Observe, None)));
-	assert_eq!(second.result, OutcomeKind::Succeeded);
-	assert_eq!(rig.app.executed(), 1);
-}
-
-#[tokio::test]
 async fn a_service_mode_does_not_enable_a_playbook_that_starts_in_observe() {
 	let rig = Rig::new().await;
 	ok(rig
@@ -97,7 +70,7 @@ async fn a_service_mode_does_not_enable_a_playbook_that_starts_in_observe() {
 		)
 		.await);
 
-	let outcome = rig.propose("cautious", "abc").await;
+	let outcome = rig.propose("fresh", "abc").await;
 
 	assert_eq!(outcome.result, OutcomeKind::Shadow);
 	assert_eq!(rig.app.executed(), 0);
@@ -652,7 +625,7 @@ async fn the_settings_show_the_budgets_and_the_playbooks() {
 		Some((10, 1))
 	);
 	assert_eq!(settings.attempts, 3);
-	assert_eq!(settings.playbooks.len(), 15);
+	assert_eq!(settings.playbooks.len(), 14);
 	assert!(
 		settings
 			.playbooks
@@ -1597,17 +1570,17 @@ async fn a_removal_of_class_a1_waits_for_the_owner_when_its_proposer_covers_only
 async fn the_mode_a_playbook_follows_is_read_as_the_guards_judge_it() {
 	let rig = Rig::new().await;
 
-	let before = ok(rig.kernel.effective_mode(SERVICE, "cautious").await);
+	let before = ok(rig.kernel.effective_mode(SERVICE, "fresh").await);
 	ok(rig
 		.kernel
 		.set_playbook_mode(
 			SERVICE,
-			Some("cautious"),
+			Some("fresh"),
 			Some(PlaybookMode::Auto),
 			&Actor::user("owner"),
 		)
 		.await);
-	let after = ok(rig.kernel.effective_mode(SERVICE, "cautious").await);
+	let after = ok(rig.kernel.effective_mode(SERVICE, "fresh").await);
 	let unknown = err(rig.kernel.effective_mode(SERVICE, "nothing").await);
 
 	assert_eq!(before, PlaybookMode::Observe);
@@ -1626,11 +1599,15 @@ async fn a_service_reads_where_its_own_actions_stand_and_no_other() {
 	let own = super::super::ServiceActions::new(SERVICE, rig.kernel.clone());
 	let other = super::super::ServiceActions::new("other", rig.kernel.clone());
 
-	let status = ok(own.status(&id).await);
-	let elsewhere = err(other.status(&id).await);
+	let status = ok(own.state_of(None, Some(&id)).await);
+	let row = ok(own.action(&id).await);
+	let elsewhere = ok(other.state_of(None, Some(&id)).await);
+	let other_row = err(other.action(&id).await);
 
-	assert_eq!(status, super::super::Status::Succeeded);
-	assert!(matches!(elsewhere, super::super::ActionError::NotFound));
+	assert_eq!(status.as_deref(), Some("succeeded"));
+	assert_eq!(row.status, super::super::Status::Succeeded);
+	assert_eq!(elsewhere, None);
+	assert!(matches!(other_row, super::super::ActionError::NotFound));
 }
 
 #[tokio::test]

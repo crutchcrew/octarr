@@ -171,9 +171,10 @@ pub(crate) mod operation {
 		SET_ALT_SPEEDS, SET_PREFERENCES, SET_SPEED_LIMITS,
 	};
 	pub(crate) use octarr_tentacles::settings_write::operation::{
-		CREATE_INDEXER, GRAB_RELEASE, MOVE_TO_PROFILE, REGISTER_WEBHOOK, SET_CONFIG,
-		SET_LIBRARY_OPTIONS, SET_SERVER_DEFAULTS, SET_USER_CONFIGURATION, UPDATE_INDEXER,
+		CREATE_INDEXER, MOVE_TO_PROFILE, REGISTER_WEBHOOK, SET_CONFIG, SET_LIBRARY_OPTIONS,
+		SET_SERVER_DEFAULTS, SET_USER_CONFIGURATION, UPDATE_INDEXER,
 	};
+	pub(crate) use octarr_tentacles::sonarr::operation::GRAB;
 }
 
 macro_rules! playbooks {
@@ -209,10 +210,10 @@ playbooks! {
 	RESTORE_INDEXER_FIELDS = "restore-indexer-fields", "Put back an indexer changed outside octarr", A3, UPDATE_INDEXER, false;
 	RESTORE_CONFIG = "restore-config", "Put back settings changed outside octarr", A3, SET_CONFIG, false;
 	RESTORE_CLIENT = "restore-client", "Put back client preferences changed outside octarr", A3, SET_PREFERENCES, false;
-	STOPGAP_GRAB = "stopgap-grab", "Grab a stopgap while nothing the profile accepts exists", A2, GRAB_RELEASE, true;
-	FILL_NOW = "fill-now", "Fill a gap now, without the waiting period", A2, GRAB_RELEASE, true;
-	OVERRIDE_GRAB = "override-grab", "Grab a release the profile turns down", A3, GRAB_RELEASE, true;
-	PACK_GRAB = "pack-grab", "Grab a pack for the missing episodes alone", A3, GRAB_RELEASE, true;
+	STOPGAP_GRAB = "stopgap-grab", "Grab a stopgap while nothing the profile accepts exists", A2, GRAB, true;
+	FILL_NOW = "fill-now", "Fill a gap now, without the waiting period", A2, GRAB, true;
+	OVERRIDE_GRAB = "override-grab", "Grab a release the profile turns down", A3, GRAB, true;
+	PACK_GRAB = "pack-grab", "Grab a pack for the missing episodes alone", A3, GRAB, true;
 }
 
 impl PlaybookSpec {
@@ -329,7 +330,7 @@ impl FleetWrite {
 			Self::SeerrDefault { .. } => operation::SET_SERVER_DEFAULTS,
 			Self::LibraryOption { .. } => operation::SET_LIBRARY_OPTIONS,
 			Self::UserPreference { .. } => operation::SET_USER_CONFIGURATION,
-			Self::GrabRelease { .. } => operation::GRAB_RELEASE,
+			Self::GrabRelease { .. } => operation::GRAB,
 		}
 	}
 
@@ -381,7 +382,9 @@ impl FleetWrite {
 			}
 			Self::LibraryOption { item_id, .. } => Target::new(kind::LIBRARY, item_id.clone()),
 			Self::UserPreference { user_id, .. } => Target::new(kind::USER, user_id.clone()),
-			Self::GrabRelease { guid, .. } => Target::new(kind::RELEASE, guid.clone()),
+			Self::GrabRelease {
+				guid, indexer_id, ..
+			} => octarr_tentacles::sonarr::release_target(*indexer_id, guid),
 		}
 	}
 

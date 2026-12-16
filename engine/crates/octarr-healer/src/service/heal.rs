@@ -11,9 +11,9 @@ use octarr_core::log;
 use octarr_core::service::Context;
 
 use super::Shared;
-use crate::playbooks::m3::heal::{self, State};
-use crate::playbooks::m3::pipeline::Pipeline;
-use crate::playbooks::m3::world::{Rules, World};
+use crate::playbooks::repair::heal::{self, State};
+use crate::playbooks::repair::pipeline::Pipeline;
+use crate::playbooks::repair::world::{Rules, World};
 use crate::store;
 
 /// The job that proposes what the playbooks found.

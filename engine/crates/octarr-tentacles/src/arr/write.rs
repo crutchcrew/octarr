@@ -201,6 +201,9 @@ pub(crate) async fn grab(
 	guid: &str,
 	deadline: Instant,
 ) -> Result<(), Error> {
+	if guid.is_empty() {
+		return Err(Error::Invalid("a release to grab has a guid"));
+	}
 	let spend = spend(
 		permit,
 		operation::GRAB,

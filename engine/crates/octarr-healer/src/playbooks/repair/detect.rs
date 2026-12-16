@@ -373,7 +373,7 @@ pub fn blockers(world: &World) -> Vec<Step> {
 }
 
 /// How long a row stays in the queue before it counts as stuck there.
-const BLOCKER_AGE_MS: i64 = 24 * crate::playbooks::m3::world::HOUR_MS;
+const BLOCKER_AGE_MS: i64 = 24 * crate::playbooks::repair::world::HOUR_MS;
 
 /// The grab loops: a release grabbed as often as one may be. Its row leaves the queue with the
 /// release blocked, and the owner is told once.

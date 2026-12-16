@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use super::*;
-use crate::playbooks::m3::proposals::{self, Desk, Latest};
+use crate::playbooks::repair::proposals::{self, Desk, Latest};
 
 fn token(id: &str, scopes: &[Scope]) -> TokenGrant {
 	TokenGrant {
@@ -411,7 +411,7 @@ async fn a_request_for_everything_is_not_one_this_takes() -> TestResult {
 async fn fill_this_season_becomes_one_grab_per_release_the_search_found() -> TestResult {
 	let mut items = Vec::new();
 	for number in 1..=2 {
-		items.push(crate::playbooks::m3::world::ItemView {
+		items.push(crate::playbooks::repair::world::ItemView {
 			app: SONARR.to_owned(),
 			key: crate::state::ItemKey::Episode {
 				series: 5,

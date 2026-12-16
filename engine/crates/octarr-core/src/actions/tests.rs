@@ -390,8 +390,8 @@ impl Handler for Fake {
 /// - `ask`: A3;
 /// - `replace`: A1 that replaces things;
 /// - `escalate`: ESC;
+/// - `fresh`: A1 that starts in observe;
 /// - `hold`: A1, sends a `pause` and is undone by a `resume`;
-/// - `cautious`: A1 that starts in observe;
 /// - `reviewed`: A3, proposed only by its service and approved in person;
 /// - `own`: A1, proposed only by its service;
 /// - `personal`: A3, destroys nothing, approved in person;
@@ -473,11 +473,6 @@ impl Rig {
 			playbook("Hold", Class::A1)
 				.writes("pause")
 				.undone_by("resume", false),
-		));
-		ok(kernel.register(
-			SERVICE,
-			"cautious",
-			playbook("Cautious", Class::A1).starts_in(super::PlaybookMode::Observe),
 		));
 		ok(kernel.register(
 			SERVICE,

@@ -25,8 +25,6 @@ pub mod operation {
 	pub const SET_LIBRARY_OPTIONS: &str = "set_library_options";
 	/// Replace one Jellyfin user's configuration.
 	pub const SET_USER_CONFIGURATION: &str = "set_user_configuration";
-	/// Grab one release a search of Sonarr or Radarr offered.
-	pub const GRAB_RELEASE: &str = "grab_release";
 }
 
 /// The kinds of thing a settings write is aimed at.

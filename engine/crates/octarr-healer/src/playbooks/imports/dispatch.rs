@@ -632,7 +632,7 @@ impl Proposer for ServiceActions {
 	}
 
 	fn status<'a>(&'a self, action: &'a str) -> BoxFuture<'a, Result<Status, ActionError>> {
-		Box::pin(ServiceActions::status(self, action))
+		Box::pin(async move { Ok(ServiceActions::action(self, action).await?.status) })
 	}
 }
 

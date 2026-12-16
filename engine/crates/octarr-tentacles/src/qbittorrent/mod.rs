@@ -407,8 +407,7 @@ impl DownloadClient for QBittorrent {
 	}
 
 	fn list_now(&self, deadline: Instant) -> BoxFuture<'_, Result<Vec<Transfer>, Error>> {
-		self.snapshot.invalidate(&());
-		self.list(deadline)
+		Box::pin(async move { Ok(self.snapshot.now(&(), deadline).await?.transfers.clone()) })
 	}
 
 	fn detail<'a>(

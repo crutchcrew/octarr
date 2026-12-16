@@ -329,29 +329,6 @@ pub(crate) mod raw {
 		client.json(request, deadline).await
 	}
 
-	/// Grabs the release `guid` that the indexer `indexer_id` offered.
-	pub(crate) async fn grab_release(
-		client: &Client,
-		permit: &WritePermit,
-		guid: &str,
-		indexer_id: i64,
-		deadline: Instant,
-	) -> Result<(), Error> {
-		if guid.is_empty() {
-			return Err(Error::Invalid("a release to grab has a guid"));
-		}
-		let spend = spend(
-			permit,
-			operation::GRAB_RELEASE,
-			client,
-			(target::RELEASE, guid),
-		)?;
-		let body = json!({ "guid": guid, "indexerId": indexer_id });
-		let request = Request::write(spend, Method::POST, "/api/v3/release").json(&body);
-
-		client.send(request, deadline).await.map(drop)
-	}
-
 	/// Adds a webhook called `name` that posts to `url` on a grab, an import, an upgrade and a
 	/// health issue.
 	pub(crate) async fn register_webhook(

@@ -2,9 +2,9 @@
 //! middle of a call, and coordination with what the Downloads page did.
 
 use super::*;
-use crate::playbooks::m3::detect::{self, Done, Strikes};
-use crate::playbooks::m3::handlers::RemoveParams;
-use crate::playbooks::m3::world::Rules;
+use crate::playbooks::repair::detect::{self, Done, Strikes};
+use crate::playbooks::repair::handlers::RemoveParams;
+use crate::playbooks::repair::world::Rules;
 use crate::service::{self, Shared};
 use crate::settings::Settings;
 
@@ -137,7 +137,7 @@ async fn a_crash_between_the_ledger_and_the_call_is_read_back_and_never_sent_twi
 		booted.register(
 			"healer",
 			spec.name,
-			crate::playbooks::m3::handlers::Book::playbook(spec, pipeline),
+			crate::playbooks::repair::handlers::Book::playbook(spec, pipeline),
 		)?;
 	}
 	let recovered = booted.recover().await?;
@@ -182,7 +182,7 @@ async fn removed_on_the_page(
 	name: &str,
 ) -> Result<(Rig, World, World), Box<dyn std::error::Error>> {
 	let tracked = row(30, "ba30", None);
-	let item = crate::playbooks::m3::world::ItemView {
+	let item = crate::playbooks::repair::world::ItemView {
 		app: SONARR.to_owned(),
 		key: crate::state::ItemKey::Episode {
 			series: 5,
@@ -405,7 +405,7 @@ async fn a_removal_naming_its_download_still_reads_the_client_itself() -> TestRe
 	);
 	fake.change(|apps| {
 		if let Some(transfer) = apps.transfers.get_mut("eb01") {
-			transfer.category = Some(crate::playbooks::m3::world::PROTECTED.to_owned());
+			transfer.category = Some(crate::playbooks::repair::world::PROTECTED.to_owned());
 		}
 	});
 	let rig = Rig::enabled("bare-protected", Mode::Auto, Arc::clone(&fake)).await?;
@@ -453,7 +453,7 @@ fn held_twice(arr_client: Option<&str>) -> Arc<Fake> {
 	fake.change(move |apps| {
 		let unguarded = apps.transfers.get("ee01").cloned();
 		if let Some(mut copy) = unguarded {
-			copy.category = Some(crate::playbooks::m3::world::PROTECTED.to_owned());
+			copy.category = Some(crate::playbooks::repair::world::PROTECTED.to_owned());
 			apps.elsewhere.push(("daemon".to_owned(), copy));
 		}
 		for row in apps.rows.values_mut().flatten() {

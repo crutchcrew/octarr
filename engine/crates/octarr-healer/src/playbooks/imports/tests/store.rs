@@ -4,7 +4,7 @@ use octarr_core::service::Registrar;
 
 use super::super::reviews::{DbReviews, PendingSearch};
 use super::*;
-use crate::playbooks::m4::review::ReviewStatus;
+use crate::playbooks::imports::review::ReviewStatus;
 use crate::service::Healer;
 
 /// The reviews in a migrated database of the test's own.

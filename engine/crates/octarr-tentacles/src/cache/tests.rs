@@ -397,6 +397,21 @@ async fn invalidate_makes_the_next_get_load() -> Result<(), Error> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn now_reads_past_a_fresh_value_and_keeps_what_it_read() -> Result<(), Error> {
+	let app = Arc::new(App::default());
+	let cache = app.cache();
+	cache.get(&"a", soon()).await?;
+
+	app.answer(Ok(2));
+	let now = cache.now(&"a", soon()).await?;
+	let kept = cache.get(&"a", soon()).await?;
+
+	assert_eq!((now, kept), (2, 2));
+	assert_eq!(app.requests(), 2);
+	Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn invalidate_all_makes_the_next_get_of_every_key_load() -> Result<(), Error> {
 	let app = Arc::new(App::default());
 	let cache = app.cache();

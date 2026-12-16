@@ -234,7 +234,7 @@ pub async fn run(
 	match saved {
 		Ok(_) => {
 			metrics.passed(kind, &outcome, duration_ms, finished_at);
-			shared.offer(crate::playbooks::m3::world::World::of_pass(
+			shared.offer(crate::playbooks::repair::world::World::of_pass(
 				&outcome, &library, &queue,
 			));
 			shared.keep(Observed {

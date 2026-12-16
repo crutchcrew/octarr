@@ -2,9 +2,9 @@
 //! stuck row that blocks every grab.
 
 use super::*;
-use crate::playbooks::m3::detect::Done;
-use crate::playbooks::m3::search::{self as find, Memory};
-use crate::playbooks::m3::world::{ItemView, Rules};
+use crate::playbooks::repair::detect::Done;
+use crate::playbooks::repair::search::{self as find, Memory};
+use crate::playbooks::repair::world::{ItemView, Rules};
 use crate::state::ItemKey;
 
 fn episode(number: i64, due_hours_ago: i64) -> ItemView {

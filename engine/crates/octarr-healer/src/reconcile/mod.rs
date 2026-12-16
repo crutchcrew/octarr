@@ -24,7 +24,6 @@ pub(crate) mod write;
 mod tests;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -72,8 +71,6 @@ pub(crate) struct Runtime {
 	pub created: tentacles::Created,
 	/// What the VPN reconciler read last, for the client panel.
 	pub last_vpn: Mutex<Option<fleet::VpnRead>>,
-	/// Whether the playbooks were put in observe since the process started.
-	observed: AtomicBool,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -171,12 +168,6 @@ pub(crate) async fn run(
 	job: JobContext,
 ) -> Result<(), JobError> {
 	let actions = context.actions();
-	if !runtime.observed.load(Ordering::Acquire) {
-		handler::observe_until_enabled(actions)
-			.await
-			.map_err(JobError::failed)?;
-		runtime.observed.store(true, Ordering::Release);
-	}
 	let fleet = runtime.fleet(&context);
 	let mut problems = Vec::new();
 	let pass = |budget: Duration| Pass {
@@ -210,7 +201,7 @@ pub(crate) async fn run(
 	if let Err(error) = changes::reconcile(&pass(READ_BUDGET)).await {
 		problems.push(format!("outside changes: {error}"));
 	}
-	if let Err(error) = crate::playbooks::m5::reconcile(&pass(RELEASE_BUDGET)).await {
+	if let Err(error) = crate::playbooks::releases::reconcile(&pass(RELEASE_BUDGET)).await {
 		problems.push(format!("releases: {error}"));
 	}
 	context.publish([TOPIC]);

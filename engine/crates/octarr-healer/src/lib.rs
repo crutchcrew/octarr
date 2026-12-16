@@ -28,7 +28,7 @@ pub mod state;
 pub mod titles;
 pub mod web;
 
-pub use self::playbooks::m5::web::{AliasesView, AskAnswer, ReleasesView};
+pub use self::playbooks::releases::web::{AliasesView, AskAnswer, ReleasesView};
 pub use self::reconcile::RUNTIME_JOB;
 pub use self::reconcile::web::{ChangesView, ClientsView, DesiredView, RestoreAnswer, RuntimeView};
 pub use self::service::{Healer, HealerStatus, RECONCILE_JOB};

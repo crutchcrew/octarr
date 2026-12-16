@@ -612,42 +612,6 @@ impl Kernel {
 		Ok(())
 	}
 
-	/// Gives `playbook` of `service` its own mode, observe, unless the owner set one: a new
-	/// playbook watches until someone switches it on. Its actions are shadow rows meanwhile,
-	/// whatever the global mode. True when the mode was given.
-	///
-	/// # Errors
-	///
-	/// [`ActionError::UnknownPlaybook`] for a playbook nobody registered, or when the database
-	/// can't be written.
-	pub async fn observe_until_enabled(
-		&self,
-		service: &str,
-		playbook: &str,
-	) -> Result<bool, ActionError> {
-		let registered = self
-			.playbooks()
-			.iter()
-			.any(|(of, named, _)| of == service && named == playbook);
-		if !registered {
-			return Err(ActionError::UnknownPlaybook(format!(
-				"No playbook {playbook} of the {service} service is registered."
-			)));
-		}
-
-		let (service, playbook, now) = (service.to_owned(), playbook.to_owned(), self.now());
-		let added = self
-			.inner
-			.db
-			.write(move |tx| store::observe_unless_set(tx, &service, &playbook, now))
-			.await?;
-		if added {
-			self.publish(&[ACTIONS_TOPIC]);
-		}
-
-		Ok(added)
-	}
-
 	/// Takes the standing rule `id` away, so what it covered follows the modes and the guards
 	/// again. Only an admin, signed in, can: never a token.
 	///

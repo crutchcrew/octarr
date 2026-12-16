@@ -377,6 +377,18 @@ where
 		Slot::fresh(&state)
 	}
 
+	/// The value of `key` as the app has it now: marks it stale, then [`Cache::get`]s it. For a
+	/// read a write is checked against, where a kept copy could be out of date. The load is kept
+	/// for the next [`Cache::get`], and callers that ask at once share it.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of the load.
+	pub async fn now(&self, key: &K, deadline: Instant) -> Result<V, Error> {
+		self.invalidate(key);
+		self.get(key, deadline).await
+	}
+
 	/// Marks the value of `key` stale, so the next [`Cache::get`] loads it. A tentacle calls this
 	/// after a write that changes the value. A load that began before this call does not make the
 	/// value fresh again, and does not answer a caller that asks after it: that caller waits for

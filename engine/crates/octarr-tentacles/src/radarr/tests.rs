@@ -1056,17 +1056,17 @@ async fn reads_the_releases_and_grabs_one() -> TestResult {
 	let rig = Rig::start().await?;
 	rig.mock.state().releases = vec![json!({ "guid": "example-guid-1", "indexerId": 1 })];
 	let app = rig.radarr(no_cache())?;
-	let permit = permit(
-		settings_write::operation::GRAB_RELEASE,
-		settings_write::target::RELEASE,
-		"example-guid-1",
+	let permit = octarr_core::actions::WritePermit::for_tests_of(
+		crate::arr::operation::GRAB,
+		"main",
+		crate::arr::release_target(1, "example-guid-1"),
+		1,
 	);
 
 	let releases = app
 		.releases_raw(&[("movieId", "1".to_owned())], far())
 		.await?;
-	app.grab_release(&permit, "example-guid-1", 1, far())
-		.await?;
+	app.grab(&permit, 1, "example-guid-1", far()).await?;
 
 	assert_eq!(releases.len(), 1);
 	assert_eq!(
@@ -1104,10 +1104,11 @@ async fn a_permit_for_another_target_sends_nothing() -> TestResult {
 		settings_write::target::MOVIE,
 		"2",
 	);
-	let grab = permit(
-		settings_write::operation::GRAB_RELEASE,
-		settings_write::target::RELEASE,
-		"example-guid-2",
+	let grab = octarr_core::actions::WritePermit::for_tests_of(
+		crate::arr::operation::GRAB,
+		"main",
+		crate::arr::release_target(1, "example-guid-2"),
+		1,
 	);
 	rig.mock.forget_requests();
 
@@ -1116,7 +1117,7 @@ async fn a_permit_for_another_target_sends_nothing() -> TestResult {
 		.set_config(&for_two, ConfigSection::MediaManagement, &config, far())
 		.await;
 	let moved = app.set_movie_profile(&for_another, 1, 7, far()).await;
-	let grabbed = app.grab_release(&grab, "example-guid-1", 1, far()).await;
+	let grabbed = app.grab(&grab, 1, "example-guid-1", far()).await;
 	let webhook = app
 		.register_webhook(&grab, "octarr", "http://192.0.2.5/hook", far())
 		.await;

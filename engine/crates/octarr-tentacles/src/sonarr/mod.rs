@@ -243,8 +243,7 @@ impl Sonarr {
 	///
 	/// Any [`Error`] of a page's request.
 	pub async fn queue_now(&self, deadline: Instant) -> Result<Arc<Paged<QueueItem>>, Error> {
-		self.queue.invalidate(&());
-		self.queue.get(&(), deadline).await
+		self.queue.now(&(), deadline).await
 	}
 
 	/// Keeps the queue fresh, by reading it every `every`, for as long as the returned
@@ -571,23 +570,6 @@ impl Sonarr {
 		deadline: Instant,
 	) -> Result<Vec<Value>, Error> {
 		arr::raw::releases(self.base.client(), query, deadline).await
-	}
-
-	/// Grabs the release `guid` that the indexer `indexer_id` offered. The permit is aimed at the
-	/// guid.
-	///
-	/// # Errors
-	///
-	/// [`Error::Invalid`] for an empty guid or a permit for another release, before anything is
-	/// sent; any [`Error`] of the request.
-	pub async fn grab_release(
-		&self,
-		permit: &WritePermit,
-		guid: &str,
-		indexer_id: i64,
-		deadline: Instant,
-	) -> Result<(), Error> {
-		arr::raw::grab_release(self.base.client(), permit, guid, indexer_id, deadline).await
 	}
 
 	/// Adds a webhook called `name` that posts to `url`. The permit is aimed at the name.

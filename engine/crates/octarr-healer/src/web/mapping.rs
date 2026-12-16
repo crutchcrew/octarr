@@ -27,11 +27,11 @@ use octarr_core::log;
 use octarr_core::service::{BoxFuture, json};
 use serde::Serialize;
 
-use crate::playbooks::m4::arr::{Arrs, ImportArr};
-use crate::playbooks::m4::review::{
+use crate::playbooks::imports::arr::{Arrs, ImportArr};
+use crate::playbooks::imports::review::{
 	MappingAnswer, MappingView, Problem, Review, ReviewStatus, Submission, validate,
 };
-use crate::playbooks::m4::reviews::Reviews;
+use crate::playbooks::imports::reviews::Reviews;
 
 /// Where the review page answers the decision a mapping is for: the healer's own way to the
 /// kernel, the only one that may approve it.
