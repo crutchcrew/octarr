@@ -102,6 +102,11 @@ test.describe('healer incidents and explanations', () => {
 			'Library',
 			'Queue',
 			'Why missing?',
+			'Requests',
+			'Merges',
+			'Space',
+			'Aliases',
+			'Settings',
 		])
 		const shows = page.getByRole('region', { name: 'Completeness of every show' })
 
