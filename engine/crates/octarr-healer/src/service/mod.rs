@@ -67,6 +67,7 @@ pub(crate) const MIGRATIONS: MigrationSet = MigrationSet::new(
 		octarr_core::migration!("migrations/0004_import_reviews.sql"),
 		octarr_core::migration!("migrations/0005_releases_runtime.sql"),
 		octarr_core::migration!("migrations/0006_outcomes.sql"),
+		octarr_core::migration!("migrations/0007_incident_ids.sql"),
 	],
 );
 

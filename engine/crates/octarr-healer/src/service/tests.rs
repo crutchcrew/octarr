@@ -20,6 +20,7 @@ use tower::ServiceExt as _;
 
 use super::*;
 
+mod migrations;
 mod outcomes;
 mod replay;
 mod transfers;

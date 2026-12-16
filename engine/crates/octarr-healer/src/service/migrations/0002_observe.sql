@@ -249,10 +249,7 @@ CREATE TABLE healer_items (
 CREATE INDEX healer_items_state ON healer_items (state);
 
 CREATE TABLE healer_incidents (
-	-- What a link or a cursor names the incident by. Never given twice, so a link kept from an
-	-- incident that was pruned names no later one
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	key TEXT NOT NULL UNIQUE,
+	key TEXT PRIMARY KEY,
 	cause TEXT NOT NULL,
 	state TEXT NOT NULL,
 	priority TEXT NOT NULL,
