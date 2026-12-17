@@ -1,17 +1,40 @@
 ---
 import App from '@octarr/core/layouts/app'
 import { signedOut } from '@octarr/core/lib/fragment'
-import { engineApi } from '@octarr/core/server/engine/client'
+import { engineApi, type SavedAppForm } from '@octarr/core/server/engine/client'
+import { Alert } from '@octarr/ui/alert'
 import { Live } from '@octarr/ui/live'
 
+import { formOf, freeName } from '#/lib/apps-form'
+import { notice, posted, type Shown } from '#/lib/apps-page'
+
+import AppsManage from '#/components/apps-manage.astro'
 import AppsStatus from '#/components/apps-status.astro'
 
 const api = engineApi()
 
-const [apps, config, services] = await Promise.all([
+const admin = Astro.locals.user?.role === 'admin'
+
+/* What a posted form left to show: a refusal with what was typed, or what a look found. */
+let shown: Shown | null = null
+
+if (Astro.request.method === 'POST' && admin) {
+	const outcome = await posted(api, Astro.request)
+
+	if (outcome.to !== undefined) {
+		// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+		return Astro.redirect(outcome.to, 303)
+	}
+
+	shown = outcome
+	Astro.response.status = outcome.status
+}
+
+const [apps, config, services, saved] = await Promise.all([
 	api.apps(Astro.request),
 	api.config(Astro.request),
 	api.services(Astro.request),
+	admin ? api.savedApps(Astro.request) : null,
 ])
 
 // The engine only lets signed-in people this far; a session that ended since goes back to sign
@@ -21,35 +44,93 @@ if ([apps, config, services].some((answer) => !answer.ok && answer.status === 40
 	return signedOut(Astro.request)
 }
 
+const asked = Astro.url.searchParams
+
 // A service's page that is off leads here, naming the service, to say why it is off. Only a
 // name a service could have is kept, and the live region asks for the same one, so the reason
 // goes away with the next change once the service is back on.
-const named = Astro.url.searchParams.get('service')
+const named = asked.get('service')
 
-const asked = named !== null && /^[a-z][a-z0-9-]{0,63}$/u.test(named) ? named : undefined
+const service = named !== null && /^[a-z][a-z0-9-]{0,63}$/u.test(named) ? named : undefined
 
 const off = services.ok
-	? services.data.services.find((service) => service.id === asked && !service.on)
+	? services.data.services.find((one) => one.id === service && !one.on)
 	: undefined
 
-const src = asked === undefined ? '/apps' : `/apps?${new URLSearchParams({ service: asked })}`
+const src = service === undefined ? '/apps' : `/apps?${new URLSearchParams({ service })}`
+
+const taken = apps.ok ? apps.data.apps.map((app) => app.name) : []
+
+/** The app the form holds: what was typed and refused, a saved app to change, or a new one. */
+function formed(): SavedAppForm | null {
+	if (shown?.typed) {
+		return shown.typed
+	}
+
+	const listed = saved?.ok ? saved.data : null
+	const changing = listed?.apps.find((app) => app.name === asked.get('edit'))
+
+	if (changing !== undefined) {
+		return formOf(changing)
+	}
+
+	const kind = listed?.kinds.find((one) => one.kind === asked.get('add'))
+
+	return kind === undefined
+		? null
+		: {
+				kind: kind.kind,
+				name: freeName(kind.kind, taken),
+				url: asked.get('url') ?? '',
+				username: '',
+				secret: '',
+				keep: false,
+				replace: false,
+			}
+}
+
+const removing = saved?.ok
+	? (saved.data.apps.find((app) => app.name === asked.get('remove')) ?? null)
+	: null
+
+const said = notice(asked.get('done'), asked.get('app'))
 ---
 
 <App title="Apps">
 	<div class="flex flex-col gap-1">
 		<h1 class="text-2xl font-semibold tracking-tight">Apps</h1>
 		<p class="text-sm text-muted-foreground">
-			The apps octarr works with. They come from the files of its config directory, so this page
-			only reads them: change a file and octarr picks it up. What changed inside an app without
-			octarr is under{' '}
+			The apps octarr works with, and whether each one answers. Add them here, or declare them in
+			the files of the config directory. What changed inside an app without octarr is under{' '}
 			<a href="/apps/changes" class="underline">
 				outside changes
 			</a>
 			.
 		</p>
 	</div>
+	{said !== null && (
+		<Alert variant={asked.get('done') === 'held' ? 'warning' : 'success'} data-apps-done>
+			{said}
+		</Alert>
+	)}
 	<Live topic="core.apps" {src}>
-		<AppsStatus off={off} apps={apps} config={config} />
+		<AppsStatus off={off} apps={apps} config={config} admin={admin} />
 	</Live>
-	<AppsStatus slot="fragment" off={off} apps={apps} config={config} />
+	<AppsStatus slot="fragment" off={off} apps={apps} config={config} admin={admin} />
+	{saved !== null && !saved.ok && (
+		<Alert variant="destructive" title="octarr can't show the saved apps">
+			{saved.message}
+		</Alert>
+	)}
+	{saved?.ok && (
+		<AppsManage
+			saved={saved.data}
+			form={formed()}
+			failure={shown?.failure ?? null}
+			unanswered={shown?.unanswered ?? false}
+			removing={removing}
+			found={shown?.found ?? null}
+			host={shown?.host ?? ''}
+		/>
+	)}
 </App>

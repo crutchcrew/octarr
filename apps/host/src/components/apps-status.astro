@@ -17,9 +17,16 @@ interface Props {
 	apps: Answer<AppsAnswer>
 	/* The configuration that runs, and the last version that was turned down. */
 	config: Answer<ConfigAnswer>
+	/* Whether the reader may change the apps saved here. */
+	admin: boolean
 }
 
-const { off, apps, config } = Astro.props
+const { off, apps, config, admin } = Astro.props
+
+/** The page with the form that changes or removes the saved app `name`. */
+function managing(what: 'edit' | 'remove', name: string): string {
+	return `/apps?${new URLSearchParams({ [what]: name })}#app-form`
+}
 
 const failure = [apps, config].find((answer) => !answer.ok)
 ---
@@ -89,12 +96,14 @@ const failure = [apps, config].find((answer) => !answer.ok)
 	)}
 	{apps.ok && config.ok && apps.data.apps.length === 0 && (
 		<EmptyState
-			title={config.data.dir === null ? 'No config directory' : 'No apps configured yet'}
-			description="Point OCTARR_CONFIG_DIR at a directory of .toml files that declare your apps. octarr reads them when it starts, on SIGHUP and when a file changes. The keys stay in environment variables the files name."
+			title="No apps yet"
+			description={
+				admin
+					? 'Add your first app below: pick its kind, or let octarr look for the ones it can find.'
+					: 'An admin adds the apps here, or declares them in the files of the config directory.'
+			}
 			class="rounded-2xl border border-dashed border-border"
-		>
-			<pre class="overflow-x-auto rounded-lg bg-muted p-4 text-start text-xs">{config.data.example}</pre>
-		</EmptyState>
+		/>
 	)}
 	{apps.ok && apps.data.apps.length > 0 && (
 		<Table label="Configured apps" data-apps>
@@ -114,9 +123,25 @@ const failure = [apps, config].find((answer) => !answer.ok)
 						<TableCell>
 							<div class="flex flex-col">
 								<span class="font-medium">{app.name}</span>
-								<span class="text-xs text-muted-foreground">
-									Managed by config file <code>{app.file}</code>
-								</span>
+								{app.file === null ? (
+									<span class="flex gap-2 text-xs text-muted-foreground" data-saved-app>
+										Added here
+										{admin && (
+											<>
+												<a href={managing('edit', app.name)} class="text-accent underline">
+													Change
+												</a>
+												<a href={managing('remove', app.name)} class="text-accent underline">
+													Remove
+												</a>
+											</>
+										)}
+									</span>
+								) : (
+									<span class="text-xs text-muted-foreground">
+										Managed by config file <code>{app.file}</code>
+									</span>
+								)}
 							</div>
 						</TableCell>
 						<TableCell>
@@ -171,14 +196,35 @@ const failure = [apps, config].find((answer) => !answer.ok)
 				<Card class="flex flex-col gap-3" data-missing={need.service}>
 					<p class="text-sm">
 						{need.title} needs {need.kinds.length > 1 ? 'one of ' : ''}
-						{need.kinds.join(' or ')}. Add {need.kinds.length > 1 ? 'one' : 'it'} to a file of the
-						config directory:
+						{need.kinds.join(' or ')}.
 					</p>
-					{need.snippets.map(
-						(
-							snippet,
-						) => <pre class="overflow-x-auto rounded-lg bg-muted p-4 text-xs">{snippet}</pre>,
+					{admin && (
+						<ul class="flex flex-wrap gap-2">
+							{need.kinds.map((kind) => (
+								<li>
+									<a
+										href={`/apps?${new URLSearchParams({ add: kind })}#app-form`}
+										class="inline-flex rounded-full border border-border px-3 py-1 text-sm hover:bg-hover"
+										data-add-missing={kind}
+									>
+										Add {kind}
+									</a>
+								</li>
+							))}
+						</ul>
 					)}
+					<details class="text-sm">
+						<summary class="cursor-pointer text-muted-foreground">
+							Or declare it in a file of the config directory
+						</summary>
+						<div class="mt-2 flex flex-col gap-2">
+							{need.snippets.map(
+								(
+									snippet,
+								) => <pre class="overflow-x-auto rounded-lg bg-muted p-4 text-xs">{snippet}</pre>,
+							)}
+						</div>
+					</details>
 				</Card>
 			))}
 		</section>

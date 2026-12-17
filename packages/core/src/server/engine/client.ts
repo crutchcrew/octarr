@@ -4,6 +4,12 @@ import type { AppsAnswer } from '../../api/core-apps'
 import type { ConfigAnswer } from '../../api/core-config'
 import type { AnswerOutcome, DecisionsAnswer, OneTapAnswer } from '../../api/core-decisions'
 import type { HomeAnswer } from '../../api/core-home'
+import type {
+	DiscoverAnswer,
+	SaveAnswer,
+	SavedAnswer,
+	TrialAnswer,
+} from '../../api/core-saved-apps'
 import type { ServicesAnswer } from '../../api/core-services'
 import type { EngineSettings, Fetch } from '../engine'
 import {
@@ -21,6 +27,19 @@ export { createTransport, engineTransport, UNREADABLE, withQuery } from './trans
 
 export type { DecisionAnswer, ModeChange, ProposalItem } from './writes'
 
+/** An app as the Apps page's form sends it. `secret` goes to the engine and nowhere else. */
+export interface SavedAppForm {
+	kind: string
+	name: string
+	url: string
+	username: string
+	secret: string
+	/** Keep the credential the app is saved with, when none was typed. */
+	keep: boolean
+	/** The form changes the saved app of this name. Without it a save only adds. */
+	replace: boolean
+}
+
 /**
  * The head's part of the engine's API (`/api/v1/core/…` and `/internal/core/…`), as the host
  * shell and shared layout read it. Feature apps build their own typed clients over `Transport`.
@@ -34,6 +53,16 @@ export interface EngineApi {
 	apps: (request: Request) => Promise<Answer<AppsAnswer>>
 	/** The configuration that runs, and the last version that was turned down. */
 	config: (request: Request) => Promise<Answer<ConfigAnswer>>
+	/** The apps saved on the Apps page and what a form for each kind asks. An admin's. */
+	savedApps: (request: Request) => Promise<Answer<SavedAnswer>>
+	/** Saves an app, in place of the saved one of its name, and runs the configuration with it. */
+	saveApp: (request: Request, app: SavedAppForm) => Promise<Answer<SaveAnswer>>
+	/** Asks an app for its version once, with what a form holds, and saves nothing. */
+	tryApp: (request: Request, app: SavedAppForm) => Promise<Answer<TrialAnswer>>
+	/** Forgets a saved app. */
+	removeApp: (request: Request, name: string) => Promise<Answer<SaveAnswer>>
+	/** Looks for apps where they usually are, on the known hosts and on `host` when given. */
+	discoverApps: (request: Request, host: string | null) => Promise<Answer<DiscoverAnswer>>
 	/** The ledger, newest first, filtered by the query the page was asked with, and the switches. */
 	ledger: (request: Request, filter: URLSearchParams) => Promise<Answer<LedgerAnswer>>
 	/** One action of the ledger, wherever it is in it. */
@@ -65,6 +94,13 @@ export function engineApiOf({ get, post }: Transport): EngineApi {
 		home: async (request) => get(request, 'core/home'),
 		apps: async (request) => get(request, 'core/apps'),
 		config: async (request) => get(request, 'core/config'),
+		savedApps: async (request) => get(request, 'core/apps/saved'),
+		saveApp: async (request, app) => post(request, 'core/apps/saved', JSON.stringify(app)),
+		tryApp: async (request, app) => post(request, 'core/apps/saved/try', JSON.stringify(app)),
+		removeApp: async (request, name) =>
+			post(request, 'core/apps/saved/remove', JSON.stringify({ name })),
+		discoverApps: async (request, host) =>
+			post(request, 'core/apps/discover', JSON.stringify({ host })),
 		ledger: async (request, filter) => get(request, withQuery('core/actions', filter)),
 		action: async (request, id) => get(request, `core/actions/${encodeURIComponent(id)}`),
 		decisions: async (request) => get(request, 'core/decisions'),
