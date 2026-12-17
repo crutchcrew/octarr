@@ -2,20 +2,15 @@
 import type { QueueAnswer } from '@octarr/core/api/healer-queue'
 import type { Answer } from '@octarr/core/server/engine/transport'
 import { Alert } from '@octarr/ui/alert'
-import { Badge } from '@octarr/ui/badge'
 import { EmptyState } from '@octarr/ui/empty-state'
-import {
-	Table,
-	TableBody,
-	TableCaption,
-	TableCell,
-	TableHead,
-	TableHeader,
-	TableRow,
-} from '@octarr/ui/table'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@octarr/ui/table'
 import { Time } from '@octarr/ui/time'
 
-import { link, permille, spoken } from '#/lib/healer'
+import { permille, spoken } from '#/lib/healer'
+import { counted } from '#/lib/outcomes'
+import { downloads, stuck, transferHref } from '#/lib/queue'
+
+import HealerQueueRows from './healer-queue-rows.astro'
 
 interface Props {
 	/* Every queue row and the transfers no row is joined to. */
@@ -23,6 +18,16 @@ interface Props {
 }
 
 const { queue } = Astro.props
+
+// The rows that want a person come apart from those that only wait their turn
+const rows = queue.ok ? queue.data.rows : []
+
+// A season pack has a row for every episode and is one download
+const all = downloads(rows)
+
+const held = all.filter((one) => stuck(one.row))
+
+const moving = all.filter((one) => !stuck(one.row))
 ---
 
 <div class="flex flex-col gap-6" data-healer-queue>
@@ -33,7 +38,7 @@ const { queue } = Astro.props
 	)}
 	{queue.ok && queue.data.observedAt === null && (
 		<EmptyState
-			title="No pass yet"
+			title="No check yet"
 			description="The healer reads the queues a minute or so after octarr starts, then every minute."
 			class="rounded-2xl border border-dashed border-border"
 		/>
@@ -46,76 +51,52 @@ const { queue } = Astro.props
 					through.
 				</Alert>
 			)}
-			<p class="text-sm text-muted-foreground">
-				Read <Time datetime={queue.data.observedAt} />. Each row of Sonarr's and Radarr's queues is
-				joined to its download, or says why it has none. A ghost is a row whose download no client
-				lists any more.
+			<p class="text-sm text-muted-foreground" data-queue-summary>
+				{rows.length === 0 ? (
+					'Nothing is in the queues of Sonarr and Radarr.'
+				) : (
+					<>
+						<span class="tabular-nums">{counted(all.length, 'download')}</span> in the queues of
+						Sonarr and Radarr: <span class="tabular-nums">{held.length}</span> stuck,{' '}
+						<span class="tabular-nums">{moving.length}</span> on their way.
+					</>
+				)}{' '}
+				Read <Time datetime={queue.data.observedAt} />.
 			</p>
-			{queue.data.rows.length === 0 ? (
-				<p class="text-sm">The queues are empty.</p>
-			) : (
-				<Table label="Queue rows">
-					<TableCaption>
-						<span class="tabular-nums">{queue.data.rows.length}</span> rows in the queues.
-					</TableCaption>
-					<TableHeader>
-						<TableRow>
-							<TableHead>Release</TableHead>
-							<TableHead>For</TableHead>
-							<TableHead>App says</TableHead>
-							<TableHead>Download</TableHead>
-							<TableHead>Cause</TableHead>
-						</TableRow>
-					</TableHeader>
-					<TableBody>
-						{queue.data.rows.map((row) => (
-							<TableRow data-queue-row={`${row.app}:${row.id}`} data-link={row.link}>
-								<TableHead scope="row" class="max-w-64 break-words">
-									{row.title ?? 'Untitled'}
-									<span class="block text-xs text-muted-foreground">{row.app}</span>
-								</TableHead>
-								<TableCell>
-									{row.unknownSeries ? (
-										<Badge variant="warning">Not in the library</Badge>
-									) : (
-										row.item
-									)}
-								</TableCell>
-								<TableCell class="text-muted-foreground">
-									{spoken(row.trackedState)}
-									{row.messages.length > 0 && (
-										<span class="block text-xs">{row.messages.join(' ')}</span>
-									)}
-								</TableCell>
-								<TableCell>
-									<Badge variant={link(row.link).variant}>{link(row.link).label}</Badge>
-									{row.transfer !== null && (
-										<span class="block text-xs text-muted-foreground">
-											{spoken(row.transfer.state)}, {permille(row.transfer.progress)} on{' '}
-											{row.transfer.client}
-										</span>
-									)}
-								</TableCell>
-								<TableCell class="text-muted-foreground">
-									{row.cause === null ? (
-										'—'
-									) : (
-										<>
-											<span class="font-mono text-xs">{row.cause}</span> {row.causeTitle}
-										</>
-									)}
-								</TableCell>
-							</TableRow>
-						))}
-					</TableBody>
-				</Table>
+
+			{held.length > 0 && (
+				<section aria-labelledby="stuck" class="flex flex-col gap-3" data-queue-stuck>
+					<h2 id="stuck" class="text-lg font-semibold">
+						Stuck
+					</h2>
+					<HealerQueueRows
+						rows={held.flatMap((one) => [one.row, ...one.rest])}
+						label="Stuck downloads"
+					/>
+				</section>
+			)}
+
+			{moving.length > 0 && (
+				<section aria-labelledby="moving" class="flex flex-col gap-3" data-queue-moving>
+					<h2 id="moving" class="text-lg font-semibold">
+						On their way
+					</h2>
+					<HealerQueueRows
+						rows={moving.flatMap((one) => [one.row, ...one.rest])}
+						label="Downloads on their way"
+					/>
+				</section>
 			)}
 
 			{queue.data.transfers.length > 0 && (
 				<section aria-labelledby="loose" class="flex flex-col gap-3">
 					<h2 id="loose" class="text-lg font-semibold">
-						Downloads no row claims
+						Downloads no app asked for
 					</h2>
+					<p class="text-sm text-muted-foreground">
+						They are in a download client, but neither Sonarr nor Radarr has them in its queue:
+						added by hand, or left behind after an import.
+					</p>
 					<Table label="Downloads no queue row claims">
 						<TableHeader>
 							<TableRow>
@@ -128,8 +109,13 @@ const { queue } = Astro.props
 						<TableBody>
 							{queue.data.transfers.map((transfer) => (
 								<TableRow>
-									<TableHead scope="row" class="max-w-64 break-words">
-										{transfer.name}
+									<TableHead scope="row" class="max-w-96 break-words">
+										<a
+											href={transferHref(transfer.reference)}
+											class="underline-offset-4 hover:underline focus-visible:underline"
+										>
+											{transfer.name}
+										</a>
 									</TableHead>
 									<TableCell class="text-muted-foreground">{transfer.client}</TableCell>
 									<TableCell>{spoken(transfer.state)}</TableCell>

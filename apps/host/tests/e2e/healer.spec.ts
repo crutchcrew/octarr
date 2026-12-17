@@ -127,7 +127,7 @@ test.describe('healer', () => {
 		await signIn(page)
 		await page.goto('/healer/queue')
 
-		const rows = page.getByRole('region', { name: 'Queue rows' })
+		const rows = page.locator('[data-healer-queue]')
 
 		await expect(rows).toBeVisible()
 		await expect(rows.locator('[data-link="joined"]').first()).toContainText('Joined')
@@ -192,7 +192,7 @@ test.describe('healer', () => {
 		await page.goto('/healer/queue?app=sonarr&kept=%3Cyes%3E')
 
 		// A release title is whatever an indexer called it; the page shows it as text
-		const row = page.getByRole('region', { name: 'Queue rows' })
+		const row = page.locator('[data-healer-queue]')
 
 		await expect(row.getByText('Unknown <i>Example</i> Release & Co')).toBeVisible()
 		await expect(row.locator('i')).toHaveCount(0)
