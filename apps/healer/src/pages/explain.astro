@@ -2,8 +2,10 @@
 import type { CompletenessAnswer } from '@octarr/core/api/healer-completeness'
 import type { ExplainAnswer } from '@octarr/core/api/healer-explain'
 import App from '@octarr/core/layouts/app'
+import { field } from '@octarr/core/lib/form'
 import { isFragment, signedOut } from '@octarr/core/lib/fragment'
 import type { Answer } from '@octarr/core/server/engine/transport'
+import { Alert } from '@octarr/ui/alert'
 import { Live } from '@octarr/ui/live'
 
 import { completenessEcho, echoed, explainEcho } from '#/lib/healer'
@@ -30,6 +32,47 @@ function picked(names: string[]): URLSearchParams {
 }
 
 const asked = picked(['key', 'type', 'app', 'series', 'season', 'episode', 'movie', 'q'])
+
+const admin = Astro.locals.user?.role === 'admin'
+
+let error: string | null = null
+
+// A search for one missing item. What it finds waits in Decisions: nothing is grabbed from here
+if (Astro.request.method === 'POST') {
+	const form = await Astro.request.formData()
+
+	const outcome = await healerApi().searchItem(
+		Astro.request,
+		field(form, 'app'),
+		field(form, 'key'),
+	)
+
+	if (outcome.ok) {
+		const waiting = (outcome.data.outcomes ?? []).filter((one) => one.decisionId !== null).length
+
+		const back = new URLSearchParams(asked)
+
+		back.set('found', `${outcome.data.items.length}`)
+		back.set('waiting', `${waiting}`)
+
+		// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+		return Astro.redirect(`/healer/explain?${back}`, 303)
+	}
+
+	error = outcome.message
+	Astro.response.status = outcome.status
+}
+
+/* A count the page put in its own address after a search; anything else is no count. */
+function count(name: string): number | null {
+	const value = Astro.url.searchParams.get(name)
+
+	return value !== null && /^\d{1,3}$/u.test(value) ? Number(value) : null
+}
+
+const found = count('found')
+
+const waiting = count('waiting') ?? 0
 
 // Any question but the app alone goes to the engine, which says what is missing from one that
 // names nothing
@@ -110,22 +153,54 @@ const topics = ['core.jobs']
 <App title="Why is it missing? · Healer">
 	<h1 class="text-2xl font-semibold tracking-tight">Healer</h1>
 	<p class="text-sm text-muted-foreground">
-		Ask about a show, a season, an episode or a movie: what state it is in, the cause octarr named,
-		the evidence, and what octarr would do. Every count comes from the apps' last read, unmonitored
-		seasons included.
+		Look up a show, a season, an episode or a movie to see what is missing, why, and what you can do
+		about it.
 	</p>
 	<HealerNav here="explain" />
 	<HealerExplainForm query={shown} />
+	{error !== null && (
+		<Alert variant="destructive" title="The search didn't go through" data-search-failed>
+			{error}
+		</Alert>
+	)}
+	{found === 0 && (
+		<Alert variant="warning" title="No release found" data-search-result>
+			The indexers have nothing for it that the quality profile accepts. octarr keeps looking at its
+			usual pace.
+		</Alert>
+	)}
+	{found !== null && found > 0 && waiting > 0 && (
+		<Alert variant="success" title="A release was found" data-search-result>
+			It waits for your approval in{' '}
+			<a href="/decisions" class="underline underline-offset-4">
+				Decisions
+			</a>
+			. Nothing is downloaded until you approve it.
+		</Alert>
+	)}
+	{found !== null && found > 0 && waiting === 0 && (
+		<Alert
+			variant="warning"
+			title="A release was found, but could not be put up for approval"
+			data-search-result
+		>
+			The{' '}
+			<a href="/ledger" class="underline underline-offset-4">
+				ledger
+			</a>{' '}
+			says what stopped it.
+		</Alert>
+	)}
 	<Live topic={topics} src={src}>
 		<div class="flex flex-col gap-8">
-			{explained !== undefined && <HealerExplain answer={explained} />}
+			{explained !== undefined && <HealerExplain answer={explained} admin={admin} />}
 			{completeness !== undefined && (
 				<HealerCompleteness answer={completeness} query={shown} later={later} />
 			)}
 		</div>
 	</Live>
 	<div slot="fragment" class="flex flex-col gap-8">
-		{explained !== undefined && <HealerExplain answer={explained} />}
+		{explained !== undefined && <HealerExplain answer={explained} admin={admin} />}
 		{completeness !== undefined && (
 			<HealerCompleteness answer={completeness} query={shown} later={later} />
 		)}

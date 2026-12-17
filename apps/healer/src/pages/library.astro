@@ -22,6 +22,9 @@ if (!library.ok && library.status === 404 && !isFragment(Astro.request)) {
 	return Astro.redirect('/apps?service=healer', 303)
 }
 
+// The whole library, or only what lacks something that aired or was released
+const missingOnly = Astro.url.searchParams.get('show') === 'missing'
+
 // The live region asks for this very page again, its query included
 const src = Astro.url.pathname + Astro.url.search
 
@@ -33,7 +36,7 @@ const topics = ['core.jobs']
 	<h1 class="text-2xl font-semibold tracking-tight">Healer</h1>
 	<HealerNav here="library" />
 	<Live topic={topics} src={src}>
-		<HealerLibrary library={library} />
+		<HealerLibrary library={library} missingOnly={missingOnly} />
 	</Live>
-	<HealerLibrary slot="fragment" library={library} />
+	<HealerLibrary slot="fragment" library={library} missingOnly={missingOnly} />
 </App>

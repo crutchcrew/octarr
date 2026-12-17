@@ -58,9 +58,9 @@ export function reach(name: string): Label {
 /** How a queue row is tied to its download. */
 const links = new Map<string, Label>([
 	['joined', { label: 'Joined', variant: 'success' }],
-	['ghost', { label: 'Ghost', variant: 'destructive' }],
-	['pending', { label: 'Not seen lately', variant: 'warning' }],
-	['unchecked', { label: 'Not checked', variant: 'neutral' }],
+	['ghost', { label: 'Gone from the download client', variant: 'destructive' }],
+	['pending', { label: 'Not seen in the client lately', variant: 'warning' }],
+	['unchecked', { label: 'Download client not checked', variant: 'neutral' }],
 ])
 
 /** A queue row's link to the download client. */
@@ -72,10 +72,10 @@ export function link(name: string): Label {
 const seasons = new Map<string, Label>([
 	['complete', { label: 'Complete', variant: 'success' }],
 	['missing', { label: 'Missing', variant: 'destructive' }],
-	['not_covered', { label: 'Not covered', variant: 'warning' }],
+	['not_covered', { label: 'Aired, not monitored', variant: 'warning' }],
 	['unmonitored', { label: 'Unmonitored', variant: 'neutral' }],
-	['not_due', { label: 'Not due', variant: 'info' }],
-	['partial', { label: 'Partial', variant: 'accent' }],
+	['not_due', { label: 'Not aired yet', variant: 'info' }],
+	['partial', { label: 'Partly there', variant: 'accent' }],
 ])
 
 /** A season's status in the coverage grid. */
