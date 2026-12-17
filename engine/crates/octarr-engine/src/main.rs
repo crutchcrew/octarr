@@ -10,10 +10,13 @@ mod apps;
 mod boot;
 mod cli;
 mod database;
+mod discover;
 mod health;
 mod jobs;
+mod manage;
 mod notify;
 mod reload;
+mod saved;
 mod services;
 mod shutdown;
 #[cfg(all(test, feature = "ts"))]
