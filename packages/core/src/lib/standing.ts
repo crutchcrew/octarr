@@ -44,8 +44,3 @@ export function mayRestore(status: string | null): boolean {
 export function standing(status: string): { label: string; variant: BadgeVariant } {
 	return standings.get(status) ?? { label: spoken(status), variant: 'neutral' }
 }
-
-/** Unix seconds as the epoch milliseconds the time element reads. */
-export function epoch(seconds: number | null): number | null {
-	return seconds === null ? null : seconds * 1000
-}

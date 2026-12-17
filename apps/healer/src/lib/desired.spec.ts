@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 
-import { aliasOf, epoch, mayRestore, standing } from './desired'
+import { aliasOf, mayRestore, standing } from './desired'
 
 function form(fields: Record<string, string>): FormData {
 	const data = new FormData()
@@ -38,7 +38,5 @@ describe('desired-state and alias forms', () => {
 		expect(mayRestore('observed')).toBe(true)
 		expect(mayRestore('waiting_for_owner')).toBe(false)
 		expect(mayRestore('restored')).toBe(false)
-		expect(epoch(null)).toBeNull()
-		expect(epoch(1_700_000_000)).toBe(1_700_000_000_000)
 	})
 })

@@ -1,11 +1,17 @@
 ---
+import type { Waits } from '@octarr/core/api/healer-preferences'
 import App from '@octarr/core/layouts/app'
+import { field } from '@octarr/core/lib/form'
 import { signedOut } from '@octarr/core/lib/fragment'
+import type { Asked } from '@octarr/core/lib/standing'
 import { Alert } from '@octarr/ui/alert'
 import { Badge, type BadgeVariant } from '@octarr/ui/badge'
 import { Button } from '@octarr/ui/button'
 import { Card } from '@octarr/ui/card'
 import { EmptyState } from '@octarr/ui/empty-state'
+import { Field, FieldLabel } from '@octarr/ui/field'
+import { Input } from '@octarr/ui/input'
+import { Select } from '@octarr/ui/select'
 import {
 	Table,
 	TableBody,
@@ -17,38 +23,79 @@ import {
 } from '@octarr/ui/table'
 import { Time } from '@octarr/ui/time'
 
-import { epoch } from '#/lib/desired'
 import { spoken } from '#/lib/healer'
+import { shown, spokenWait, UNITS, WAITS, waitsOf } from '#/lib/waits'
 import { healerApi } from '#/server/api'
 
 import HealerNav from '#/components/healer-nav.astro'
 
-// The desired state as octarr last loaded it, and how the apps stand against it. The document is
-// a file on the server; this page only reads it, so what it asserts is changed there.
+// What a person can set about the healer, and what it found when it compared the apps' own
+// settings with the document on the server. The waits are changed here; that document is a file.
 const api = healerApi()
 
 const admin = Astro.locals.user?.role === 'admin'
 
 let error: string | null = null
 
-if (Astro.request.method === 'POST') {
-	const outcome = await api.healerCheck(Astro.request)
-
-	if (outcome.ok) {
-		// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
-		return Astro.redirect('/healer/settings?done=checking', 303)
+/* The waits a posted form asks for: the ones typed, or the ones octarr ships with. */
+async function askedWaits(form: FormData, defaults: boolean): Promise<Asked<Waits>> {
+	if (!defaults) {
+		return waitsOf(form)
 	}
 
-	error = outcome.message
-	Astro.response.status = outcome.status
+	const preferences = await api.healerPreferences(Astro.request)
+
+	return preferences.ok
+		? { ok: true, value: preferences.data.defaults }
+		: { ok: false, message: preferences.message }
 }
 
-const [desired, runtime] = await Promise.all([
+if (Astro.request.method === 'POST') {
+	const form = await Astro.request.formData()
+	const intent = field(form, 'intent')
+
+	// Which of the page's forms was sent: the waits, a look at the libraries, or at the settings
+	if (intent === 'waits' || intent === 'defaults') {
+		const asked = await askedWaits(form, intent === 'defaults')
+
+		if (asked.ok) {
+			const outcome = await api.saveWaits(Astro.request, asked.value)
+
+			if (outcome.ok) {
+				// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+				return Astro.redirect('/healer/settings?done=saved', 303)
+			}
+
+			error = outcome.message
+			Astro.response.status = outcome.status
+		} else {
+			error = asked.message
+			Astro.response.status = 400
+		}
+	} else {
+		const recheck = intent === 'recheck'
+
+		const outcome = recheck
+			? await api.healerRecheck(Astro.request)
+			: await api.healerCheck(Astro.request)
+
+		if (outcome.ok) {
+			// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+			return Astro.redirect(`/healer/settings?done=${recheck ? 'rechecking' : 'checking'}`, 303)
+		}
+
+		error = outcome.message
+		Astro.response.status = outcome.status
+	}
+}
+
+const [desired, runtime, preferences] = await Promise.all([
 	api.healerDesired(Astro.request),
 	api.healerRuntime(Astro.request),
+	api.healerPreferences(Astro.request),
 ])
 
-if ([desired, runtime].some((answer) => !answer.ok && answer.status === 401)) {
+if ([desired, runtime, preferences].some((answer) => !answer.ok && answer.status === 401)) {
 	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
 	return signedOut(Astro.request)
 }
@@ -59,7 +106,18 @@ if (!desired.ok && desired.status === 404) {
 	return Astro.redirect('/apps?service=healer', 303)
 }
 
-const checking = Astro.url.searchParams.get('done') === 'checking'
+const done = Astro.url.searchParams.get('done')
+
+const notices = new Map([
+	['saved', 'Saved. The next check, a minute from now at most, goes by the new waits.'],
+	[
+		'rechecking',
+		'A check of the libraries and the queues started. The other pages update by themselves.',
+	],
+	['checking', "A check of the apps' settings started. Its result shows here once it ends."],
+])
+
+const notice = done === null ? undefined : notices.get(done)
 
 const remedies = new Map<string, BadgeVariant>([
 	['enforce', 'accent'],
@@ -80,31 +138,121 @@ const open = runtime.ok
 			{error}
 		</Alert>
 	)}
-	{checking && error === null && (
-		<Alert variant="success">
-			A check of the apps started. Its result shows here once it ends.
+	{notice !== undefined && error === null && (
+		<Alert variant="success" data-notice={done}>
+			{notice}
 		</Alert>
 	)}
+	<section aria-labelledby="waits" class="flex flex-col gap-3" data-waits>
+		<div class="flex flex-col gap-1">
+			<h2 id="waits" class="text-lg font-semibold">
+				How long to wait
+			</h2>
+			<p class="text-sm text-muted-foreground">
+				The healer calls something a problem once it has waited longer than this. Shorter waits tell
+				you sooner; longer ones leave slow downloads and late releases alone.
+			</p>
+		</div>
+		{!preferences.ok ? (
+			<Alert variant="destructive" title="The waits couldn't be read">
+				{preferences.message}
+			</Alert>
+		) : (
+			<form method="post" class="flex flex-col gap-4">
+				<div class="grid gap-4 sm:grid-cols-2">
+					{WAITS.map((wait) => (
+						<Field>
+							<FieldLabel for={`wait-${wait.name}`}>{wait.label}</FieldLabel>
+							<div class="flex gap-2">
+								<Input
+									id={`wait-${wait.name}`}
+									name={wait.name}
+									type="number"
+									inputmode="numeric"
+									min={1}
+									required
+									disabled={!admin || undefined}
+									value={`${shown(preferences.data.waits[wait.name]).value}`}
+									aria-describedby={`wait-${wait.name}-hint`}
+									class="w-24"
+								/>
+								<Select
+									name={`${wait.name}Unit`}
+									aria-label={`${wait.label}, unit`}
+									disabled={!admin || undefined}
+								>
+									{UNITS.map((unit) => (
+										<option
+											value={unit.id}
+											selected={
+												shown(preferences.data.waits[wait.name]).unit === unit.id || undefined
+											}
+										>
+											{unit.label}
+										</option>
+									))}
+								</Select>
+							</div>
+							<p id={`wait-${wait.name}-hint`} class="text-xs text-muted-foreground">
+								{wait.hint} Out of the box: {spokenWait(preferences.data.defaults[wait.name])}.
+							</p>
+						</Field>
+					))}
+				</div>
+				{admin ? (
+					<div class="flex flex-wrap gap-2">
+						<Button type="submit" name="intent" value="waits">
+							Save
+						</Button>
+						<Button type="submit" name="intent" value="defaults" variant="outline" formnovalidate>
+							Back to the defaults
+						</Button>
+					</div>
+				) : (
+					<p class="text-sm text-muted-foreground">Only an admin can change these.</p>
+				)}
+			</form>
+		)}
+	</section>
 	{admin && (
-		<form method="post">
-			<Button type="submit" variant="outline" size="sm">
+		<section aria-labelledby="check" class="flex flex-col gap-3">
+			<h2 id="check" class="text-lg font-semibold">
 				Check now
-			</Button>
-		</form>
+			</h2>
+			<p class="text-sm text-muted-foreground">
+				The healer reads the queues every minute and the libraries every few. Ask for either now
+				when you have just changed something and do not want to wait.
+			</p>
+			<form method="post" class="flex flex-wrap gap-2">
+				<Button type="submit" name="intent" value="recheck" variant="outline" size="sm">
+					Check libraries and queues
+				</Button>
+				<Button type="submit" name="intent" value="check" variant="outline" size="sm">
+					Check the apps' settings
+				</Button>
+			</form>
+		</section>
 	)}
+	<div class="flex flex-col gap-1">
+		<h2 class="text-lg font-semibold">The apps' own settings</h2>
+		<p class="text-sm text-muted-foreground">
+			octarr compares what Sonarr, Radarr and the others are set to with a document on the server,
+			and lists where they differ.
+		</p>
+	</div>
 	{!desired.ok ? (
 		<Alert variant="destructive" title="The desired state couldn't be read">
 			{desired.message}
 		</Alert>
 	) : !desired.data.configured ? (
 		<EmptyState
-			title="No desired state"
-			description="Point OCTARR_HEALER_DESIRED at a TOML file and octarr compares the apps with it on every check."
+			title="Nothing to compare with yet"
+			description="Point OCTARR_HEALER_DESIRED at a TOML file that says how the apps should be set, and octarr compares them with it on every check."
 		/>
 	) : (
 		<Card class="flex flex-col gap-3" data-desired>
 			<div class="flex flex-wrap items-center gap-2">
-				<h2 class="text-base font-medium">Desired state</h2>
+				<h3 class="text-base font-medium">Desired state</h3>
 				{desired.data.hashShort !== null && (
 					<code class="rounded bg-muted px-1.5 py-0.5 text-xs" data-hash={desired.data.hash}>
 						{desired.data.hashShort}
@@ -112,7 +260,7 @@ const open = runtime.ok
 				)}
 				{desired.data.loadedAt !== null && (
 					<span class="text-sm text-muted-foreground">
-						loaded <Time datetime={epoch(desired.data.loadedAt)} />
+						loaded <Time datetime={desired.data.loadedAt} />
 					</span>
 				)}
 			</div>
@@ -121,9 +269,14 @@ const open = runtime.ok
 					{desired.data.error}
 				</Alert>
 			)}
-			<pre class="max-h-96 overflow-auto rounded-md bg-muted p-3 text-xs" data-assertions>
-				{JSON.stringify(desired.data.assertions, null, 2)}
-			</pre>
+			<details>
+				<summary class="cursor-pointer text-sm text-muted-foreground">
+					What the document asks for
+				</summary>
+				<pre class="mt-2 max-h-96 overflow-auto rounded-md bg-muted p-3 text-xs" data-assertions>
+					{JSON.stringify(desired.data.assertions, null, 2)}
+				</pre>
+			</details>
 		</Card>
 	)}
 	{desired.ok && desired.data.drift.length > 0 && (
@@ -178,7 +331,7 @@ const open = runtime.ok
 									<span class="font-medium">{incident.summary}</span>
 									<span class="text-sm text-muted-foreground">{incident.detail}</span>
 									<span class="text-xs text-muted-foreground">
-										{incident.cause} · since <Time datetime={epoch(incident.openedAt)} />, seen{' '}
+										{incident.cause} · since <Time datetime={incident.openedAt} />, seen{' '}
 										{incident.seen} {incident.seen === 1 ? 'time' : 'times'}
 									</span>
 								</Card>
@@ -212,7 +365,7 @@ const open = runtime.ok
 									)}
 								</TableCell>
 								<TableCell>
-									<Time datetime={epoch(contract.checkedAt)} />
+									<Time datetime={contract.checkedAt} />
 								</TableCell>
 							</TableRow>
 						))}
