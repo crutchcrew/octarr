@@ -109,7 +109,14 @@ test.describe('healer', () => {
 		const series = page.getByRole('region', { name: 'Series and their seasons' })
 
 		await expect(series.getByRole('rowheader', { name: 'Example Show', exact: true })).toBeVisible()
-		await expect(series.locator('[data-season-status="missing"]').first()).toContainText('Missing')
+		const gap = series.locator('[data-season-status="missing"]').first()
+
+		await expect(gap).toContainText(/\d+ missing/u)
+		// A season leads to its episodes, each with why it has no file
+		await gap.getByRole('link').click()
+		await expect(page).toHaveURL(/\/healer\/explain\?app=[^&]+&series=\d+&season=\d+$/u)
+		await expect(page.locator('[data-item-state]').first()).toBeVisible()
+		await page.goBack()
 		await expect(page.getByRole('region', { name: 'Movies in the library' })).toBeVisible()
 		expect(problems).toEqual([])
 	})

@@ -35,8 +35,14 @@ describe('healer labels', () => {
 	})
 
 	it('marks a ghost row and a season nobody covers', () => {
-		expect(link('ghost')).toEqual({ label: 'Ghost', variant: 'destructive' })
-		expect(season('not_covered')).toEqual({ label: 'Not covered', variant: 'warning' })
+		expect(link('ghost')).toEqual({
+			label: 'Gone from the download client',
+			variant: 'destructive',
+		})
+		expect(season('not_covered')).toEqual({
+			label: 'Aired, not monitored',
+			variant: 'warning',
+		})
 		expect(season('later')).toEqual({ label: 'Later', variant: 'neutral' })
 	})
 

@@ -284,7 +284,7 @@ test.describe('healer incidents and explanations', () => {
 		await showsTheIncident(page)
 
 		await page.goto('/healer/explain?q=Example+Show')
-		await expect(page.locator('[data-why]').first()).toBeVisible()
+		await expect(page.locator('[data-why]').first()).not.toBeEmpty()
 		await expect(page.locator('[data-show-report]').first()).toBeVisible()
 
 		await page.goto('/healer/explain')

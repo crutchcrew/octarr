@@ -3,7 +3,6 @@ import type { LibraryAnswer } from '@octarr/core/api/healer-library'
 import type { Answer } from '@octarr/core/server/engine/transport'
 import { Alert } from '@octarr/ui/alert'
 import { Badge } from '@octarr/ui/badge'
-import { Card } from '@octarr/ui/card'
 import { EmptyState } from '@octarr/ui/empty-state'
 import {
 	Table,
@@ -16,14 +15,54 @@ import {
 } from '@octarr/ui/table'
 import { Time } from '@octarr/ui/time'
 
-import { season, spoken } from '#/lib/healer'
+import {
+	coverage,
+	movieHref,
+	movieNote,
+	movieStatus,
+	seasonStatus,
+	showHref,
+	showIncomplete,
+	showStatus,
+} from '#/lib/library'
 
 interface Props {
 	/* Every series with its seasons, and every movie. */
 	library: Answer<LibraryAnswer>
+	/* Whether only what lacks something is listed. */
+	missingOnly: boolean
 }
 
-const { library } = Astro.props
+const { library, missingOnly } = Astro.props
+
+const everySeries = library.ok ? library.data.series : []
+
+const everyMovie = library.ok ? library.data.movies : []
+
+const gappedSeries = everySeries.filter((series) => showIncomplete(series.progress, series.seasons))
+
+const gappedMovies = everyMovie.filter(
+	(movie) => !movie.hasFile && movie.monitored && movie.state !== 'not_due',
+)
+
+const series = missingOnly ? gappedSeries : everySeries
+
+const movies = missingOnly ? gappedMovies : everyMovie
+
+const views = [
+	{
+		id: 'all',
+		label: 'Everything',
+		count: everySeries.length + everyMovie.length,
+		href: '/healer/library',
+	},
+	{
+		id: 'missing',
+		label: 'Missing something',
+		count: gappedSeries.length + gappedMovies.length,
+		href: '/healer/library?show=missing',
+	},
+]
 ---
 
 <div class="flex flex-col gap-6" data-healer-library>
@@ -51,97 +90,106 @@ const { library } = Astro.props
 					Missing counts the last list that app gave, until it answers again.
 				</Alert>
 			)}
-			<Card class="flex flex-col gap-3" data-library-totals>
-				<p class="text-sm">
-					Read <Time datetime={library.data.lastFullAt} />:{' '}
+			<div class="flex flex-col gap-3" data-library-totals>
+				<p class="text-sm text-muted-foreground">
 					<span class="tabular-nums">{library.data.totals.series}</span> series and{' '}
-					<span class="tabular-nums">{library.data.totals.movies}</span> movies.
+					<span class="tabular-nums">{library.data.totals.movies}</span> movies, read{' '}
+					<Time datetime={library.data.lastFullAt} />.{' '}
+					<span data-total="missing">
+						<span class="text-foreground tabular-nums">{library.data.totals.missing}</span> episodes
+						and movies are missing
+					</span>
+					{library.data.totals.notCovered > 0 && (
+						<span data-total="not-covered">
+							, and <span class="tabular-nums">{library.data.totals.notCovered}</span> more aired in
+							seasons that are not monitored
+						</span>
+					)}
+					. Open a show, a season or a movie to see why and what you can do.
 				</p>
-				<dl class="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-					<div class="flex flex-col" data-total="missing">
-						<dt class="text-muted-foreground">Missing</dt>
-						<dd class="text-2xl font-semibold tabular-nums">{library.data.totals.missing}</dd>
-					</div>
-					<div class="flex flex-col" data-total="not-covered">
-						<dt class="text-muted-foreground">Not covered</dt>
-						<dd class="text-2xl font-semibold tabular-nums">{library.data.totals.notCovered}</dd>
-					</div>
-					<div class="flex flex-col" data-total="unmonitored-seasons">
-						<dt class="text-muted-foreground">Unmonitored seasons</dt>
-						<dd class="text-2xl font-semibold tabular-nums">
-							{library.data.totals.seasonsUnmonitored}
-						</dd>
-					</div>
-					<div class="flex flex-col" data-total="present">
-						<dt class="text-muted-foreground">With a file</dt>
-						<dd class="text-2xl font-semibold tabular-nums">{library.data.totals.present}</dd>
-					</div>
-				</dl>
-				<p class="text-xs text-muted-foreground">
-					Not covered counts aired episodes in seasons nobody monitors. The apps don't list them as
-					missing, because they were never asked for.
-				</p>
-				{library.data.wanted.length > 0 && (
-					<ul class="flex flex-col gap-1 text-xs text-muted-foreground" aria-label="Wanted lists">
-						{library.data.wanted.map((list) => (
-							<li data-wanted={list.app} data-wanted-stale={list.staleSince !== null || undefined}>
-								{list.app} lists <span class="tabular-nums">{list.ids.length}</span>{' '}
-								{list.kind === 'movie' ? 'movies' : 'episodes'} as wanted
-								{list.staleSince !== null && (
-									<>
-										, as of <Time datetime={list.staleSince} />
-									</>
-								)}
-								.
-							</li>
-						))}
-					</ul>
-				)}
-			</Card>
+				<nav aria-label="What to list" class="flex flex-wrap gap-2 text-sm">
+					{views.map((view) => (
+						<a
+							href={view.href}
+							aria-current={(view.id === 'missing') === missingOnly ? 'page' : undefined}
+							class="rounded-full border border-border px-3 py-1 text-muted-foreground hover:text-foreground aria-[current=page]:border-accent aria-[current=page]:text-foreground"
+							data-view={view.id}
+						>
+							{view.label} <span class="tabular-nums">{view.count}</span>
+						</a>
+					))}
+				</nav>
+			</div>
 
-			{library.data.series.length > 0 && (
+			{missingOnly && series.length === 0 && movies.length === 0 && (
+				<p class="text-sm text-muted-foreground" data-nothing-missing>
+					Nothing that aired or was released is missing.
+				</p>
+			)}
+
+			{series.length > 0 && (
 				<section aria-labelledby="series" class="flex flex-col gap-3">
 					<h2 id="series" class="text-lg font-semibold">
 						Series
 					</h2>
 					<Table label="Series and their seasons">
 						<TableCaption>
-							Each season: its status, then the episodes with a file of those that aired.
+							Each season: the episodes with a file, of those that aired. Open one for its episodes.
 						</TableCaption>
 						<TableHeader>
 							<TableRow>
 								<TableHead>Series</TableHead>
+								<TableHead>Now</TableHead>
 								<TableHead>Seasons</TableHead>
 							</TableRow>
 						</TableHeader>
 						<TableBody>
-							{library.data.series.map((series) => (
-								<TableRow data-series={series.id}>
+							{series.map((one) => (
+								<TableRow data-series={one.id}>
 									<TableHead scope="row" class="align-top">
-										{series.title}
-										{!series.monitored && (
+										<a
+											href={showHref(one.app, one.id)}
+											class="underline-offset-4 hover:underline focus-visible:underline"
+										>
+											{one.title}
+										</a>
+									</TableHead>
+									<TableCell class="align-top whitespace-nowrap">
+										<Badge variant={showStatus(one.progress).variant} data-show-status>
+											{showStatus(one.progress).label}
+										</Badge>
+										<span class="block text-xs text-muted-foreground">
+											{coverage(one.progress)}
+										</span>
+										{!one.monitored && (
 											<span class="block text-xs text-muted-foreground">Not monitored</span>
 										)}
-									</TableHead>
+										{one.progress.nextAirAt !== null && (
+											<span class="block text-xs text-muted-foreground">
+												Next episode <Time datetime={one.progress.nextAirAt} />
+											</span>
+										)}
+									</TableCell>
 									<TableCell>
-										<ul class="flex flex-wrap gap-2" aria-label={`Seasons of ${series.title}`}>
-											{series.seasons
+										<ul class="flex flex-wrap gap-2" aria-label={`Seasons of ${one.title}`}>
+											{one.seasons
 												.filter((cell) => cell.number > 0 || cell.present > 0)
 												.map((cell) => (
-													<li
-														class="flex flex-col items-start gap-1 rounded-md border border-border px-2 py-1"
-														data-season={cell.number}
-														data-season-status={cell.status}
-													>
-														<span class="text-xs text-muted-foreground">
-															{cell.number === 0 ? 'Specials' : `Season ${cell.number}`}
-														</span>
-														<Badge variant={season(cell.status).variant}>
-															{season(cell.status).label}
-														</Badge>
-														<span class="text-xs tabular-nums">
-															{cell.present}/{cell.aired}
-														</span>
+													<li data-season={cell.number} data-season-status={cell.status}>
+														<a
+															href={showHref(one.app, one.id, cell.number)}
+															class="flex flex-col items-start gap-1 rounded-md border border-border px-2 py-1 hover:bg-hover focus-visible:bg-hover"
+														>
+															<span class="text-xs text-muted-foreground">
+																{cell.number === 0 ? 'Specials' : `Season ${cell.number}`}{' '}
+																<span class="text-foreground tabular-nums">
+																	{cell.present}/{cell.aired}
+																</span>
+															</span>
+															<Badge variant={seasonStatus(cell).variant}>
+																{seasonStatus(cell).label}
+															</Badge>
+														</a>
 													</li>
 												))}
 										</ul>
@@ -153,7 +201,7 @@ const { library } = Astro.props
 				</section>
 			)}
 
-			{library.data.movies.length > 0 && (
+			{movies.length > 0 && (
 				<section aria-labelledby="movies" class="flex flex-col gap-3">
 					<h2 id="movies" class="text-lg font-semibold">
 						Movies
@@ -162,29 +210,30 @@ const { library } = Astro.props
 						<TableHeader>
 							<TableRow>
 								<TableHead>Movie</TableHead>
-								<TableHead>File</TableHead>
-								<TableHead>State</TableHead>
+								<TableHead>Now</TableHead>
 							</TableRow>
 						</TableHeader>
 						<TableBody>
-							{library.data.movies.map((movie) => (
+							{movies.map((movie) => (
 								<TableRow data-movie={movie.id}>
 									<TableHead scope="row">
-										{movie.title}
-										{movie.year > 0 && <span class="text-muted-foreground"> ({movie.year})</span>}
+										<a
+											href={movieHref(movie.app, movie.id)}
+											class="underline-offset-4 hover:underline focus-visible:underline"
+										>
+											{movie.title}
+										</a>
+										{movie.year > 0 && (
+											<span class="font-normal text-muted-foreground"> ({movie.year})</span>
+										)}
 									</TableHead>
 									<TableCell>
-										{movie.hasFile ? (
-											<Badge variant="success">Has a file</Badge>
-										) : movie.missing ? (
-											<Badge variant="destructive">Missing</Badge>
-										) : (
-											<Badge>No file</Badge>
+										<Badge variant={movieStatus(movie).variant} data-movie-status>
+											{movieStatus(movie).label}
+										</Badge>
+										{movieNote(movie) !== null && (
+											<span class="ms-2 text-sm text-muted-foreground">{movieNote(movie)}</span>
 										)}
-									</TableCell>
-									<TableCell class="text-muted-foreground">
-										{movie.state === null ? 'Not monitored' : spoken(movie.state)}
-										{movie.overdue && <span class="text-warning"> · overdue</span>}
 									</TableCell>
 								</TableRow>
 							))}

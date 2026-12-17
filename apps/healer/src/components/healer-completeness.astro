@@ -16,6 +16,8 @@ import {
 import { Time } from '@octarr/ui/time'
 
 import { explainHref, nextPageHref, season } from '#/lib/healer'
+import { coverage, showHref, showStatus } from '#/lib/library'
+import { causeName } from '#/lib/triage'
 
 interface Props {
 	/* Every season of a page of the shows the query names. */
@@ -29,16 +31,11 @@ interface Props {
 const { answer, query, later } = Astro.props
 
 const next = answer.ok ? nextPageHref('/healer/explain', query, answer.data.nextCursor) : undefined
-
-/* The page of one show's report. */
-function showHref(app: string, id: number): string {
-	return `/healer/explain?${new URLSearchParams({ app, series: `${id}` })}`
-}
 ---
 
 <section aria-labelledby="completeness" class="flex flex-col gap-3" data-healer-completeness>
 	<h2 id="completeness" class="text-lg font-semibold">
-		Is it complete?
+		{answer.ok && answer.data.detailed ? 'Season by season' : 'Every show'}
 	</h2>
 	{!answer.ok && (
 		<Alert variant="destructive" title="The healer didn't answer" data-completeness-failed>
@@ -61,23 +58,23 @@ function showHref(app: string, id: number): string {
 				<span class="tabular-nums">{answer.data.showsComplete}</span> of{' '}
 				<span class="tabular-nums">{answer.data.matched}</span> shows complete;{' '}
 				<span class="tabular-nums">{answer.data.totals.absent}</span> aired episodes have no file,{' '}
-				<span class="tabular-nums">{answer.data.totals.notCovered}</span> of them in seasons nobody
-				monitors. Read <Time datetime={answer.data.lastFullAt} />.
+				<span class="tabular-nums">{answer.data.totals.notCovered}</span> of them in seasons that
+				are not monitored. Read <Time datetime={answer.data.lastFullAt} />.
 			</p>
 
 			{!answer.data.detailed && answer.data.shows.length > 0 && (
 				<Table label="Completeness of every show">
 					<TableCaption>
-						Aired episodes with a file, of those that aired, in every season above 0, monitored or
-						not.
+						Episodes with a file, of those that aired, specials left out. Open a show for its
+						seasons and what each missing episode waits for.
 					</TableCaption>
 					<TableHeader>
 						<TableRow>
 							<TableHead>Show</TableHead>
 							<TableHead class="text-end">Files</TableHead>
 							<TableHead class="text-end">No file</TableHead>
-							<TableHead class="text-end">Not covered</TableHead>
-							<TableHead>Verdict</TableHead>
+							<TableHead class="text-end">Not monitored</TableHead>
+							<TableHead>Now</TableHead>
 						</TableRow>
 					</TableHeader>
 					<TableBody>
@@ -97,8 +94,8 @@ function showHref(app: string, id: number): string {
 								<TableCell class="text-end tabular-nums">{show.totals.absent}</TableCell>
 								<TableCell class="text-end tabular-nums">{show.totals.notCovered}</TableCell>
 								<TableCell>
-									<Badge variant={show.complete ? 'success' : 'destructive'}>
-										{show.complete ? 'Complete' : 'Not complete'}
+									<Badge variant={showStatus(show.progress).variant}>
+										{showStatus(show.progress).label}
 									</Badge>
 								</TableCell>
 							</TableRow>
@@ -113,9 +110,10 @@ function showHref(app: string, id: number): string {
 						<div class="flex flex-wrap items-center gap-2">
 							<h3 class="font-semibold">{show.title}</h3>
 							<span class="text-xs text-muted-foreground">{show.app}</span>
-							<Badge variant={show.complete ? 'success' : 'destructive'} data-show-complete>
-								{show.complete ? 'Complete' : 'Not complete'}
+							<Badge variant={showStatus(show.progress).variant} data-show-complete>
+								{showStatus(show.progress).label}
 							</Badge>
+							<span class="text-xs text-muted-foreground">{coverage(show.progress)}</span>
 						</div>
 						<p class="text-sm" data-verdict>
 							{show.verdict}
@@ -129,14 +127,19 @@ function showHref(app: string, id: number): string {
 									<TableHead class="text-end">Files</TableHead>
 									<TableHead class="text-end">No file</TableHead>
 									<TableHead class="text-end">Missing</TableHead>
-									<TableHead class="text-end">Not covered</TableHead>
+									<TableHead class="text-end">Not monitored</TableHead>
 								</TableRow>
 							</TableHeader>
 							<TableBody>
 								{show.seasons.map((one) => (
 									<TableRow data-season={one.number} data-season-status={one.status}>
 										<TableHead scope="row">
-											{one.number === 0 ? 'Specials' : `Season ${one.number}`}
+											<a
+												href={showHref(show.app, show.id, one.number)}
+												class="underline-offset-4 hover:underline focus-visible:underline"
+											>
+												{one.number === 0 ? 'Specials' : `Season ${one.number}`}
+											</a>
 											{!one.monitored && (
 												<span class="block text-xs text-muted-foreground">Not monitored</span>
 											)}
@@ -170,9 +173,7 @@ function showHref(app: string, id: number): string {
 													S{`${one.number}`.padStart(2, '0')}E{`${gap.episode}`.padStart(2, '0')}
 												</span>{' '}
 												{gap.cause !== null && (
-													<Badge variant="neutral" class="font-mono">
-														{gap.cause}
-													</Badge>
+													<span class="font-medium">{causeName(gap.cause, gap.cause)}.</span>
 												)}{' '}
 												{gap.key === null ? (
 													<span class="text-muted-foreground">{gap.explanation}</span>
