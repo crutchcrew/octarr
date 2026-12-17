@@ -37,6 +37,10 @@ fn write_the_api_types() -> Result<(), Box<dyn std::error::Error>> {
 	ServicesAnswer::export_all(&config)?;
 	HomeAnswer::export_all(&config)?;
 	ConfigAnswer::export_all(&config)?;
+	crate::manage::SavedAnswer::export_all(&config)?;
+	crate::manage::SaveAnswer::export_all(&config)?;
+	crate::manage::TrialAnswer::export_all(&config)?;
+	crate::manage::DiscoverAnswer::export_all(&config)?;
 	octarr_core::actions::LedgerAnswer::export_all(&config)?;
 	octarr_core::actions::ProposeAnswer::export_all(&config)?;
 	octarr_core::actions::DecisionsAnswer::export_all(&config)?;

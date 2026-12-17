@@ -15,7 +15,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get;
 use octarr_core::apps::Kind;
-use octarr_core::config::files;
+use octarr_core::config::files::{self, Credential};
 use octarr_core::db::unix_ms;
 use octarr_core::service::{
 	APPS_PAGE, NavEntry, Off, ServiceInfo, Services, State as ServiceState, SummaryOutcome, json,
@@ -278,6 +278,52 @@ fn version(reported: &str) -> Option<String> {
 	plausible.then(|| reported.to_owned())
 }
 
+/// Whether `text`, which an app sent, may hold what octarr signs in to that app with: its key, or
+/// the user name or the password of its login. What an app says of itself goes to everyone who
+/// may read the apps, and an address that leads to something which sends a request back, as a
+/// proxy's error page does, would send the credential there with it: such a text is not passed on.
+///
+/// Unicode can write what reads the same on a page in more ways than can be listed: characters
+/// of no width, letters that show nothing, marks that stand for others. So nothing outside ASCII
+/// is passed on from an app octarr signs in to. What is ASCII is compared with the credential as
+/// a reader would see the two, see [`bare`], both whole and as [`shown`] cuts it, whose mark
+/// could otherwise end a credential that ends so. This stops what reads as the credential on a
+/// page. It cannot stop an app that sets out to send its own key in another form, which no
+/// filter can.
+fn tells(credential: &Credential, text: &str) -> bool {
+	let parts = match credential {
+		Credential::None => return false,
+		Credential::Key(key) => [key.expose(), ""],
+		Credential::Login { username, password } => [username.as_str(), password.expose()],
+	};
+	let seen = [bare(text), bare(&shown(text))];
+
+	!text.is_ascii()
+		|| parts
+			.into_iter()
+			.map(bare)
+			.any(|part| !part.is_empty() && seen.iter().any(|seen| seen.contains(&part)))
+}
+
+/// What a reader makes out of a text: its characters without control characters and spaces, the
+/// ASCII letters in lower case, so that nothing put between the characters of a credential keeps
+/// it from being found. The three characters Unicode holds to be the same as an ASCII one stand
+/// as that one: a credential saved with one of them reads on a page as the text without it does.
+/// Every other character outside ASCII stays as it is, and a credential that has one is not to
+/// be found in an ASCII text.
+fn bare(text: &str) -> String {
+	text.chars()
+		.filter(|character| !character.is_control() && !character.is_whitespace())
+		.map(|character| match character {
+			// The Greek question mark, the Greek varia and the Kelvin sign
+			'\u{37e}' => ';',
+			'\u{1fef}' => '`',
+			'\u{212a}' => 'k',
+			other => other.to_ascii_lowercase(),
+		})
+		.collect()
+}
+
 /// Text an app sent, as a page may show it: without control characters, and at most [`SHOWN`]
 /// characters, the last of them `…` when it was cut.
 fn shown(text: &str) -> String {
@@ -322,6 +368,14 @@ fn health(entry: &Entry, on_demand: bool, now: Instant, now_ms: i64) -> HealthVi
 		checked_at
 	};
 	let idle = idle(on_demand, &health);
+	let credential = &entry.app.credential;
+	let said = |text: &str| {
+		if tells(credential, text) {
+			"(not shown)".to_owned()
+		} else {
+			shown(text)
+		}
+	};
 	let (contract, drift) = match health.contract {
 		ContractStatus::Unknown => (ContractView::Unknown, Vec::new()),
 		ContractStatus::Ok => (ContractView::Ok, Vec::new()),
@@ -330,9 +384,9 @@ fn health(entry: &Entry, on_demand: bool, now: Instant, now_ms: i64) -> HealthVi
 			drift
 				.into_iter()
 				.map(|drift| DriftView {
-					what: shown(&drift.what),
-					expected: shown(&drift.expected),
-					found: shown(&drift.found),
+					what: said(&drift.what),
+					expected: said(&drift.expected),
+					found: said(&drift.found),
 				})
 				.collect(),
 		),
@@ -340,7 +394,11 @@ fn health(entry: &Entry, on_demand: bool, now: Instant, now_ms: i64) -> HealthVi
 
 	HealthView {
 		reachable: health.reachable,
-		version: health.version.as_deref().and_then(version),
+		version: health
+			.version
+			.as_deref()
+			.filter(|reported| !tells(credential, reported))
+			.and_then(version),
 		contract,
 		drift,
 		last_error: health.last_error.map(|error| error.class),

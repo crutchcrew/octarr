@@ -1,5 +1,6 @@
 //! The configuration directory while the engine runs: read at boot, and again on SIGHUP and
-//! whenever its files change.
+//! whenever its files change. The apps saved on the Apps page are read with it, and again
+//! whenever that page changes one.
 //!
 //! A version with a problem is turned down whole: it is logged once with every problem, counted,
 //! and shown on the Apps page, and the running one stays. A good version rebuilds only the apps
@@ -20,6 +21,7 @@ use tokio::sync::OnceCell;
 use tokio::time::MissedTickBehavior;
 
 use crate::apps::{AppRegistry, Changes, HEALTH_JOB};
+use crate::saved::Saved;
 
 /// How often the directory's names, sizes and modification times are compared.
 pub const POLL_EVERY: Duration = Duration::from_secs(3);
@@ -33,6 +35,8 @@ pub enum Reason {
 	Boot,
 	Hangup,
 	Changed,
+	/// The Apps page saved or removed an app.
+	Saved,
 }
 
 impl Reason {
@@ -41,6 +45,7 @@ impl Reason {
 			Self::Boot => "at boot",
 			Self::Hangup => "on SIGHUP",
 			Self::Changed => "after a change in the config directory",
+			Self::Saved => "after a change on the Apps page",
 		}
 	}
 }
@@ -56,6 +61,8 @@ pub struct Reloader {
 	ids: Vec<&'static str>,
 	services: Services,
 	registry: Arc<AppRegistry>,
+	/// The apps saved on the Apps page, which join those of the directory.
+	saved: Option<Arc<Saved>>,
 	jobs: OnceCell<JobsHandle>,
 	metrics: ReloadMetrics,
 	/// The hash on the info series now, to take its series down when it changes.
@@ -64,6 +71,9 @@ pub struct Reloader {
 	/// this, so a change made while a read ran, or between the boot's read and the first poll,
 	/// is read too.
 	seen: Mutex<Fingerprint>,
+	/// One reload at a time, from its read to its apply: a slower read of an older state can
+	/// never be applied over a newer one, which would bring back an app that was just removed.
+	turn: tokio::sync::Mutex<()>,
 }
 
 impl Reloader {
@@ -81,6 +91,7 @@ impl Reloader {
 			ids: services.ids(),
 			services,
 			registry,
+			saved: None,
 			jobs: OnceCell::new(),
 			metrics: ReloadMetrics {
 				reloads: metrics.counter(
@@ -96,7 +107,17 @@ impl Reloader {
 			},
 			hash: Mutex::new(None),
 			seen: Mutex::new(None),
+			turn: tokio::sync::Mutex::new(()),
 		})
+	}
+
+	/// The same reloader, reading the apps saved on the Apps page beside those of the directory.
+	#[must_use]
+	pub fn with_saved(self, saved: Arc<Saved>) -> Self {
+		Self {
+			saved: Some(saved),
+			..self
+		}
 	}
 
 	/// The directory's names, sizes and modification times now, read on a blocking thread.
@@ -114,8 +135,35 @@ impl Reloader {
 		let _ = self.jobs.set(jobs);
 	}
 
-	/// Reads the directory now, on a blocking thread: a slow disk holds up no request.
+	/// Reads the directory and the saved apps now. A saved app that cannot run, because its key
+	/// is gone or a file declares its name, is left out and said: every app a file declares, and
+	/// every other saved one, runs all the same. When the saved apps cannot be read at all the
+	/// read is turned down like a file with a problem, so what runs keeps running.
 	async fn load(&self) -> Result<AppsConfig, FilesError> {
+		let config = self.load_files().await?;
+		let Some(saved) = &self.saved else {
+			return Ok(config);
+		};
+		let (apps, unread) = match saved.apps().await {
+			Ok(read) => read,
+			Err(problem) => {
+				return Err(FilesError {
+					files: config.files,
+					problems: vec![problem],
+				});
+			}
+		};
+		let (config, clashing) = config.with_saved(apps);
+
+		for problem in unread.iter().chain(&clashing) {
+			log::warn(format_args!("[apps] {problem}"));
+		}
+
+		Ok(config)
+	}
+
+	/// Reads the directory now, on a blocking thread: a slow disk holds up no request.
+	async fn load_files(&self) -> Result<AppsConfig, FilesError> {
 		let dir = self.dir.clone();
 		let ids = self.ids.clone();
 
@@ -137,6 +185,7 @@ impl Reloader {
 	/// Reads the directory and runs what it says, or keeps the running version if it has a
 	/// problem.
 	pub async fn reload(&self, reason: Reason) {
+		let _turn = self.turn.lock().await;
 		let seen = self.fingerprint().await;
 		*self.seen.lock().unwrap_or_else(PoisonError::into_inner) = seen;
 

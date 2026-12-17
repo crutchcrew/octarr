@@ -8,6 +8,7 @@ use std::time::Duration;
 use axum::Router;
 use octarr_core::actions::{self, Kernel};
 use octarr_core::config::Config;
+use octarr_core::config::vault::Keys;
 use octarr_core::db::Database;
 use octarr_core::events::Events;
 use octarr_core::jobs::{CORE_OWNER, Job, JobError, JobsHandle};
@@ -20,8 +21,11 @@ use tokio::task::JoinHandle;
 
 use crate::api;
 use crate::apps::{AppRegistry, HEALTH_JOB};
+use crate::discover::Discoverer;
+use crate::manage::{self, Manage};
 use crate::notify::Outbox;
 use crate::reload::{Reason, Reloader};
+use crate::saved::Saved;
 
 /// The threads the services' summaries run on, apart from those that serve requests: two, so one
 /// summary that keeps its thread busy leaves the others room.
@@ -133,6 +137,8 @@ pub struct Mounted {
 	jobs: Vec<Job>,
 	apps: Arc<AppRegistry>,
 	reloader: Arc<Reloader>,
+	/// What the Apps page saves, and looks for apps with.
+	manage: Arc<Manage>,
 	/// The one path every write to an app takes, whoever asks for it.
 	actions: Kernel,
 	/// The storage sentinels the kernel's watch looks for.
@@ -191,6 +197,7 @@ impl Mounted {
 				registry: Arc::clone(&self.apps),
 				services: self.services.clone(),
 			})))
+			.merge(manage::routes(Arc::clone(&self.manage)))
 			.merge(actions::routes(self.actions.clone()))
 	}
 
@@ -252,6 +259,12 @@ pub async fn mount(
 			.telling(events)
 			.probed_on_demand(octarr_downloads::KINDS),
 	);
+	// The apps saved on the Apps page, their credentials sealed under a key that is not in the
+	// database
+	let saved = Arc::new(Saved::new(
+		db.clone(),
+		Keys::new(config.apps.key.clone(), &config.storage.data_dir),
+	));
 	let reloader = Arc::new(
 		Reloader::new(
 			config.apps.config_dir.clone(),
@@ -259,8 +272,15 @@ pub async fn mount(
 			Arc::clone(&apps),
 			registry,
 		)
-		.map_err(|problem| problem.to_string())?,
+		.map_err(|problem| problem.to_string())?
+		.with_saved(Arc::clone(&saved)),
 	);
+	let manage = Arc::new(Manage {
+		saved,
+		registry: Arc::clone(&apps),
+		reloader: Arc::clone(&reloader),
+		discoverer: Discoverer::new()?,
+	});
 
 	reloader.reload(Reason::Boot).await;
 	// A call the last boot never saw the end of is read back before anything new is proposed,
@@ -283,6 +303,7 @@ pub async fn mount(
 		jobs,
 		apps,
 		reloader,
+		manage,
 		actions: kernel,
 		sentinels: config.actions.sentinels.clone(),
 		outbox,

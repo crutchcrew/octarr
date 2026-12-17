@@ -19,6 +19,8 @@ use serde_json::Value;
 use tokio::sync::watch;
 use tower::ServiceExt as _;
 
+use octarr_core::config::Secret;
+
 use super::*;
 
 #[test]
@@ -56,6 +58,88 @@ fn a_version_is_shown_only_when_it_reads_like_one() {
 	assert_eq!(version("4.0 <script>"), None);
 	assert_eq!(version("4.0\n1"), None);
 	assert_eq!(version(&"9".repeat(65)), None);
+}
+
+#[test]
+fn text_that_holds_the_apps_own_credential_is_not_passed_on() {
+	let key = Credential::Key(Secret::new("0123456789abcdef".to_owned()));
+	let login = Credential::Login {
+		username: "octarr".to_owned(),
+		password: Secret::new("the-password".to_owned()),
+	};
+
+	assert!(tells(&key, "0123456789abcdef"));
+	assert!(tells(&key, "4.0.15-0123456789abcdef"));
+	assert!(!tells(&key, "4.0.15.2941"));
+	assert!(tells(&login, "expected the-password"));
+	assert!(tells(&login, "signed in as octarr"));
+	assert!(!tells(&login, "4.0.15.2941"));
+	// What a page shows has no control characters: a credential broken up with them is one again
+	assert!(tells(&key, "01234567\u{1b}89abcdef"));
+	assert!(tells(&login, "the-pass\r\nword"));
+	// Nor does a character of no width show, and a reader takes the other case for the same
+	assert!(tells(&key, "01234567\u{200b}89abcdef"));
+	assert!(tells(&key, "0123456789ABCDEF"));
+	assert!(tells(&login, "The-Pass word"));
+	assert!(!tells(&Credential::None, ""));
+}
+
+#[test]
+fn a_credential_is_found_however_unicode_or_the_cut_of_a_long_text_writes_it() {
+	let key = Credential::Key(Secret::new("0123456789abcdef".to_owned()));
+	let cut = Credential::Key(Secret::new("abc…".to_owned()));
+	let accented = Credential::Login {
+		username: "renée".to_owned(),
+		password: Secret::new("a;b".to_owned()),
+	};
+	let long = format!("{}abc{}", "x".repeat(SHOWN - 4), "y".repeat(10));
+
+	// The mark a long text is cut with would end such a key for it: the text is cut after `abc`
+	assert!(shown(&long).ends_with("abc…"));
+	assert!(tells(&cut, &long));
+	// Nothing outside ASCII is passed on from an app octarr signs in to: not a letter that shows
+	// nothing, not a mark that stands for a semicolon, not an accent written apart
+	assert!(tells(&key, "01234567\u{3164}89abcdef"));
+	assert!(tells(&accented, "a\u{37e}b"));
+	assert!(tells(&accented, "rene\u{301}e"));
+	assert!(tells(&accented, "Jellyfin Sérver"));
+	assert!(tells(&key, "Jellyfin Sérver"));
+	// What is ASCII is passed on unless it holds a credential
+	assert!(!tells(&accented, "Jellyfin Server"));
+	assert!(tells(&accented, "expected a;b"));
+	assert!(!tells(&Credential::None, "Jellyfin Sérver"));
+	// What an ordinary app says of itself is passed on
+	let hex = Credential::Key(Secret::new("9f8e7d6c5b4a39281706f5e4d3c2b1a0".to_owned()));
+	let admin = Credential::Login {
+		username: "admin".to_owned(),
+		password: Secret::new("correct horse battery staple".to_owned()),
+	};
+	// A credential with characters outside ASCII is looked for whole: what is left of it without
+	// them is not, or a password in another script would hide every version with a `1` in it
+	let other_script = Credential::Login {
+		username: "пользователь".to_owned(),
+		password: Secret::new("正しい馬電池ホチキス1".to_owned()),
+	};
+	// The Kelvin sign reads as a K, and Unicode holds the two to be the same
+	let kelvin = Credential::Key(Secret::new("my\u{212a}ey123".to_owned()));
+	// A credential that is the mark of a cut alone is shown by every text that is cut
+	let mark = Credential::Key(Secret::new("…".to_owned()));
+
+	for said in [
+		"4.0.15.2941",
+		"10.11.5",
+		"Sonarr",
+		"Jellyfin Server",
+		"FlareSolverr is ready!",
+	] {
+		assert!(!tells(&hex, said), "{said}");
+		assert!(!tells(&admin, said), "{said}");
+		assert!(!tells(&other_script, said), "{said}");
+		assert!(!tells(&kelvin, said), "{said}");
+		assert!(!tells(&mark, said), "{said}");
+	}
+	assert!(tells(&kelvin, "found myKey123"));
+	assert!(tells(&mark, &long));
 }
 
 #[test]
