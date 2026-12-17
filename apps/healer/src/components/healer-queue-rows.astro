@@ -1,0 +1,172 @@
+---
+import type { QueueRow } from '@octarr/core/api/healer-queue'
+import { Badge } from '@octarr/ui/badge'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@octarr/ui/table'
+import { Time } from '@octarr/ui/time'
+
+import { incidentHref, link, permille, spoken } from '#/lib/healer'
+import { counted } from '#/lib/outcomes'
+import { collapse, downloads, rowStatus, transferHref } from '#/lib/queue'
+import { causeName } from '#/lib/triage'
+
+interface Props {
+	/* Queue rows of Sonarr and Radarr, each with the download it is joined to. */
+	rows: QueueRow[]
+	/* What the table is called. */
+	label: string
+	/* Whether a row links to the problem it is part of: not on that problem's own page. */
+	problems?: boolean
+}
+
+const { rows, label, problems = true } = Astro.props
+
+/* The messages shown before the rest fold away. */
+const SHOWN = 3
+
+/* One row for a download, with everything the app said of any of its items. */
+const shown = downloads(rows).map(({ row, rest }) => ({
+	row,
+	rest,
+	said: collapse([row, ...rest].flatMap((one) => one.messages)),
+}))
+---
+
+<Table label={label}>
+	<TableHeader>
+		<TableRow>
+			<TableHead>Download</TableHead>
+			<TableHead>Status</TableHead>
+			<TableHead>What the app says</TableHead>
+			<TableHead>Open</TableHead>
+		</TableRow>
+	</TableHeader>
+	<TableBody>
+		{shown.map(({ row, rest, said }) => (
+			<TableRow data-queue-row={`${row.app}:${row.id}`} data-link={row.link}>
+				<TableHead scope="row" class="max-w-80 align-top break-words">
+					{row.unknownSeries ? <Badge variant="warning">Not in the library</Badge> : row.item}
+					{rest.length > 0 && (
+						<details class="text-xs font-normal text-muted-foreground" data-same-download>
+							<summary class="cursor-pointer">
+								and {counted(rest.length, 'more item')} in this download
+							</summary>
+							<ul class="mt-1 flex flex-col gap-0.5">
+								{rest.map((other) => (
+									<li>
+										{other.itemKey === null ? (
+											(other.item ?? 'Not in the library')
+										) : (
+											<a
+												href={`/healer/explain?${new URLSearchParams({ key: other.itemKey })}`}
+												class="underline-offset-4 hover:underline"
+											>
+												{other.item ?? 'Item'}
+											</a>
+										)}
+										{problems &&
+											other.incidentId !== null &&
+											other.incidentId !== row.incidentId && (
+												<>
+													{' · '}
+													<a
+														href={incidentHref(other.incidentId)}
+														class="text-accent underline-offset-4 hover:underline"
+													>
+														Problem
+													</a>
+												</>
+											)}
+									</li>
+								))}
+							</ul>
+						</details>
+					)}
+					<span class="block text-xs font-normal text-muted-foreground">
+						{row.title ?? 'Untitled release'}
+					</span>
+					<span class="block text-xs font-normal text-muted-foreground">
+						{row.app} · in the queue since <Time datetime={row.firstSeenAt} />
+					</span>
+				</TableHead>
+				<TableCell class="align-top">
+					<Badge variant={rowStatus(row).variant}>{rowStatus(row).label}</Badge>
+					{row.transfer === null ? (
+						<span class="block text-xs text-muted-foreground" data-transfer-link>
+							{link(row.link).label}
+						</span>
+					) : (
+						<span class="block text-xs text-muted-foreground" data-transfer-link>
+							{link(row.link).label} to {row.transfer.client}: {spoken(row.transfer.state)},{' '}
+							{permille(row.transfer.progress)}
+						</span>
+					)}
+				</TableCell>
+				<TableCell class="max-w-md align-top text-sm text-muted-foreground">
+					{row.cause !== null && (
+						<p class="text-foreground">{causeName(row.cause, row.causeTitle ?? row.cause)}</p>
+					)}
+					{said.length === 0 && row.cause === null && '—'}
+					{said.length > 0 && (
+						<ul class="flex flex-col gap-0.5 text-xs" data-messages>
+							{said.slice(0, SHOWN).map((said) => (
+								<li>
+									{said.text}
+									{said.count > 1 && <span class="tabular-nums"> ×{said.count}</span>}
+								</li>
+							))}
+						</ul>
+					)}
+					{said.length > SHOWN && (
+						<details class="text-xs">
+							<summary class="cursor-pointer">{said.length - SHOWN} more</summary>
+							<ul class="mt-1 flex flex-col gap-0.5">
+								{said.slice(SHOWN).map((said) => (
+									<li>
+										{said.text}
+										{said.count > 1 && <span class="tabular-nums"> ×{said.count}</span>}
+									</li>
+								))}
+							</ul>
+						</details>
+					)}
+				</TableCell>
+				<TableCell class="align-top text-sm whitespace-nowrap">
+					<ul class="flex flex-col gap-1">
+						{row.transfer !== null && (
+							<li>
+								<a
+									href={transferHref(row.transfer.reference)}
+									class="text-accent underline-offset-4 hover:underline"
+									data-open-download
+								>
+									Download
+								</a>
+							</li>
+						)}
+						{problems && row.incidentId !== null && (
+							<li>
+								<a
+									href={incidentHref(row.incidentId)}
+									class="text-accent underline-offset-4 hover:underline"
+									data-open-problem
+								>
+									Problem
+								</a>
+							</li>
+						)}
+						{row.itemKey !== null && (
+							<li>
+								<a
+									href={`/healer/explain?${new URLSearchParams({ key: row.itemKey })}`}
+									class="text-accent underline-offset-4 hover:underline"
+								>
+									Item
+								</a>
+							</li>
+						)}
+					</ul>
+				</TableCell>
+			</TableRow>
+		))}
+	</TableBody>
+</Table>
