@@ -1133,8 +1133,8 @@ fn visible_is_listed_by_the_media_server_with_a_check_still_open() {
 			"no check made yet",
 			listed_file,
 			Clock::Checks {
-				file_check: true,
-				subtitles: true,
+				file_check: false,
+				subtitles: false,
 			},
 		),
 		(
@@ -1145,7 +1145,7 @@ fn visible_is_listed_by_the_media_server_with_a_check_still_open() {
 			},
 			Clock::Checks {
 				file_check: false,
-				subtitles: true,
+				subtitles: false,
 			},
 		),
 		(
@@ -1184,6 +1184,25 @@ fn visible_is_listed_by_the_media_server_with_a_check_still_open() {
 		assert_eq!(derived.entered_at, Some(ago(hours(2))), "{label}");
 		assert_eq!(derived.clock, expected_clock, "{label}");
 	}
+}
+
+#[test]
+fn an_unchecked_library_does_not_generate_overdue_incidents() {
+	let file = ItemObservation {
+		media_server: listed(days(7)),
+		..with_file()
+	};
+	let budgets = Budgets::default();
+	let assessment = |item: &ItemObservation| {
+		derive(item, T0, &budgets).and_then(|item| budgets.assess(&item, ago(days(7)), T0))
+	};
+	assert_eq!(assessment(&file), None);
+	let failed = ItemObservation {
+		subtitle_check: Fact::Known(Check::failed(Some(ago(days(2))))),
+		..file
+	};
+	assert!(assessment(&failed).is_some_and(|check|
+		check.overdue && check.rule == crate::state::BudgetRule::Subtitles));
 }
 
 #[test]

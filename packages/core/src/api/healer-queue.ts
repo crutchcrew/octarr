@@ -4,6 +4,10 @@
  * A transfer no queue row is joined to.
  */
 export interface LooseTransfer {
+	/**
+	 * A Downloads lookup that works even when a hash in the app's text is redacted.
+	 */
+	reference: string
 	client: string
 	id: string
 	name: string
@@ -30,6 +34,8 @@ export interface QueueAnswer {
  * A queue row, joined or explained.
  */
 export interface QueueRow {
+	itemKey: string | null
+	incidentId: number | null
 	app: string
 	id: number
 	/**
@@ -64,6 +70,10 @@ export interface QueueRow {
  * The transfer a queue row is joined to.
  */
 export interface TransferLink {
+	/**
+	 * A Downloads lookup that works even when a hash in the app's text is redacted.
+	 */
+	reference: string
 	client: string
 	id: string
 	name: string

@@ -46,6 +46,7 @@ fn write_the_api_types() -> Result<(), Box<dyn std::error::Error>> {
 	octarr_healer::HealerStatus::export_all(&config)?;
 	octarr_healer::web::answers::OverviewAnswer::export_all(&config)?;
 	octarr_healer::web::answers::LibraryAnswer::export_all(&config)?;
+	octarr_healer::web::preferences::Preferences::export_all(&config)?;
 	octarr_healer::web::answers::QueueAnswer::export_all(&config)?;
 	octarr_healer::web::answers::WebhookAnswer::export_all(&config)?;
 	octarr_healer::explain::answers::IncidentsAnswer::export_all(&config)?;

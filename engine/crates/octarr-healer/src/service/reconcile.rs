@@ -25,7 +25,6 @@ use crate::observe::model::{Library, LibraryApp, QueueRead, Reads};
 use crate::observe::pass::{self, Surroundings};
 use crate::observe::read;
 use crate::settings::Settings;
-use crate::state::Budgets;
 use crate::store::{self, Written};
 use crate::traffic;
 use octarr_tentacles::http::pace::Pace;
@@ -82,6 +81,7 @@ pub async fn run(
 	job: JobContext,
 ) -> Result<(), JobError> {
 	let started_at = job.now_ms();
+	let budgets = crate::web::preferences::budgets(context.db()).await?;
 	let mut observed = shared.take();
 	let memory = if let Some(memory) = observed.memory.take() {
 		memory
@@ -208,7 +208,7 @@ pub async fn run(
 		&reads,
 		&surroundings,
 		&memory,
-		&Budgets::default(),
+		&budgets,
 		started_at,
 	);
 	let finished_at = job.now_ms();

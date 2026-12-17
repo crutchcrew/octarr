@@ -8,8 +8,8 @@ use octarr_core::db::{DbError, ServiceDatabase};
 use crate::cause::Cause;
 use crate::web::answers::{
 	AppRow, HealerCounts, IncidentRow, LibraryAnswer, LibraryTotals, LooseTransfer, MovieRow,
-	OverdueItem, OverviewAnswer, PassSummary, QueueAnswer, QueueRow, SeasonCell, SeriesRow,
-	StateCount, TransferLink, WantedList,
+	OverdueItem, OverviewAnswer, PassSummary, QueueAnswer, QueueRow, SeasonCell, SeriesProgress,
+	SeriesRow, StateCount, TransferLink, WantedList,
 };
 
 /// The most overdue items the overview lists.
@@ -304,10 +304,48 @@ fn wanted(connection: &Connection) -> Result<Vec<WantedList>, DbError> {
 	Ok(lists.into_values().collect())
 }
 
+/// Which episodes are missing now, separate from a request's highest historical stage.
+/// Several episodes can premiere together, so break ties by season and episode number.
+pub(crate) fn series_progress(
+	connection: &Connection,
+	now: i64,
+) -> Result<BTreeMap<(String, i64), SeriesProgress>, DbError> {
+	let mut statement = connection.prepare(
+		"SELECT s.app, s.id, s.airing, e.season, e.number, e.air_date, e.has_file, s.runtime_minutes
+		FROM healer_series s LEFT JOIN healer_episodes e
+			ON e.app = s.app AND e.series_id = s.id AND e.season > 0 AND e.air_date IS NOT NULL
+		ORDER BY s.app, s.id, e.air_date, e.season, e.number",
+	)?;
+	let mut progress = BTreeMap::new();
+	let mut rows = statement.query([])?;
+	while let Some(row) = rows.next()? {
+		let key = (row.get::<_, String>(0)?, row.get::<_, i64>(1)?);
+		let show = progress.entry(key).or_insert_with(SeriesProgress::default);
+		if show.airing.is_empty() {
+			show.airing = row.get(2)?;
+		}
+		let Some(air_date) = row.get::<_, Option<i64>>(5)? else {
+			continue;
+		};
+		let runtime = row.get::<_, i64>(7)?.max(0).saturating_mul(60_000);
+		if air_date.saturating_add(runtime) <= now {
+			show.aired += 1;
+			show.latest_missing = !row.get::<_, bool>(6)?;
+			show.absent += i64::from(show.latest_missing);
+			show.latest_season = row.get(3)?;
+			show.latest_episode = row.get(4)?;
+		} else if air_date > now {
+			show.next_air_at.get_or_insert(air_date);
+		}
+	}
+	Ok(progress)
+}
+
 /// What the library page shows.
 pub async fn library(db: &ServiceDatabase) -> Result<LibraryAnswer, DbError> {
 	db.read(|connection| {
 		let mut seasons = seasons(connection)?;
+		let mut progress = series_progress(connection, octarr_core::db::unix_ms())?;
 		let mut totals = LibraryTotals::default();
 		let mut statement = connection.prepare(
 			"SELECT app, id, title, monitored FROM healer_series ORDER BY title COLLATE NOCASE, app",
@@ -319,6 +357,9 @@ pub async fn library(db: &ServiceDatabase) -> Result<LibraryAnswer, DbError> {
 					id: row.get(1)?,
 					title: row.get(2)?,
 					monitored: row.get::<_, i64>(3)? != 0,
+					progress: progress
+						.remove(&(row.get(0)?, row.get(1)?))
+						.unwrap_or_default(),
 					seasons: Vec::new(),
 				})
 			})?
@@ -391,65 +432,81 @@ pub async fn library(db: &ServiceDatabase) -> Result<LibraryAnswer, DbError> {
 	.await
 }
 
-/// What the queue page shows.
-pub async fn queue(db: &ServiceDatabase) -> Result<QueueAnswer, DbError> {
-	db.read(|connection| {
-		let mut statement = connection.prepare(
+/// Every queue row, with the download, the library item and the open incident it belongs to.
+fn queue_rows(connection: &Connection) -> Result<Vec<QueueRow>, DbError> {
+	let mut statement = connection.prepare(
 			"SELECT q.app, q.id, q.kind, q.title, q.status, q.tracked_state, q.tracked_status,
 				q.link, q.cause, q.messages, q.first_seen_at, q.absent_reads,
 				t.client, t.id, t.name, t.state, t.progress_permille, t.seeds,
 				t.last_progress_at,
-				s.title, e.season, e.number, m.title, m.year
+				s.title, e.season, e.number, m.title, m.year,
+				coalesce(ep.key, movie.key), n.id
 			FROM healer_queue q
 			LEFT JOIN healer_transfers t ON t.client = q.transfer_client AND t.id = q.transfer_id
 			LEFT JOIN healer_episodes e ON e.app = q.app AND e.id = q.episode_id
 			LEFT JOIN healer_series s ON s.app = q.app AND s.id = q.series_id
 			LEFT JOIN healer_movies m ON m.app = q.app AND m.id = q.movie_id
+			LEFT JOIN healer_items ep ON ep.app = q.app AND ep.episode_id = q.episode_id
+			LEFT JOIN healer_items movie ON movie.app = q.app AND movie.movie_id = q.movie_id
+			LEFT JOIN healer_incidents n ON n.key = coalesce(ep.incident, movie.incident) AND n.resolved_at IS NULL
 			ORDER BY q.app, q.first_seen_at, q.id",
 		)?;
-		let rows = statement
-			.query_map([], |row| {
-				let kind: String = row.get(2)?;
-				let cause: Option<String> = row.get(8)?;
-				let client: Option<String> = row.get(12)?;
-				let transfer = match client {
-					Some(client) => Some(TransferLink {
-						client,
-						id: row.get(13)?,
-						name: row.get(14)?,
-						state: row.get(15)?,
-						progress: row.get(16)?,
-						seeds: row.get(17)?,
-						last_progress_at: row.get(18)?,
-					}),
-					None => None,
-				};
-				let item = if kind == "unknown" {
-					None
-				} else {
-					Some(item_title(row, 19)?)
-				};
-				Ok(QueueRow {
-					app: row.get(0)?,
-					id: row.get(1)?,
-					unknown_series: kind == "unknown",
-					kind,
-					title: row.get(3)?,
-					item,
-					status: row.get(4)?,
-					tracked_state: row.get(5)?,
-					tracked_status: row.get(6)?,
-					link: row.get(7)?,
-					transfer,
-					cause_title: cause.as_deref().map(cause_title),
-					cause,
-					messages: strings(&row.get::<_, String>(9)?),
-					first_seen_at: row.get(10)?,
-					absent_reads: row.get(11)?,
-				})
-			})?
-			.collect::<Result<Vec<_>, _>>()?;
-		drop(statement);
+	let rows = statement
+		.query_map([], |row| {
+			let kind: String = row.get(2)?;
+			let cause: Option<String> = row.get(8)?;
+			let client: Option<String> = row.get(12)?;
+			let transfer = match client {
+				Some(client) => Some(TransferLink {
+					reference: octarr_tentacles::download::transfer_reference(
+						&client,
+						&row.get::<_, String>(13)?,
+					),
+					client,
+					id: row.get(13)?,
+					name: row.get(14)?,
+					state: row.get(15)?,
+					progress: row.get(16)?,
+					seeds: row.get(17)?,
+					last_progress_at: row.get(18)?,
+				}),
+				None => None,
+			};
+			let item = if kind == "unknown" {
+				None
+			} else {
+				Some(item_title(row, 19)?)
+			};
+			Ok(QueueRow {
+				item_key: row.get(24)?,
+				incident_id: row.get(25)?,
+				app: row.get(0)?,
+				id: row.get(1)?,
+				unknown_series: kind == "unknown",
+				kind,
+				title: row.get(3)?,
+				item,
+				status: row.get(4)?,
+				tracked_state: row.get(5)?,
+				tracked_status: row.get(6)?,
+				link: row.get(7)?,
+				transfer,
+				cause_title: cause.as_deref().map(cause_title),
+				cause,
+				messages: strings(&row.get::<_, String>(9)?),
+				first_seen_at: row.get(10)?,
+				absent_reads: row.get(11)?,
+			})
+		})?
+		.collect::<Result<Vec<_>, _>>()?;
+
+	Ok(rows)
+}
+
+/// What the queue page shows.
+pub async fn queue(db: &ServiceDatabase) -> Result<QueueAnswer, DbError> {
+	db.read(|connection| {
+		let rows = queue_rows(connection)?;
 
 		let mut statement = connection.prepare(
 			"SELECT client, id, name, state, progress_permille, category FROM healer_transfers
@@ -458,6 +515,10 @@ pub async fn queue(db: &ServiceDatabase) -> Result<QueueAnswer, DbError> {
 		let transfers = statement
 			.query_map([], |row| {
 				Ok(LooseTransfer {
+					reference: octarr_tentacles::download::transfer_reference(
+						&row.get::<_, String>(0)?,
+						&row.get::<_, String>(1)?,
+					),
 					client: row.get(0)?,
 					id: row.get(1)?,
 					name: row.get(2)?,

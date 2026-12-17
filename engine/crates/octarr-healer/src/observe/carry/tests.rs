@@ -12,6 +12,7 @@ fn complete_sonarr(episodes: i64) -> LibraryApp {
 		name: "sonarr".to_owned(),
 		kind: Some(Kind::Sonarr),
 		series: vec![SeriesRecord {
+			airing: "continuing",
 			id: 1,
 			title: "Invented Series".to_owned(),
 			monitored: true,

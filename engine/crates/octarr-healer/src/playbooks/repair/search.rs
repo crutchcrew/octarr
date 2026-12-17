@@ -235,7 +235,9 @@ fn grab_step(
 		_ => world
 			.items
 			.iter()
-			.find(|item| item.episode_id.is_some_and(|id| episodes.contains(&id)))
+			.find(|item| {
+				item.app == app && item.episode_id.is_some_and(|id| episodes.contains(&id))
+			})
 			.and_then(|item| item.season),
 	};
 	let params = GrabParams {
@@ -567,6 +569,66 @@ pub fn season_items<'a>(
 				&& item.missing
 		})
 		.collect()
+}
+
+/// Only the app's own ids belong in a search or a proposed grab. The stored key also
+/// includes the app instance, so it is used solely to identify the item in the snapshot.
+pub(super) async fn fill_item(
+	world: &World,
+	pipeline: &dyn Pipeline,
+	item: &ItemView,
+) -> Result<Vec<Step>, PortError> {
+	let (query, key) = match (item.series_id, item.episode_id, item.movie_id) {
+		(Some(series), Some(episode), None) => (
+			SearchQuery::Episode {
+				series_id: id_of(series),
+				episode_id: id_of(episode),
+			},
+			ItemKey::Episode {
+				series: id_of(series),
+				episode: id_of(episode),
+			},
+		),
+		(None, None, Some(movie)) => (
+			SearchQuery::Movie {
+				movie_id: id_of(movie),
+			},
+			ItemKey::Movie {
+				movie: id_of(movie),
+			},
+		),
+		_ => return Ok(Vec::new()),
+	};
+	let chosen = Chosen {
+		app: item.app.clone(),
+		query,
+		tier: Tier::BacklogMissing,
+		items: vec![key],
+		upgrades_waiting: 0,
+	};
+	let found = pipeline.releases(&item.app, scope_of(query)).await?;
+	let selection = select_item(
+		key,
+		&releases(&found, world, &item.app, item.series_id),
+		SelectionPolicy::default(),
+	);
+	Ok(selection
+		.grabs
+		.iter()
+		.filter_map(|grab| {
+			let release = found.iter().find(|release| {
+				release.guid == grab.guid && i64::from(grab.indexer.0) == release.indexer_id
+			})?;
+			Some(grab_step(
+				catalogue::SEARCH_OVERDUE,
+				&item.app,
+				release,
+				&chosen,
+				&grab.covers,
+				world,
+			))
+		})
+		.collect())
 }
 
 /// The grabs a search of one season found for an agent, pack-aware, under `spec`, each one

@@ -908,7 +908,7 @@ async fn an_episode_that_aired_since_the_last_pass_counts_as_not_covered_now() -
 				"INSERT INTO healer_episodes (app, id, series_id, season, number, title, air_date,
 					monitored, has_file, file_id, last_search_at)
 				VALUES ('sonarr', 4001, 1, 4, 1, 'Episode 1', ?1, 0, 0, 0, NULL)",
-				[now - 60_000],
+				[now - 2 * 60 * 60_000],
 			)?;
 			Ok::<_, DbError>(())
 		})

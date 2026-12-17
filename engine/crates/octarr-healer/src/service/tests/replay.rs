@@ -885,17 +885,25 @@ async fn home_says_what_the_last_pass_found() -> TestResult {
 	let SummaryOutcome::On { summary } = &summary.outcome else {
 		return Err(format!("{:?}", summary.outcome).into());
 	};
+	let fact = |label: &str| {
+		summary
+			.facts
+			.iter()
+			.find(|fact| fact.label == label)
+			.map(|fact| fact.count)
+	};
+	// Episodes that aired years ago are long past their budget, so every gap is a problem
+	let problems = fact("Problems").unwrap_or_default();
+	assert!(problems > 0, "{summary:?}");
 	assert_eq!(
 		summary.headline,
-		// Episodes that aired years ago are long past their budget
-		format!("Watching 9 series and 0 movies: {missing} missing, {missing} overdue")
+		format!(
+			"{problems} problem{} attention. Watching 9 series and 0 movies.",
+			if problems == 1 { " needs" } else { "s need" }
+		)
 	);
-	let missing_fact = summary
-		.facts
-		.iter()
-		.find(|fact| fact.label == "Missing")
-		.map(|fact| fact.count);
-	assert_eq!(missing_fact, Some(u64::try_from(missing)?));
+	assert_eq!(fact("Missing"), Some(u64::try_from(missing)?));
+	assert_eq!(fact("Waiting too long"), Some(u64::try_from(missing)?));
 	replay.finish().await
 }
 

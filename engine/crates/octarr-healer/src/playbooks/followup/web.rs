@@ -67,6 +67,11 @@ pub struct RequestTimeline {
 	pub title: String,
 	/// `movie` or `tv`.
 	pub media_type: String,
+	/// The matched library entry. Its current availability can change after a request completes.
+	pub app: Option<String>,
+	#[cfg_attr(feature = "ts", ts(type = "number | null"))]
+	pub media_id: Option<i64>,
+	pub progress: Option<crate::web::answers::SeriesProgress>,
 	/// Every stage reached, in order, with the first time it was seen.
 	pub stages: Vec<StageStamp>,
 	/// The furthest stage reached.
