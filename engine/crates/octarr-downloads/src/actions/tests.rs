@@ -29,6 +29,7 @@ use octarr_tentacles::transmission::{self, Transmission};
 use serde_json::{Value, json};
 
 use super::{STAGED_FILE_MAX, STAGED_MAX, STAGED_TTL, StageRefusal, Staged, playbook};
+use crate::poll::TRANSFERS;
 use crate::service::Downloads;
 use crate::torrent;
 
@@ -111,6 +112,7 @@ struct Rig {
 	kernel: Kernel,
 	downloads: Downloads,
 	services: Services,
+	events: Events,
 	qbittorrent: MockQBittorrent,
 	transmission: MockTransmission,
 	transmission_client: Arc<Transmission>,
@@ -136,7 +138,10 @@ impl Rig {
 			Arc::new(move || clock.load(Ordering::Acquire)),
 		);
 		let downloads = Downloads::default();
-		let mut registrar = Registrar::new().with_actions(kernel.clone());
+		let events = Events::new(0);
+		let mut registrar = Registrar::new()
+			.with_actions(kernel.clone())
+			.telling(events.clone());
 		registrar.register(downloads.clone())?;
 		db.migrate(&registrar.migrations()).await?;
 		let (services, _) = registrar.mount(&Head {
@@ -157,6 +162,7 @@ impl Rig {
 			kernel,
 			downloads,
 			services,
+			events,
 			qbittorrent,
 			transmission,
 			transmission_client,
@@ -502,6 +508,31 @@ async fn a_removal_judges_the_list_as_it_reads_now_not_a_copy_kept() -> TestResu
 	);
 	ok(&outcome, OutcomeKind::Succeeded);
 	assert_eq!(rig.qbittorrent.state().removed, vec![(hash, false)]);
+	Ok(())
+}
+
+#[tokio::test]
+async fn removing_a_transfer_the_client_lost_already_tells_the_pages_that_show_it() -> TestResult {
+	let rig = Rig::start("remove-gone", Mode::Auto).await?;
+	let hash = qmock::hash(9);
+	rig.qbittorrent
+		.state()
+		.torrents
+		.retain(|torrent| !torrent.hash.eq_ignore_ascii_case(&hash));
+	let mut heard = rig.events.subscribe();
+
+	let outcome = rig
+		.propose(playbook::REMOVE_KEEPING_DATA, "torrents", &hash, json!({}))
+		.await?;
+	let change = tokio::time::timeout(Duration::from_secs(10), heard.next()).await??;
+
+	ok(&outcome, OutcomeKind::AlreadyDone);
+	assert_eq!(rig.qbittorrent.state().removed, Vec::new());
+	assert!(
+		change.topics.iter().any(|topic| topic == TRANSFERS),
+		"{:?}",
+		change.topics
+	);
 	Ok(())
 }
 

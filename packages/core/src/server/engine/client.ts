@@ -42,6 +42,7 @@ export interface EngineApi {
 	decisions: (request: Request) => Promise<Answer<DecisionsAnswer>>
 	/** What a one-tap link would answer, without answering. */
 	oneTap: (request: Request, token: string) => Promise<Answer<OneTapAnswer>>
+	actionSettings: (request: Request) => Promise<Answer<ActionSettings>>
 	/** Changes the mode, a playbook's mode or the safe-mode latch. */
 	changeMode: (request: Request, change: ModeChange) => Promise<Answer<ActionSettings>>
 	/** Undoes an action, through the same guards it ran through; `confirmed` for one that destroys. */
@@ -69,6 +70,7 @@ export function engineApiOf({ get, post }: Transport): EngineApi {
 		decisions: async (request) => get(request, 'core/decisions'),
 		oneTap: async (request, token) =>
 			get(request, `core/decisions/one-tap?${new URLSearchParams({ token })}`),
+		actionSettings: async (request) => get(request, 'core/actions/mode'),
 		changeMode: async (request, change) =>
 			post(request, 'core/actions/mode', JSON.stringify(change)),
 		undo: async (request, id, confirmed) =>

@@ -40,6 +40,7 @@ fn query(pairs: &[(&str, &str)]) -> ListQuery {
 			"state" => raw.state = value,
 			"client" => raw.client = value,
 			"q" => raw.q = value,
+			"reference" => raw.reference = value,
 			"sort" => raw.sort = value,
 			"dir" => raw.dir = value,
 			"page" => raw.page = value,
@@ -65,6 +66,7 @@ fn a_query_it_cannot_read_falls_back_to_the_defaults() {
 	assert_eq!(
 		read,
 		ListQuery {
+			reference: None,
 			state: None,
 			client: None,
 			search: None,

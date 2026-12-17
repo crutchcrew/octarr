@@ -266,14 +266,16 @@ struct Act {
 	op: Op,
 	context: Context,
 	staged: Staged,
+	poller: Option<Arc<poll::Poller>>,
 }
 
 impl Act {
-	fn new(op: Op, context: &Context, staged: &Staged) -> Self {
+	fn new(op: Op, context: &Context, staged: &Staged, poller: Option<&Arc<poll::Poller>>) -> Self {
 		Self {
 			op,
 			context: context.clone(),
 			staged: staged.clone(),
+			poller: poller.cloned(),
 		}
 	}
 
@@ -464,6 +466,12 @@ impl Act {
 		let Some(transfer) = transfer else {
 			return Ok(match self.op {
 				Op::RemoveKeepingData | Op::RemoveWithData => {
+					if let Some(poller) = &self.poller {
+						poller.removed(client, &action.target.id).await;
+					}
+					// The row left what the poller keeps just now, so its next read sees no
+					// change to tell of: the pages that still show the transfer hear it here
+					self.publish(action, params);
 					PreCheck::AlreadyDone("The client no longer has this transfer.".to_owned())
 				}
 				_ => PreCheck::Refuse("The client no longer has this transfer.".to_owned()),
@@ -597,6 +605,9 @@ impl Act {
 		let Some(transfer) = transfer else {
 			return Ok(match self.op {
 				Op::RemoveKeepingData | Op::RemoveWithData => {
+					if let Some(poller) = &self.poller {
+						poller.removed(&client, &action.target.id).await;
+					}
 					Verified::Landed("The client no longer lists the transfer.".to_owned())
 				}
 				_ => Verified::Missing("The client no longer has the transfer.".to_owned()),
@@ -937,8 +948,16 @@ impl Handler for Act {
 ///
 /// When a playbook is registered already.
 pub fn register(context: &Context, staged: &Staged) -> Result<(), ActionError> {
+	register_with_poller(context, staged, None)
+}
+
+pub(crate) fn register_with_poller(
+	context: &Context,
+	staged: &Staged,
+	poller: Option<&Arc<poll::Poller>>,
+) -> Result<(), ActionError> {
 	let actions = context.actions();
-	let act = |op| Act::new(op, context, staged);
+	let act = |op| Act::new(op, context, staged, poller);
 
 	actions.register(
 		playbook::PAUSE,

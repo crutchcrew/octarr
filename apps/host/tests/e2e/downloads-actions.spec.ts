@@ -138,7 +138,17 @@ test.describe('downloads actions', () => {
 		await expect(dialog).toContainText('no recycle bin')
 		await dialog.getByRole('button', { name: 'Remove and delete' }).click()
 
-		await expect(page).toHaveURL(/\/downloads$/u)
+		// The list says what became of it, and no longer holds it
+		await expect(page).toHaveURL(/\/downloads\?removed=delete$/u)
+		await expect(page.locator('[data-removed="delete"]')).toBeVisible()
+		await expect(page.locator(`tr[data-transfer="torrents/${id}"]`)).toHaveCount(0)
+		await expect
+			.poll(async () => {
+				const gone = await page.request.get(`/api/v1/downloads/transfers/torrents/${id}`)
+
+				return gone.status()
+			})
+			.toBe(404)
 
 		const rows = await ledger(page)
 		const removed = rows.find((row) => row.playbook === 'remove-with-data' && row.target.id === id)
@@ -171,7 +181,8 @@ test.describe('downloads actions', () => {
 
 		await asking.getByRole('button', { name: 'Remove and delete' }).click()
 
-		await expect(page).toHaveURL(/\/downloads$/u)
+		await expect(page).toHaveURL(/\/downloads\?removed=delete$/u)
+		await expect(page.locator('[data-removed="delete"]')).toBeVisible()
 
 		const after = await ledger(page)
 		const removed = after.find((row) => row.playbook === 'remove-with-data' && row.target.id === id)
@@ -194,10 +205,46 @@ test.describe('downloads actions', () => {
 		await expect(page.getByText(/select all/iu)).toHaveCount(0)
 		await expect(page.locator('[data-action="remove-with-data"]')).toHaveCount(0)
 
-		await openTransfer(page, 'daemon', 'seeding')
+		// The one that seeded is gone since the test before: a removed transfer leaves the list
+		await openTransfer(page, 'daemon', 'downloading')
 
 		await expect(page.locator('input[type="checkbox"]')).toHaveCount(0)
 		await expect(page.getByText(/select all/iu)).toHaveCount(0)
 		await expect(page.locator('[data-action="remove-with-data"]')).toHaveCount(1)
+	})
+
+	test('a link to a download that is gone shows what is there, and a refused control still says why', async ({
+		page,
+	}) => {
+		await signIn(page)
+		await page.goto('/downloads?reference=t0000000000000000')
+
+		await expect(page.getByText('That download is no longer in its client.')).toBeVisible()
+		await expect(page.locator('tr[data-transfer]').first()).toBeVisible()
+
+		// A panel's form posts to the address the page has, the stale reference with it
+		const refused = await page.request.post('/downloads?reference=t0000000000000000', {
+			headers: { Origin: new URL(page.url()).origin },
+			form: { client: 'torrents', control: 'speedLimits', download: 'fast', upload: '' },
+		})
+
+		const said = await refused.text()
+
+		expect(refused.status()).toBe(400)
+		expect(said).toContain('Enter each limit in KiB/s as a whole number')
+		expect(said).not.toContain('That download is no longer in its client.')
+	})
+
+	test('a link to a download opens it whatever state the list is narrowed to', async ({ page }) => {
+		test.setTimeout(120_000)
+
+		await signIn(page)
+		const id = await openTransfer(page, 'daemon', 'downloading')
+		// The page watches the topic of its transfer, which ends in the reference a link names
+		const [reference] = /(?<=downloads\.transfer\.)t[\da-f]{16}/u.exec(await page.content()) ?? []
+
+		await page.goto(`/downloads?reference=${reference}&state=seeding`)
+
+		await expect(page).toHaveURL(new RegExp(`/downloads/daemon/${id}$`, 'u'))
 	})
 })

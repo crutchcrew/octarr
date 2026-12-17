@@ -174,6 +174,7 @@ class ConfirmActionElement extends HTMLElement {
 			return
 		}
 
+		this.explain('')
 		this.sending = true
 		this.setPending(button, true)
 
@@ -203,7 +204,22 @@ class ConfirmActionElement extends HTMLElement {
 		this.release(button)
 
 		if (outcome !== undefined) {
-			toast.error(outcome.message ?? this.getAttribute('error-message') ?? 'The action failed.')
+			this.fail(outcome.message ?? this.getAttribute('error-message') ?? 'The action failed.')
+		}
+	}
+
+	private fail(message: string): void {
+		this.explain(message)
+		toast.error(message)
+	}
+
+	/* A toast is gone in seconds: the reason stays next to the button it belongs to. */
+	private explain(message: string): void {
+		const error = this.querySelector<HTMLElement>('[data-confirm-error]')
+
+		if (error !== null) {
+			error.hidden = message === ''
+			error.textContent = message
 		}
 	}
 

@@ -97,6 +97,7 @@ export type DownloadState =
  * The list's query, read.
  */
 export interface ListQuery {
+	reference: string | null
 	state: DownloadState | null
 	client: string | null
 	/**
