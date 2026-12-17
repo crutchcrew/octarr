@@ -143,6 +143,9 @@ const desired = server(13, desiredSettings)
 
 const apps = server(14, desiredSettings)
 
+// No config directory: its apps are the ones the spec adds on the Apps page
+const savedApps = server(16)
+
 /** The desired-state spec's mock apps, which it changes behind octarr's back. */
 const desiredMocks = {
 	reuseExistingServer: false,
@@ -178,6 +181,11 @@ const mocks = {
 	port: SERVICES.ports.qbittorrent,
 } as const
 
+/** One spec file, run in Chrome against the engine started for it. */
+function project(name: string, file: string, at: { origin: string }) {
+	return { name, testMatch: file, use: { ...devices['Desktop Chrome'], baseURL: at.origin } }
+}
+
 export default defineConfig({
 	testDir: './tests/e2e',
 	// The specs of a file share one server and one database, and build on each other's state
@@ -187,86 +195,23 @@ export default defineConfig({
 	reporter: env.CI === undefined ? 'list' : [['list'], ['html', { open: 'never' }]],
 	use: { trace: 'retain-on-failure' },
 	projects: [
-		{
-			name: 'accounts',
-			testMatch: 'auth.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: accounts.origin },
-		},
-		{
-			name: 'passkeys',
-			testMatch: 'passkeys.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: passkeys.origin },
-		},
-		{
-			name: 'paths',
-			testMatch: 'paths.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: paths.origin },
-		},
-		{
-			name: 'events',
-			testMatch: 'events.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: events.origin },
-		},
-		{
-			name: 'tokens',
-			testMatch: 'tokens.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: tokens.origin },
-		},
-		{
-			name: 'policy',
-			testMatch: 'policy.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: policy.origin },
-		},
-		{
-			name: 'services',
-			testMatch: 'services.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: services.origin },
-		},
-		{
-			name: 'downloads',
-			testMatch: 'downloads.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: downloads.origin },
-		},
-		{
-			name: 'healer',
-			testMatch: 'healer.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: healer.origin },
-		},
-		{
-			name: 'healer-incidents',
-			testMatch: 'healer-incidents.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: healerIncidents.origin },
-		},
-		{
-			name: 'outcomes',
-			testMatch: 'healer-outcomes.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: outcomes.origin },
-		},
-		{
-			name: 'actions',
-			testMatch: 'actions.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: actions.origin },
-		},
-		{
-			name: 'download-actions',
-			testMatch: 'downloads-actions.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: downloadActions.origin },
-		},
-		{
-			name: 'healer-mapping',
-			testMatch: 'healer-mapping.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: mapping.origin },
-		},
-		{
-			name: 'desired',
-			testMatch: 'healer-desired.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: desired.origin },
-		},
-		{
-			name: 'apps',
-			testMatch: 'apps.spec.ts',
-			use: { ...devices['Desktop Chrome'], baseURL: apps.origin },
-		},
+		project('accounts', 'auth.spec.ts', accounts),
+		project('passkeys', 'passkeys.spec.ts', passkeys),
+		project('paths', 'paths.spec.ts', paths),
+		project('events', 'events.spec.ts', events),
+		project('tokens', 'tokens.spec.ts', tokens),
+		project('policy', 'policy.spec.ts', policy),
+		project('services', 'services.spec.ts', services),
+		project('downloads', 'downloads.spec.ts', downloads),
+		project('healer', 'healer.spec.ts', healer),
+		project('healer-incidents', 'healer-incidents.spec.ts', healerIncidents),
+		project('outcomes', 'healer-outcomes.spec.ts', outcomes),
+		project('actions', 'actions.spec.ts', actions),
+		project('download-actions', 'downloads-actions.spec.ts', downloadActions),
+		project('healer-mapping', 'healer-mapping.spec.ts', mapping),
+		project('desired', 'healer-desired.spec.ts', desired),
+		project('apps', 'apps.spec.ts', apps),
+		project('saved-apps', 'saved-apps.spec.ts', savedApps),
 	],
 	webServer: [
 		accounts.webServer,
@@ -289,6 +234,7 @@ export default defineConfig({
 		desiredMocks,
 		desired.webServer,
 		apps.webServer,
+		savedApps.webServer,
 		outcomeMocks,
 		outcomes.webServer,
 	],

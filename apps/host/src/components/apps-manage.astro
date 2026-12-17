@@ -1,0 +1,270 @@
+---
+import type { DiscoverAnswer, SavedAnswer, SavedView } from '@octarr/core/api/core-saved-apps'
+import type { SavedAppForm } from '@octarr/core/server/engine/client'
+import { Alert } from '@octarr/ui/alert'
+import { Button } from '@octarr/ui/button'
+import { Card } from '@octarr/ui/card'
+import { Checkbox } from '@octarr/ui/checkbox'
+import { Field, FieldDescription, FieldLabel } from '@octarr/ui/field'
+import { Input } from '@octarr/ui/input'
+import { PasswordInput } from '@octarr/ui/password-input'
+
+import { fieldsOf, usualAddress } from '#/lib/apps-form'
+
+interface Props {
+	/* The saved apps, and what the form of each kind asks. */
+	saved: SavedAnswer
+	/* The app the form holds: a new one, a saved one being changed, or what was typed and refused. */
+	form: SavedAppForm | null
+	/* What a refused form was told. */
+	failure: string | null
+	/* The app did not answer: offer to save it all the same. */
+	unanswered: boolean
+	/* The saved app the reader asked to remove, to confirm. */
+	removing: SavedView | null
+	/* What a look found. */
+	found: DiscoverAnswer | null
+	/* The host a look was asked to try besides the usual ones. */
+	host: string
+}
+
+const { saved, form, failure, unanswered, removing, found, host } = Astro.props
+
+const kind = saved.kinds.find((one) => one.kind === form?.kind)
+
+/* The saved app the form changes, when it changes one: a form that adds never takes its place. */
+const changing = form?.replace
+	? saved.apps.find((app) => app.name === form.name && app.kind === form.kind)
+	: undefined
+
+const asks = kind === undefined ? undefined : fieldsOf(kind.asks)
+
+const broken = saved.apps.filter((app) => app.problem !== null)
+
+/* A saved credential stays when the fields are left empty, but only for the same address. */
+const keeps = changing?.credential === 'saved'
+
+/** The link that starts the form for an app of `kind`, at `url` when a look found it there. */
+function adding(kindName: string, url?: string): string {
+	const query = new URLSearchParams({ add: kindName })
+
+	if (url !== undefined) {
+		query.set('url', url)
+	}
+
+	return `/apps?${query}#app-form`
+}
+---
+
+<div class="flex flex-col gap-6" data-apps-manage>
+	{broken.length > 0 && (
+		<Alert variant="warning" title="A saved app could not be loaded or applied" data-saved-problems>
+			<ul class="flex list-inside list-disc flex-col gap-1">
+				{broken.map((app) => (
+					<li>
+						<span class="font-medium">{app.name}</span>: {app.problem}.{' '}
+						<a
+							href={`/apps?${new URLSearchParams({ edit: app.name })}#app-form`}
+							class="text-accent underline underline-offset-4"
+						>
+							Change it
+						</a>
+						{' or '}
+						<a
+							href={`/apps?${new URLSearchParams({ remove: app.name })}#app-form`}
+							class="text-accent underline underline-offset-4"
+						>
+							remove it
+						</a>
+					</li>
+				))}
+			</ul>
+		</Alert>
+	)}
+	{removing && (
+		<Card class="flex max-w-2xl flex-col gap-4" aria-labelledby="app-remove-title" data-removing>
+			<h2 id="app-remove-title" class="text-lg font-semibold">
+				Remove {removing.name}?
+			</h2>
+			<p class="text-sm text-muted-foreground">
+				octarr stops reading it and forgets its key. Nothing in the app itself changes, and the
+				services that need it turn off until another app of its kind is there.
+			</p>
+			<form method="post" action="/apps" class="flex justify-end gap-2">
+				<input type="hidden" name="intent" value="remove" />
+				<input type="hidden" name="name" value={removing.name} />
+				<a href="/apps" class="inline-flex items-center px-3 text-sm underline underline-offset-4">
+					Cancel
+				</a>
+				<Button type="submit" variant="destructive">
+					Remove
+				</Button>
+			</form>
+		</Card>
+	)}
+	<Card class="flex max-w-2xl flex-col gap-5" id="app-form" data-app-form>
+		<div class="flex flex-col gap-1">
+			<h2 class="text-lg font-semibold">
+				{form === null && 'Add an app'}
+				{form !== null && changing === undefined && `Add ${kind?.title ?? 'an app'}`}
+				{changing !== undefined && `Change ${changing.name}`}
+			</h2>
+			<p class="text-sm text-muted-foreground">
+				{form === null
+					? 'Pick the kind of app. octarr checks that it answers before it saves it.'
+					: 'octarr asks the app for its version with what you enter, and saves it when it answers.'}
+			</p>
+		</div>
+		{failure && (
+			<Alert variant="destructive" data-app-failure>
+				{failure}
+			</Alert>
+		)}
+		{(form === null || kind === undefined) && (
+			<ul class="flex flex-wrap gap-2" aria-label="Kinds of app" data-kinds>
+				{saved.kinds.map((one) => (
+					<li>
+						<a
+							href={adding(one.kind)}
+							class="inline-flex rounded-full border border-border px-3 py-1 text-sm hover:bg-hover"
+							data-kind={one.kind}
+						>
+							{one.title}
+						</a>
+					</li>
+				))}
+			</ul>
+		)}
+		{form !== null && kind !== undefined && asks !== undefined && (
+			<form method="post" action="/apps#app-form" class="flex flex-col gap-4" autocomplete="off">
+				<input type="hidden" name="intent" value="save" />
+				<input type="hidden" name="kind" value={kind.kind} />
+				{changing !== undefined && <input type="hidden" name="replace" value="yes" />}
+				{keeps && <input type="hidden" name="keep" value="yes" />}
+				<Field>
+					<FieldLabel for="app-name">Name</FieldLabel>
+					<Input
+						id="app-name"
+						name="name"
+						required
+						maxlength={32}
+						pattern="[a-z][a-z0-9\-]*"
+						value={form.name}
+						readonly={changing !== undefined || undefined}
+					/>
+					<FieldDescription>
+						{changing === undefined
+							? 'What octarr calls it: lower-case letters, digits and dashes.'
+							: 'A saved app keeps its name. To rename it, remove it and add it again.'}
+					</FieldDescription>
+				</Field>
+				<Field>
+					<FieldLabel for="app-url">Address</FieldLabel>
+					<Input
+						id="app-url"
+						name="url"
+						type="url"
+						required
+						placeholder={usualAddress(kind)}
+						value={form.url}
+					/>
+					<FieldDescription>
+						Where octarr reaches {kind.title}, as seen from the machine octarr runs on. Its usual
+						port is {kind.port}.
+					</FieldDescription>
+				</Field>
+				{asks.username && (
+					<Field>
+						<FieldLabel for="app-username">User name</FieldLabel>
+						<Input id="app-username" name="username" autocomplete="off" value={form.username} />
+					</Field>
+				)}
+				{asks.secret !== null && (
+					<Field>
+						<FieldLabel for="app-secret">{asks.secret}</FieldLabel>
+						<PasswordInput
+							id="app-secret"
+							name="secret"
+							autocomplete="new-password"
+							required={(asks.required && !keeps) || undefined}
+						/>
+						<FieldDescription>
+							{keeps
+								? 'Leave it empty to keep the saved one. A new address always asks for it again.'
+								: asks.hint}
+						</FieldDescription>
+					</Field>
+				)}
+				{asks.secret === null && <p class="text-sm text-muted-foreground">{asks.hint}</p>}
+				{unanswered && (
+					<label class="flex items-center gap-2.5 text-sm">
+						<Checkbox name="anyway" value="yes" />
+						Save it all the same: the app is off for now
+					</label>
+				)}
+				<div class="flex items-center gap-2">
+					<Button type="submit">
+						{changing === undefined ? 'Check and add' : 'Check and save'}
+					</Button>
+					<a
+						href="/apps"
+						class="inline-flex items-center px-3 text-sm underline underline-offset-4"
+					>
+						Cancel
+					</a>
+				</div>
+			</form>
+		)}
+	</Card>
+	<Card class="flex max-w-2xl flex-col gap-4" id="app-find" data-app-find>
+		<div class="flex flex-col gap-1">
+			<h2 class="text-lg font-semibold">Find apps</h2>
+			<p class="text-sm text-muted-foreground">
+				octarr asks this machine, the hosts your apps are on and the usual container names for each
+				kind of app at its usual port. It finds addresses; each app's key is still yours to enter.
+			</p>
+		</div>
+		<form method="post" action="/apps#app-find" class="flex flex-wrap items-end gap-3">
+			<input type="hidden" name="intent" value="discover" />
+			<Field class="min-w-56 flex-1">
+				<FieldLabel for="app-host">Also look on</FieldLabel>
+				<Input id="app-host" name="host" placeholder="nas.local or 192.168.1.20" value={host} />
+			</Field>
+			<Button type="submit" variant="outline">
+				Look for apps
+			</Button>
+		</form>
+		{found !== null && found.found.length === 0 && (
+			<p class="text-sm text-muted-foreground" data-found="0">
+				Nothing new answered on the {found.hosts} hosts octarr asked. An app on another host or port
+				can still be added by hand above.
+			</p>
+		)}
+		{found !== null && found.found.length > 0 && (
+			<ul class="flex flex-col divide-y divide-border text-sm" data-found={found.found.length}>
+				{found.found.map((app) => (
+					<li class="flex flex-wrap items-center justify-between gap-2 py-2">
+						<span>
+							<span class="font-medium">{app.title}</span>{' '}
+							<span class="break-all text-muted-foreground">at {app.url}</span>
+						</span>
+						<a
+							href={adding(app.kind, app.url)}
+							class="text-accent underline underline-offset-4"
+							data-found-add={app.kind}
+						>
+							Add it
+						</a>
+					</li>
+				))}
+			</ul>
+		)}
+	</Card>
+	<p class="max-w-2xl text-xs text-muted-foreground" data-key-source={saved.key}>
+		Keys and passwords entered here are kept encrypted in octarr's database and are never shown
+		again.{' '}
+		{saved.key === 'file'
+			? 'The key that opens them is the file apps.key in the data directory: back it up with the database, and keep it out of copies you hand to anyone.'
+			: 'The key that opens them comes from OCTARR_APPS_KEY.'}
+	</p>
+</div>
