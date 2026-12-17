@@ -39,6 +39,8 @@ http-body.workspace = true
 octarr-mocks.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
+# The id of the admin a test of the Apps page signs in
+uuid.workspace = true
 
 [features]
 # The head's rehearsal playbooks, for the end-to-end suite only. Never in a release build.

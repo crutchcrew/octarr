@@ -464,6 +464,18 @@ impl AppRegistry {
 		Ok(changes)
 	}
 
+	/// Asks `app` for its version once, with a tentacle made for the question and dropped after
+	/// it: what the Apps page tries before it saves an app. Nothing the registry holds changes.
+	///
+	/// # Errors
+	///
+	/// When no tentacle can be built from the address and the credential.
+	pub async fn try_out(&self, app: &App, within: Duration) -> Result<Health, Error> {
+		let client = Client::new(&self.connector, app, settings(app)?);
+
+		Ok(client.tentacle().probe(Instant::now() + within).await)
+	}
+
 	/// Notes a configuration that was turned down; the running one stays.
 	pub fn reject(&self, problems: Vec<String>) {
 		self.state
