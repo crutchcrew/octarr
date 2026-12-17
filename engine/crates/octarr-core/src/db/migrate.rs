@@ -87,6 +87,7 @@ pub(crate) const CORE: MigrationSet = MigrationSet::new(
 		crate::migration!("migrations/0003_api_tokens.sql"),
 		crate::migration!("migrations/0004_action_kernel.sql"),
 		crate::migration!("migrations/0005_decision_successor.sql"),
+		crate::migration!("migrations/0006_saved_apps.sql"),
 	],
 );
 

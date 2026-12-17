@@ -61,8 +61,9 @@ pub struct AppView {
 	pub title: String,
 	/// Where the app is: its scheme, host and port, and nothing else.
 	pub url: String,
-	/// The file of the config directory that declares it.
-	pub file: String,
+	/// The file of the config directory that declares it. None for an app saved on the Apps
+	/// page, which that page can change.
+	pub file: Option<String>,
 	/// The services that need it or use it, by title.
 	pub used_by: Vec<String>,
 	pub health: HealthView,

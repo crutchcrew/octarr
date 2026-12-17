@@ -3351,7 +3351,7 @@ fn assert_refused_to_boot(code: Option<i32>, output: &str, parts: &[&str]) {
 }
 
 /// Every table a fresh database holds once the head and every service migrated it.
-const TABLES: [&str; 71] = [
+const TABLES: [&str; 72] = [
 	"action_attempt_resets",
 	"action_ledger",
 	"action_modes",
@@ -3418,6 +3418,7 @@ const TABLES: [&str; 71] = [
 	"job_runs",
 	"passkey_challenges",
 	"passkeys",
+	"saved_apps",
 	"schema_migrations",
 	"sessions",
 	"settings",
@@ -3439,10 +3440,10 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 		&[
 			&format!(
 				"[engine] database {} open, migrations applied: core 0001_init, core 0002_auth, \
-				 core 0003_api_tokens, core 0004_action_kernel, core 0005_decision_successor, healer \
-				 0001_heartbeat, healer 0002_observe, healer 0003_holds, healer 0004_import_reviews, \
-				 healer 0005_releases_runtime, healer 0006_outcomes, healer 0007_incident_ids, healer \
-				 0008_library_status, downloads 0001_heartbeat\n",
+				 core 0003_api_tokens, core 0004_action_kernel, core 0005_decision_successor, core \
+				 0006_saved_apps, healer 0001_heartbeat, healer 0002_observe, healer 0003_holds, \
+				 healer 0004_import_reviews, healer 0005_releases_runtime, healer 0006_outcomes, \
+				 healer 0007_incident_ids, healer 0008_library_status, downloads 0001_heartbeat\n",
 				database.display()
 			),
 			"[engine] jobs scheduled: core/actions-sweep, core/actions-watch, core/apps-health, \
@@ -3522,7 +3523,7 @@ async fn a_database_ahead_of_the_binary_stops_the_boot_before_the_web_process() 
 	sqlite(&database)
 		.execute(
 			"INSERT INTO schema_migrations (owner, version, name, checksum, applied_at)
-				VALUES ('core', 6, 'later', 'unknown', 0)",
+				VALUES ('core', 7, 'later', 'unknown', 0)",
 			[],
 		)
 		.unwrap_or_else(|e| panic!("{e}"));
@@ -3536,7 +3537,7 @@ async fn a_database_ahead_of_the_binary_stops_the_boot_before_the_web_process() 
 		&output,
 		&[
 			&format!("[engine] cannot migrate {}: ", database.display()),
-			"the database has migration 6 of core, but this binary only knows up to 5",
+			"the database has migration 7 of core, but this binary only knows up to 6",
 		],
 	);
 	// Nothing was left listening where the web process would be
@@ -3618,7 +3619,7 @@ async fn a_shutdown_stops_the_jobs_then_closes_the_database_after_the_web_proces
 			|row| row.get(0),
 		)
 		.unwrap_or_else(|e| panic!("{e}"));
-	assert_eq!((sound.as_str(), migrations), ("ok", 5));
+	assert_eq!((sound.as_str(), migrations), ("ok", 6));
 	// No job was running, so none left its lease behind
 	let leases: i64 = connection
 		.query_row("SELECT count(*) FROM job_leases", [], |row| row.get(0))
