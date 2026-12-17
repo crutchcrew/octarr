@@ -5,6 +5,7 @@ import type { LibraryAnswer } from '@octarr/core/api/healer-library'
 import type { MappingAnswer, MappingView } from '@octarr/core/api/healer-mapping'
 import type { MergesAnswer, SpaceAnswer, TimelineAnswer } from '@octarr/core/api/healer-outcomes'
 import type { OverviewAnswer } from '@octarr/core/api/healer-overview'
+import type { Preferences, Waits } from '@octarr/core/api/healer-preferences'
 import type { QueueAnswer } from '@octarr/core/api/healer-queue'
 import type { AliasesView, AskAnswer, ReleasesView } from '@octarr/core/api/healer-releases'
 import type {
@@ -34,6 +35,14 @@ export interface AliasAsk {
 	app: string
 	seriesId: number
 	title: string
+}
+
+/** What a search for one missing item became: the releases found, each waiting in Decisions. */
+export interface SearchAnswer {
+	/** One per release the search would grab. */
+	items: { description: string }[]
+	/** What the kernel made of each, in the same order. */
+	outcomes?: { result: string; decisionId: string | null; message: string | null }[]
 }
 
 /** The healer's part of the engine's API, as the pages read it. */
@@ -70,7 +79,15 @@ export interface HealerApi {
 	healerChanges: (request: Request) => Promise<Answer<ChangesView>>
 	/** Proposes putting one outside change back. */
 	healerRestore: (request: Request, id: number) => Promise<Answer<RestoreAnswer>>
-	/** Asks for a check of the apps now rather than at the next turn. */
+	/** The waits before the healer calls something a problem, and what they are out of the box. */
+	healerPreferences: (request: Request) => Promise<Answer<Preferences>>
+	/** Sets the waits, each in minutes; the next pass judges by them. */
+	saveWaits: (request: Request, waits: Waits) => Promise<Answer<Waits>>
+	/** Asks for a pass over the libraries and the queues now rather than at the next turn. */
+	healerRecheck: (request: Request) => Promise<Answer<{ requested: boolean }>>
+	/** Searches for one missing item and leaves what it found in Decisions for approval. */
+	searchItem: (request: Request, app: string, key: string) => Promise<Answer<SearchAnswer>>
+	/** Asks for a check of the apps' settings now rather than at the next turn. */
 	healerCheck: (request: Request) => Promise<Answer<AskAnswer>>
 	/** The alias table, and the Sonarrs an alias can be added in. */
 	healerAliases: (request: Request) => Promise<Answer<AliasesView>>
@@ -111,6 +128,11 @@ export function createHealerApi({ get, post, call }: Transport): HealerApi {
 		healerChanges: async (request) => get(request, 'healer/changes'),
 		healerRestore: async (request, id) =>
 			post(request, `healer/changes/${encodeURIComponent(`${id}`)}/restore`, '{}'),
+		healerPreferences: async (request) => get(request, 'healer/settings'),
+		saveWaits: async (request, waits) => post(request, 'healer/settings', JSON.stringify(waits)),
+		healerRecheck: async (request) => post(request, 'healer/recheck', '{}'),
+		searchItem: async (request, app, key) =>
+			post(request, 'healer/proposals/fill-item', JSON.stringify({ app, key })),
 		healerCheck: async (request) => post(request, 'healer/runtime/check', '{}'),
 		healerAliases: async (request) => get(request, 'healer/aliases'),
 		addAlias: async (request, alias) => post(request, 'healer/aliases', JSON.stringify(alias)),

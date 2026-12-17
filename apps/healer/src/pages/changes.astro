@@ -12,7 +12,7 @@ import { ConfirmAction } from '@octarr/ui/confirm-action'
 import { EmptyState } from '@octarr/ui/empty-state'
 import { Time } from '@octarr/ui/time'
 
-import { epoch, mayRestore, standing } from '#/lib/desired'
+import { mayRestore, standing } from '#/lib/desired'
 import { spoken } from '#/lib/healer'
 import { healerApi } from '#/server/api'
 
@@ -179,7 +179,7 @@ const notice = said(done)
 								{spoken(change.objectKind)} {change.objectId}
 							</span>
 							<span class="text-sm text-muted-foreground">
-								in {change.app} · <Time datetime={epoch(change.detectedAt)} />
+								in {change.app} · <Time datetime={change.detectedAt} />
 							</span>
 							{change.restoreStatus !== null && (
 								<Badge variant={standing(change.restoreStatus).variant} data-restore-status>

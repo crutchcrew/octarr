@@ -21,7 +21,7 @@ import {
 } from '@octarr/ui/table'
 import { Time } from '@octarr/ui/time'
 
-import { aliasOf, epoch } from '#/lib/desired'
+import { aliasOf } from '#/lib/desired'
 import { healerApi } from '#/server/api'
 
 import HealerNav from '#/components/healer-nav.astro'
@@ -157,7 +157,7 @@ const notice = notices.get(Astro.url.searchParams.get('done') ?? '') ?? null
 									</Badge>
 								</TableCell>
 								<TableCell>
-									<Time datetime={epoch(alias.addedAt)} />
+									<Time datetime={alias.addedAt} />
 								</TableCell>
 								{admin && (
 									<TableCell>

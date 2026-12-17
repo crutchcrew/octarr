@@ -7,7 +7,7 @@ import type { Asked } from '@octarr/core/lib/standing'
 
 import type { AliasAsk } from '#/server/api'
 
-export { type Asked, epoch, mayRestore, standing } from '@octarr/core/lib/standing'
+export { type Asked, mayRestore, standing } from '@octarr/core/lib/standing'
 
 function refused<T>(message: string): Asked<T> {
 	return { ok: false, message }
