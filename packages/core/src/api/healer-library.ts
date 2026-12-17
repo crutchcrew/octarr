@@ -77,6 +77,25 @@ export interface SeasonCell {
 }
 
 /**
+ * Regular episodes that have finished airing. Specials and future releases never count as gaps.
+ */
+export interface SeriesProgress {
+	/**
+	 * Sonarr's series status, independent of the download history.
+	 */
+	airing: string
+	aired: number
+	absent: number
+	/**
+	 * Whether the most recently aired episode has no file.
+	 */
+	latestMissing: boolean
+	latestSeason: number | null
+	latestEpisode: number | null
+	nextAirAt: number | null
+}
+
+/**
  * A series and its seasons.
  */
 export interface SeriesRow {
@@ -84,6 +103,7 @@ export interface SeriesRow {
 	id: number
 	title: string
 	monitored: boolean
+	progress: SeriesProgress
 	seasons: SeasonCell[]
 }
 

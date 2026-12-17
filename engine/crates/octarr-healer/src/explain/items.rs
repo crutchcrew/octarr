@@ -111,7 +111,7 @@ const EPISODES: &str = "
 	WHERE (?1 IS NULL OR e.app = ?1) AND (?2 IS NULL OR e.series_id = ?2)
 		AND (?3 IS NULL OR e.season = ?3) AND (?4 IS NULL OR e.number = ?4)
 		AND (?5 IS NULL OR s.title LIKE ?5 ESCAPE '\\')
-		AND (?6 = 1 OR (e.has_file = 0 AND ((e.air_date IS NOT NULL AND e.air_date <= ?7)
+		AND (?6 = 1 OR (e.has_file = 0 AND ((e.air_date IS NOT NULL AND e.air_date + max(0, s.runtime_minutes) * 60000 <= ?7)
 			OR i.missing = 1 OR i.overdue = 1)))
 		AND (?8 IS NULL OR i.key = ?8)";
 
@@ -133,8 +133,8 @@ fn episodes(
 	query: &ExplainQuery,
 	now: i64,
 ) -> Result<(i64, Vec<Found>), DbError> {
-	// A named episode or item is explained whatever it holds; a season or a series lists its gaps
-	let every = i64::from(query.key.is_some() || query.episode.is_some());
+	// A season needs to open even if all its episodes have files or have yet to air.
+	let every = i64::from(query.key.is_some() || query.episode.is_some() || query.season.is_some());
 	let pattern = query.q.as_deref().map(like);
 	let params = octarr_core::db::rusqlite::params![
 		query.app,
@@ -154,7 +154,7 @@ fn episodes(
 		"SELECT e.app, e.series_id, e.season, e.number, e.air_date, e.monitored, e.has_file,
 			e.last_search_at, s.title, s.monitored, coalesce(se.monitored, 1), {TRACKED}
 		{EPISODES}
-		ORDER BY coalesce(i.overdue, 0) DESC, s.title COLLATE NOCASE, e.app, e.season, e.number
+		ORDER BY coalesce(i.overdue, 0) DESC, coalesce(i.missing, 0) DESC, s.title COLLATE NOCASE, e.app, e.season, e.number
 		LIMIT {LISTED}"
 	))?;
 	let found = statement

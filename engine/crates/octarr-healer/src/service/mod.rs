@@ -68,6 +68,7 @@ pub(crate) const MIGRATIONS: MigrationSet = MigrationSet::new(
 		octarr_core::migration!("migrations/0005_releases_runtime.sql"),
 		octarr_core::migration!("migrations/0006_outcomes.sql"),
 		octarr_core::migration!("migrations/0007_incident_ids.sql"),
+		octarr_core::migration!("migrations/0008_library_status.sql"),
 	],
 );
 
@@ -400,6 +401,20 @@ async fn status(context: Context) -> Response {
 	}
 }
 
+/// What Home says first of a pass that found `open` problems and `overdue` items past their
+/// wait. The words agree with the status: whatever asks for attention is named.
+fn headline(open: i64, overdue: i64, complete: bool, watching: &str) -> String {
+	match (open, overdue) {
+		(0, 0) if complete => format!("{watching}. Nothing needs attention."),
+		(0, 0) => format!("{watching}. An app did not answer the last check."),
+		// Past its wait with no problem opened for it yet
+		(0, 1) => format!("1 item has waited too long. {watching}."),
+		(0, overdue) => format!("{overdue} items have waited too long. {watching}."),
+		(1, _) => format!("1 problem needs attention. {watching}."),
+		(open, _) => format!("{open} problems need attention. {watching}."),
+	}
+}
+
 /// What the last pass found; before the first, what each Sonarr and Radarr holds.
 async fn summarize(context: &Context, deadline: Instant) -> Result<Summary, SummaryError> {
 	let Some((pass, counts, series, movies)) = store::summary(context.db()).await? else {
@@ -411,17 +426,21 @@ async fn summarize(context: &Context, deadline: Instant) -> Result<Summary, Summ
 	} else {
 		SummaryStatus::Ok
 	};
-	let headline = format!(
-		"Watching {series} series and {movies} movies: {} missing, {} overdue",
-		counts.missing, counts.overdue
+	// What wants a person comes first: the size of the library is the same every day
+	let watching = format!("Watching {series} series and {movies} movies");
+	let headline = headline(
+		counts.incidents_open,
+		counts.overdue,
+		pass.complete,
+		&watching,
 	);
 	let fact = |value: i64| usize::try_from(value).unwrap_or(0);
 
 	Ok(Summary::new(status, headline)
+		.fact("Problems", fact(counts.incidents_open))
 		.fact("Missing", fact(counts.missing))
-		.fact("Overdue", fact(counts.overdue))
-		.fact("Not covered", fact(counts.not_covered))
-		.fact("Open incidents", fact(counts.incidents_open)))
+		.fact("Waiting too long", fact(counts.overdue))
+		.fact("Not monitored", fact(counts.not_covered)))
 }
 
 /// Counts what each Sonarr and Radarr holds. One that does not answer makes the summary ask for

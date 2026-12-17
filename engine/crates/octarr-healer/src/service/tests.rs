@@ -225,3 +225,27 @@ async fn the_test_route_panics_for_this_request_alone() -> TestResult {
 	rig.db.close().await?;
 	Ok(())
 }
+
+#[test]
+fn homes_headline_names_whatever_asks_for_attention() {
+	let watching = "Watching 2 series and 1 movies";
+
+	let said = [
+		headline(0, 0, true, watching),
+		headline(0, 0, false, watching),
+		headline(0, 1, true, watching),
+		headline(0, 3, false, watching),
+		headline(2, 3, true, watching),
+	];
+
+	assert_eq!(
+		said,
+		[
+			"Watching 2 series and 1 movies. Nothing needs attention.",
+			"Watching 2 series and 1 movies. An app did not answer the last check.",
+			"1 item has waited too long. Watching 2 series and 1 movies.",
+			"3 items have waited too long. Watching 2 series and 1 movies.",
+			"2 problems need attention. Watching 2 series and 1 movies.",
+		]
+	);
+}

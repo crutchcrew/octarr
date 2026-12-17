@@ -5,6 +5,7 @@
 
 pub mod answers;
 pub mod mapping;
+pub mod preferences;
 
 use std::sync::Arc;
 
@@ -64,6 +65,7 @@ pub fn routes(context: &Context, shared: &Arc<Shared>) -> Router {
 	let webhook = (context.clone(), Arc::clone(shared));
 
 	Router::new()
+		.merge(preferences::routes(context, shared))
 		.route(
 			"/overview",
 			get(move || async move { answered(&overview, store::overview(overview.db()).await) }),

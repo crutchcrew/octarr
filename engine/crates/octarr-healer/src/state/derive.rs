@@ -183,8 +183,10 @@ fn on_disk(observation: &ItemObservation, file: &FileObservation) -> Stage {
 		entered_at: listing.first_seen_at,
 		not_before: None,
 		clock: Clock::Checks {
-			file_check: file_check.is_none(),
-			subtitles: subtitles.is_none(),
+			// A listing alone says nothing about audio, subtitles or the file audit.
+			// Only a check that actually ran and failed can need attention.
+			file_check: observation.file_check.is_known() && file_check.is_none(),
+			subtitles: observation.subtitle_check.is_known() && subtitles.is_none(),
 		},
 	}
 }

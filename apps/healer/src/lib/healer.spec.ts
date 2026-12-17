@@ -99,7 +99,14 @@ describe('healer labels', () => {
 		expect(
 			echoed(
 				new URLSearchParams({ app: 'raw-credential-0001', status: 'all' }),
-				filtersEcho({ status: 'all', cause: null, app: '[redacted]', stage: null, limit: 100 }),
+				filtersEcho({
+					prioritize: false,
+					status: 'all',
+					cause: null,
+					app: '[redacted]',
+					stage: null,
+					limit: 100,
+				}),
 			).toString(),
 		).toBe('app=%5Bredacted%5D&status=all')
 	})

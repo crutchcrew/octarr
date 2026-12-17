@@ -67,6 +67,10 @@ export interface IncidentDetail {
  */
 export interface IncidentFilters {
 	/**
+	 * Put urgent and high-impact incidents first, then recently resolved incidents.
+	 */
+	prioritize: boolean
+	/**
 	 * `active` (the default: every state but resolved), `all`, or one state.
 	 */
 	status: string
@@ -83,6 +87,10 @@ export interface IncidentFilters {
  * An incident in the list.
  */
 export interface IncidentSummary {
+	/**
+	 * A library title to identify the affected release even when its download hash is private.
+	 */
+	example: string | null
 	/**
 	 * What links and cursors name the incident by: a number the engine gave it, which holds
 	 * nothing of what the incident is about. `incidents/{id}` reads it.
@@ -135,7 +143,7 @@ export interface IncidentSummary {
 export interface IncidentsAnswer {
 	filters: IncidentFilters
 	/**
-	 * A page of the incidents that match, the oldest first.
+	 * A page of matching incidents in the requested order.
 	 */
 	incidents: IncidentSummary[]
 	/**

@@ -703,8 +703,8 @@ pub async fn keep_timelines(
 				.collect();
 			tx.execute(
 				"INSERT INTO healer_timelines (request, title, media_type, stages, ending,
-					ending_at, stage, next_step, findings, held, updated_at)
-				VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+					ending_at, stage, next_step, findings, held, updated_at, app, media_id)
+				VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
 				params![
 					signed(timeline.request),
 					timeline.title,
@@ -717,6 +717,8 @@ pub async fn keep_timelines(
 					serde_json::to_string(&timeline.findings).unwrap_or_default(),
 					timeline.held,
 					timeline.updated_at,
+					timeline.app,
+					timeline.media_id,
 				],
 			)?;
 		}
@@ -728,9 +730,10 @@ pub async fn keep_timelines(
 /// The timeline page's answer.
 pub async fn timeline_answer(db: &ServiceDatabase) -> Result<TimelineAnswer, DbError> {
 	db.read(|connection| {
+		let progress = crate::store::series_progress(connection, octarr_core::db::unix_ms())?;
 		let mut statement = connection.prepare(
 			"SELECT request, title, media_type, stages, ending, ending_at, stage, next_step,
-				findings, held, updated_at
+				findings, held, updated_at, app, media_id
 			FROM healer_timelines ORDER BY updated_at DESC, request DESC",
 		)?;
 		let rows = statement.query_map([], |row| {
@@ -741,10 +744,17 @@ pub async fn timeline_answer(db: &ServiceDatabase) -> Result<TimelineAnswer, DbE
 				.map(|(stage, at)| StageStamp { stage, at })
 				.collect();
 			stages.sort_by_key(|stamp| (stamp.at, super::job::stage_order(&stamp.stage)));
+			let media_type: String = row.get(2)?;
+			let app: Option<String> = row.get(11)?;
+			let media_id: Option<i64> = row.get(12)?;
+			let show = app.clone().zip(media_id).filter(|_| media_type == "tv");
 			Ok(RequestTimeline {
+				progress: show.and_then(|key| progress.get(&key).cloned()),
+				app,
+				media_id,
 				request: unsigned(row.get(0)?),
 				title: row.get(1)?,
-				media_type: row.get(2)?,
+				media_type,
 				stages,
 				ending: row.get(4)?,
 				ending_at: row.get(5)?,

@@ -204,6 +204,28 @@ pub struct SeasonCell {
 	pub overdue: i64,
 }
 
+/// Regular episodes that have finished airing. Specials and future releases never count as gaps.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export_to = "healer-library.ts"))]
+pub struct SeriesProgress {
+	/// Sonarr's series status, independent of the download history.
+	pub airing: String,
+	#[cfg_attr(feature = "ts", ts(type = "number"))]
+	pub aired: i64,
+	#[cfg_attr(feature = "ts", ts(type = "number"))]
+	pub absent: i64,
+	/// Whether the most recently aired episode has no file.
+	pub latest_missing: bool,
+	#[cfg_attr(feature = "ts", ts(type = "number | null"))]
+	pub latest_season: Option<i64>,
+	#[cfg_attr(feature = "ts", ts(type = "number | null"))]
+	pub latest_episode: Option<i64>,
+	#[cfg_attr(feature = "ts", ts(type = "number | null"))]
+	pub next_air_at: Option<i64>,
+}
+
 /// A series and its seasons.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -215,6 +237,7 @@ pub struct SeriesRow {
 	pub id: i64,
 	pub title: String,
 	pub monitored: bool,
+	pub progress: SeriesProgress,
 	pub seasons: Vec<SeasonCell>,
 }
 
@@ -307,6 +330,8 @@ pub struct LibraryAnswer {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export_to = "healer-queue.ts"))]
 pub struct TransferLink {
+	/// A Downloads lookup that works even when a hash in the app's text is redacted.
+	pub reference: String,
 	pub client: String,
 	pub id: String,
 	pub name: String,
@@ -326,6 +351,9 @@ pub struct TransferLink {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export_to = "healer-queue.ts"))]
 pub struct QueueRow {
+	pub item_key: Option<String>,
+	#[cfg_attr(feature = "ts", ts(type = "number | null"))]
+	pub incident_id: Option<i64>,
 	pub app: String,
 	#[cfg_attr(feature = "ts", ts(type = "number"))]
 	pub id: i64,
@@ -357,6 +385,8 @@ pub struct QueueRow {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export_to = "healer-queue.ts"))]
 pub struct LooseTransfer {
+	/// A Downloads lookup that works even when a hash in the app's text is redacted.
+	pub reference: String,
 	pub client: String,
 	pub id: String,
 	pub name: String,

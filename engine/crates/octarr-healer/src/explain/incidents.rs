@@ -1,5 +1,6 @@
 //! The incidents on record, filtered, and one incident in full.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use octarr_core::db::rusqlite::{Connection, OptionalExtension as _, params};
@@ -28,32 +29,59 @@ const STATES: [IncidentState; 5] = [
 const LIMIT: i64 = 100;
 const LIMIT_MOST: i64 = 500;
 
-/// Where a page starts: after the incident first seen at `since` with the id `id`. A page is a
-/// range of the list's order, not an offset, so an incident that opens or resolves meanwhile
-/// moves no other from one page to the next. A cursor is two numbers: it holds nothing of what an
-/// incident is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct After {
-	since: i64,
-	id: i64,
+/// Keyset pagination uses the same order as the list, including priority and impact when
+/// requested. Only numbers go in the URL, never a title or a private download identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum After {
+	Oldest(i64, i64),
+	Priority(u8, Reverse<i64>, Reverse<i64>, i64),
 }
 
 impl After {
-	const fn of(one: &IncidentSummary) -> Self {
-		Self {
-			since: one.since,
-			id: one.id,
+	fn of(one: &IncidentSummary, prioritize: bool) -> Self {
+		if !prioritize {
+			return Self::Oldest(one.since, one.id);
+		}
+		let rank = match one.state.as_str() {
+			"resolved" => 4,
+			"acting" => 3,
+			"needs_decision" | "escalated" => 0,
+			_ if one.priority == "immediate" => 1,
+			_ => 2,
+		};
+		let impact = if rank == 4 { 0 } else { one.items };
+		Self::Priority(
+			rank,
+			Reverse(impact),
+			Reverse(one.resolved_at.unwrap_or(one.since)),
+			one.id,
+		)
+	}
+
+	fn cursor(self) -> String {
+		match self {
+			Self::Oldest(since, id) => format!("{since}:{id}"),
+			Self::Priority(rank, Reverse(items), Reverse(at), id) => {
+				format!("{rank}:{items}:{at}:{id}")
+			}
 		}
 	}
 
-	/// The cursor as `after` takes it.
-	fn cursor(self) -> String {
-		format!("{}:{}", self.since, self.id)
-	}
-
-	/// Whether `one` comes after this in the list's order.
-	const fn precedes(self, one: &IncidentSummary) -> bool {
-		one.since > self.since || (one.since == self.since && one.id > self.id)
+	fn parse(cursor: &str, prioritize: bool) -> Option<Self> {
+		let mut parts = cursor.split(':');
+		let first = parts.next()?;
+		let second = parts.next()?.parse().ok()?;
+		let parsed = if prioritize {
+			Self::Priority(
+				first.parse().ok()?,
+				Reverse(second),
+				Reverse(parts.next()?.parse().ok()?),
+				parts.next()?.parse().ok()?,
+			)
+		} else {
+			Self::Oldest(first.parse().ok()?, second)
+		};
+		parts.next().is_none().then_some(parsed)
 	}
 }
 
@@ -78,14 +106,7 @@ pub fn after(values: &Values) -> Result<Option<After>, BadQuery> {
 	values
 		.given("after")?
 		.map(|cursor| {
-			cursor
-				.split_once(':')
-				.and_then(|(since, id)| {
-					Some(After {
-						since: since.parse().ok()?,
-						id: id.parse().ok()?,
-					})
-				})
+			After::parse(&cursor, values.flag("prioritize")?)
 				.ok_or_else(|| BadQuery("`after` is no cursor this list gave.".to_owned()))
 		})
 		.transpose()
@@ -106,6 +127,7 @@ pub fn filters(values: &Values) -> Result<IncidentFilters, BadQuery> {
 	let stages: Vec<&str> = Area::ALL.iter().map(|area| area.as_str()).collect();
 
 	Ok(IncidentFilters {
+		prioritize: values.flag("prioritize")?,
 		status,
 		cause,
 		app: values.text("app")?,
@@ -179,24 +201,42 @@ fn stored(connection: &Connection, only: Option<&Reference>) -> Result<Vec<Store
 		.collect())
 }
 
-/// The app of every tracked item, by key.
-fn item_apps(connection: &Connection) -> Result<BTreeMap<String, String>, DbError> {
-	let mut statement = connection.prepare("SELECT key, app FROM healer_items")?;
+struct NamedItem {
+	app: String,
+	title: String,
+}
+
+fn named_items(connection: &Connection) -> Result<BTreeMap<String, NamedItem>, DbError> {
+	let mut statement = connection.prepare(&format!(
+		"SELECT i.key, i.app, s.title, e.season, e.number, m.title, m.year
+		FROM healer_items i {}",
+		super::ITEM_NAMES
+	))?;
 	let found = statement
-		.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-		.collect::<Result<BTreeMap<String, String>, _>>()?;
+		.query_map([], |row| {
+			Ok((
+				row.get(0)?,
+				NamedItem {
+					app: row.get(1)?,
+					title: super::title(row, 2)?,
+				},
+			))
+		})?
+		.collect::<Result<BTreeMap<_, _>, _>>()?;
 	Ok(found)
 }
 
-fn summary(stored: &Stored, apps: &BTreeMap<String, String>) -> IncidentSummary {
+fn summary(stored: &Stored, names: &BTreeMap<String, NamedItem>) -> IncidentSummary {
 	let incident = &stored.incident;
-	let apps: BTreeSet<String> = incident
+	let affected = incident
 		.items
 		.iter()
-		.filter_map(|item| apps.get(&item_key(*item)).cloned())
-		.collect();
+		.filter_map(|item| names.get(&item_key(*item)));
+	let example = affected.clone().next().map(|item| item.title.clone());
+	let apps: BTreeSet<_> = affected.map(|item| item.app.clone()).collect();
 
 	IncidentSummary {
+		example,
 		id: stored.id,
 		key: incident.key.to_string(),
 		cause: incident.cause.id().to_owned(),
@@ -262,7 +302,7 @@ pub async fn list(
 	after: Option<After>,
 ) -> Result<IncidentsAnswer, DbError> {
 	db.read(move |connection| {
-		let apps = item_apps(connection)?;
+		let apps = named_items(connection)?;
 		let all: Vec<IncidentSummary> = stored(connection, None)?
 			.iter()
 			.map(|one| summary(one, &apps))
@@ -313,20 +353,25 @@ fn page(
 	filters: &IncidentFilters,
 	after: Option<&After>,
 ) -> (Vec<IncidentSummary>, i64, Option<String>) {
-	let matching: Vec<IncidentSummary> = all
+	let mut matching: Vec<IncidentSummary> = all
 		.into_iter()
 		.filter(|one| matches(one, filters))
 		.collect();
+	if filters.prioritize {
+		matching.sort_by_key(|one| After::of(one, true));
+	}
 	let matched = i64::try_from(matching.len()).unwrap_or(i64::MAX);
 	let limit = usize::try_from(filters.limit).unwrap_or(usize::MAX);
 	let mut incidents: Vec<IncidentSummary> = matching
 		.into_iter()
-		.filter(|one| after.is_none_or(|after| after.precedes(one)))
+		.filter(|one| after.is_none_or(|after| *after < After::of(one, filters.prioritize)))
 		.take(limit.saturating_add(1))
 		.collect();
 	let next_cursor = if incidents.len() > limit {
 		incidents.truncate(limit);
-		incidents.last().map(|last| After::of(last).cursor())
+		incidents
+			.last()
+			.map(|last| After::of(last, filters.prioritize).cursor())
 	} else {
 		None
 	};
@@ -397,7 +442,7 @@ pub async fn detail(
 		let Some(one) = stored(connection, Some(&reference))?.into_iter().next() else {
 			return Ok(None);
 		};
-		let apps = item_apps(connection)?;
+		let apps = named_items(connection)?;
 		let incident = &one.incident;
 
 		Ok(Some(IncidentDetail {

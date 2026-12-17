@@ -98,6 +98,8 @@ pub struct SeasonRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SeriesRecord {
 	pub id: i64,
+	/// The series lifecycle reported by Sonarr, independent of which episodes have files.
+	pub airing: &'static str,
 	pub title: String,
 	pub monitored: bool,
 	pub tvdb_id: i64,

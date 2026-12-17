@@ -105,6 +105,7 @@ fn shows(connection: &Connection, query: &CompletenessQuery) -> Result<Vec<ShowR
 					title: row.get(2)?,
 					monitored: row.get::<_, i64>(3)? != 0,
 					item: row.get(4)?,
+					progress: crate::web::answers::SeriesProgress::default(),
 					complete: true,
 					verdict: String::new(),
 					totals: CompletenessTotals::default(),
@@ -136,7 +137,7 @@ fn library(connection: &Connection, now: i64) -> Result<Library, DbError> {
 	let mut statement = connection.prepare(
 		"SELECT e.app, e.series_id, e.season, e.number, e.title, e.air_date, e.monitored,
 			e.has_file, coalesce(s.monitored, 0), se.monitored, se.missing, se.not_due,
-			se.queued, se.overdue, i.key, i.state, i.overdue, i.cause, i.explanation
+			se.queued, se.overdue, i.key, i.state, i.overdue, i.cause, i.explanation, s.runtime_minutes
 		FROM healer_episodes e
 		LEFT JOIN healer_series s ON s.app = e.app AND s.id = e.series_id
 		LEFT JOIN healer_seasons se ON se.app = e.app AND se.series_id = e.series_id
@@ -155,7 +156,9 @@ fn library(connection: &Connection, now: i64) -> Result<Library, DbError> {
 		let has_file = row.get::<_, i64>(7)? != 0;
 		let series_monitored = row.get::<_, i64>(8)? != 0;
 		let season_monitored = row.get::<_, Option<i64>>(9)?.unwrap_or(1) != 0;
-		let aired = air_date.is_some_and(|at| at <= now);
+		let runtime = row.get::<_, Option<i64>>(19)?.unwrap_or(0).max(0);
+		let aired =
+			air_date.is_some_and(|at| at.saturating_add(runtime.saturating_mul(60_000)) <= now);
 		let season = seasons.entry(key.clone()).or_insert(SeasonReport {
 			number,
 			monitored: season_monitored,
@@ -351,7 +354,11 @@ pub async fn report(
 		let mut shows = shows(connection, &query)?;
 		let (mut seasons, mut gaps) = library(connection, now)?;
 
+		let mut progress = crate::store::series_progress(connection, now)?;
 		for show in &mut shows {
+			show.progress = progress
+				.remove(&(show.app.clone(), show.id))
+				.unwrap_or_default();
 			fill(show, &mut seasons);
 		}
 		if query.incomplete {

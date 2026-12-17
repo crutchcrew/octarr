@@ -1182,14 +1182,21 @@ fn timeline_row(
 	id: u64,
 	title: String,
 	tv: bool,
+	matched: Option<(String, u64)>,
 	timeline: &Timeline,
 	assessment: crate::outcomes::RequestAssessment,
 	now: i64,
 ) -> RequestTimeline {
 	let ending = timeline.ending();
+	let (app, media_id) = matched
+		.and_then(|(app, id)| Some((app, i64::try_from(id).ok()?)))
+		.unzip();
 
 	RequestTimeline {
 		request: id,
+		app,
+		media_id,
+		progress: None,
 		title,
 		media_type: if tv { "tv" } else { "movie" }.to_owned(),
 		stages: timeline
@@ -1269,12 +1276,15 @@ async fn timelines(
 			continue;
 		};
 		let tv = matches!(request.media_type, seerr_api::MediaType::Tv);
-		let (title, arr, progress) = if tv {
-			let found = series
-				.iter()
-				.find(|one| media.tvdb_id.is_some_and(|tvdb| tvdb == one.tvdb_id));
+		let (title, matched, arr, progress) = if tv {
+			let found = series.iter().find(|one| {
+				media
+					.tvdb_id
+					.is_some_and(|tvdb| tvdb > 0 && tvdb == one.tvdb_id)
+			});
 			(
 				found.map(|one| one.title.clone()),
+				found.map(|one| (one.app.clone(), one.id)),
 				found.map_or(ArrRecord::Absent, |one| ArrRecord::Present {
 					monitored: one.monitored,
 				}),
@@ -1285,9 +1295,12 @@ async fn timelines(
 				}),
 			)
 		} else {
-			let found = movies.iter().find(|one| one.2 == media.tmdb_id);
+			let found = movies
+				.iter()
+				.find(|one| one.2 > 0 && one.2 == media.tmdb_id);
 			(
 				found.map(|one| one.3.clone()),
+				found.map(|one| (one.0.clone(), one.1)),
 				found.map_or(ArrRecord::Absent, |one| ArrRecord::Present {
 					monitored: one.4,
 				}),
@@ -1339,7 +1352,9 @@ async fn timelines(
 			at,
 		);
 		let title = title.unwrap_or_else(|| format!("Request {id}"));
-		kept.push(timeline_row(id, title, tv, &timeline, assessment, now));
+		kept.push(timeline_row(
+			id, title, tv, matched, &timeline, assessment, now,
+		));
 	}
 
 	store::keep_timelines(db, kept).await?;

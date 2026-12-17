@@ -71,6 +71,14 @@ pub struct Expansion {
 	pub outcomes: Option<Vec<Outcome>>,
 }
 
+/// A search from a library item always asks for review before a grab.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FillItem {
+	app: String,
+	key: String,
+}
+
 /// "Fill this season".
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -453,6 +461,49 @@ async fn answer(
 	}
 }
 
+async fn fill_item(desk: Desk, principal: Principal, bytes: Bytes) -> Response<Body> {
+	if !principal.allows(Scope::ActA1) {
+		return missing(Scope::ActA1);
+	}
+	let request: FillItem = match parsed(&bytes) {
+		Ok(request) => request,
+		Err(response) => return response,
+	};
+	let world = match world_of(&desk.latest) {
+		Ok(world) => world,
+		Err(response) => return response,
+	};
+	let key = crate::store::parse_item_key(&request.key);
+	let Some(item) = world.items.iter().find(|item| {
+		item.app == request.app
+			&& Some(item.key) == key
+			&& item.missing
+			&& item.due_at.is_some_and(|due| due <= world.now)
+	}) else {
+		return refusal(
+			StatusCode::CONFLICT,
+			"not_missing",
+			"This item is no longer marked as missing and due. Check the library again.",
+		);
+	};
+	if world.rows.iter().any(|row| {
+		row.app == item.app
+			&& ((item.episode_id.is_some() && item.episode_id == row.episode_id)
+				|| (item.movie_id.is_some() && item.movie_id == row.movie_id))
+	}) {
+		return refusal(
+			StatusCode::CONFLICT,
+			"queued",
+			"This item already has a download. Review it in Queue before searching again.",
+		);
+	}
+	let steps = match search::fill_item(&world, &*desk.pipeline, item).await {
+		Ok(steps) => steps,
+		Err(error) => return refusal(StatusCode::BAD_GATEWAY, "search_failed", &error.message),
+	};
+	answer(&desk, &principal, (steps, Vec::new()), false, true).await
+}
+
 async fn fill_season(desk: Desk, principal: Principal, bytes: Bytes) -> Response<Body> {
 	let request: FillSeason = match parsed(&bytes) {
 		Ok(request) => request,
@@ -534,9 +585,15 @@ async fn clean(desk: Desk, principal: Principal, bytes: Bytes) -> Response<Body>
 /// The routes, under the service's own path: `POST /proposals/fill-season`,
 /// `/proposals/replace-download` and `/proposals/clean-up`.
 pub fn routes(desk: &Desk) -> Router {
-	let (fill, swap, tidy) = (desk.clone(), desk.clone(), desk.clone());
+	let (item, fill, swap, tidy) = (desk.clone(), desk.clone(), desk.clone(), desk.clone());
 
 	Router::new()
+		.route(
+			"/proposals/fill-item",
+			post(move |principal: Principal, bytes: Bytes| {
+				fill_item(item.clone(), principal, bytes)
+			}),
+		)
 		.route(
 			"/proposals/fill-season",
 			post(move |principal: Principal, bytes: Bytes| {

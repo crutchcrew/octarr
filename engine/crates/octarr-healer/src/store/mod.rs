@@ -14,6 +14,7 @@ use octarr_tentacles::download::TransferState as ClientState;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
+pub(crate) use views::series_progress;
 pub use views::{library, overview, queue, summary};
 
 use crate::observe::inspect::DownloadFacts;
@@ -1112,8 +1113,8 @@ fn write_library(tx: &Transaction<'_>, app: &LibraryApp) -> Result<(), rusqlite:
 
 	let mut series = tx.prepare(
 		"INSERT INTO healer_series (app, id, item_series, title, monitored, tvdb_id, path,
-			runtime_minutes, quality_profile_id)
-		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+			runtime_minutes, quality_profile_id, airing)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
 	)?;
 	for one in &app.series {
 		series.execute(params![
@@ -1126,6 +1127,7 @@ fn write_library(tx: &Transaction<'_>, app: &LibraryApp) -> Result<(), rusqlite:
 			one.path,
 			one.runtime_minutes,
 			one.quality_profile_id,
+			one.airing,
 		])?;
 	}
 	drop(series);

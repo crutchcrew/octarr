@@ -56,6 +56,8 @@ pub struct ShadowRecord {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export_to = "healer-incidents.ts"))]
 pub struct IncidentSummary {
+	/// A library title to identify the affected release even when its download hash is private.
+	pub example: Option<String>,
 	/// What links and cursors name the incident by: a number the engine gave it, which holds
 	/// nothing of what the incident is about. `incidents/{id}` reads it.
 	#[cfg_attr(feature = "ts", ts(type = "number"))]
@@ -105,6 +107,8 @@ pub struct FilterOption {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export_to = "healer-incidents.ts"))]
 pub struct IncidentFilters {
+	/// Put urgent and high-impact incidents first, then recently resolved incidents.
+	pub prioritize: bool,
 	/// `active` (the default: every state but resolved), `all`, or one state.
 	pub status: String,
 	pub cause: Option<String>,
@@ -122,7 +126,7 @@ pub struct IncidentFilters {
 #[cfg_attr(feature = "ts", ts(export_to = "healer-incidents.ts"))]
 pub struct IncidentsAnswer {
 	pub filters: IncidentFilters,
-	/// A page of the incidents that match, the oldest first.
+	/// A page of matching incidents in the requested order.
 	pub incidents: Vec<IncidentSummary>,
 	/// Incidents on record, matching or not.
 	#[cfg_attr(feature = "ts", ts(type = "number"))]
@@ -395,6 +399,7 @@ pub struct ShowReport {
 	/// The show in one sentence.
 	pub verdict: String,
 	pub totals: CompletenessTotals,
+	pub progress: crate::web::answers::SeriesProgress,
 	pub seasons: Vec<SeasonReport>,
 }
 

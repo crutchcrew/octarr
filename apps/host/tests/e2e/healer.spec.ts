@@ -86,7 +86,7 @@ test.describe('healer', () => {
 
 		await page.goto('/')
 		await expect(page.locator('[data-service="healer"]')).toContainText(
-			/Watching \d+ series and \d+ movies: \d+ missing, \d+ overdue/u,
+			/Watching \d+ series and \d+ movies\./u,
 		)
 		expect(problems).toEqual([])
 	})

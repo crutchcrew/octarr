@@ -635,10 +635,10 @@ fn seasons(
 		}
 	}
 
-	let monitored_series: BTreeMap<i64, bool> = app
+	let by_id: BTreeMap<_, _> = app
 		.series
 		.iter()
-		.map(|series| (series.id, series.monitored))
+		.map(|series| (series.id, series))
 		.collect();
 
 	for episode in &app.episodes {
@@ -650,7 +650,11 @@ fn seasons(
 				monitored: true,
 				..SeasonOutcome::default()
 			});
-		let aired = episode.air_date.is_some_and(|air| air <= now);
+		let series = by_id.get(&episode.series_id);
+		let runtime = series.map_or(0, |s| s.runtime_minutes.max(0).saturating_mul(60_000));
+		let aired = episode
+			.air_date
+			.is_some_and(|air| air.saturating_add(runtime) <= now);
 		let key = app.episode_key(episode.series_id, episode.id);
 		let item = items.get(&key);
 
@@ -665,10 +669,7 @@ fn seasons(
 			outcome.not_due += u32::from(item.state == Some(ItemState::NotDue));
 		}
 
-		let series_monitored = monitored_series
-			.get(&episode.series_id)
-			.copied()
-			.unwrap_or(false);
+		let series_monitored = series.is_some_and(|s| s.monitored);
 		if !outcome.monitored
 			&& series_monitored
 			&& episode.season > 0

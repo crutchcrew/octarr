@@ -72,7 +72,7 @@ async fn incidents_of_an_older_database_keep_their_rows_and_ids_are_never_given_
 			.iter()
 			.map(|migration| (migration.owner.as_str(), migration.version))
 			.collect::<Vec<_>>(),
-		[3, 4, 5, 6, 7].map(|version| (ID, version))
+		(3..=8).map(|version| (ID, version)).collect::<Vec<_>>()
 	);
 	assert_eq!(
 		kept,

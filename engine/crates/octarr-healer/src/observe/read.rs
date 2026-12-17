@@ -379,6 +379,14 @@ async fn read_sonarr(
 	for one in series.iter() {
 		app.series.push(SeriesRecord {
 			id: one.id,
+			airing: match one.status {
+				sonarr::SeriesStatus::Ended => "ended",
+				sonarr::SeriesStatus::Deleted => "deleted",
+				_ if one.ended => "ended",
+				sonarr::SeriesStatus::Continuing => "continuing",
+				sonarr::SeriesStatus::Upcoming => "upcoming",
+				sonarr::SeriesStatus::Unknown(_) => "unknown",
+			},
 			title: one.title.clone(),
 			monitored: one.monitored,
 			tvdb_id: one.tvdb_id,

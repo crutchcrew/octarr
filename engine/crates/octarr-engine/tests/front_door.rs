@@ -3351,7 +3351,7 @@ fn assert_refused_to_boot(code: Option<i32>, output: &str, parts: &[&str]) {
 }
 
 /// Every table a fresh database holds once the head and every service migrated it.
-const TABLES: [&str; 70] = [
+const TABLES: [&str; 71] = [
 	"action_attempt_resets",
 	"action_ledger",
 	"action_modes",
@@ -3394,6 +3394,7 @@ const TABLES: [&str; 70] = [
 	"healer_outside_changes",
 	"healer_own_created",
 	"healer_passes",
+	"healer_preferences",
 	"healer_queue",
 	"healer_runtime_incidents",
 	"healer_seasons",
@@ -3440,8 +3441,8 @@ async fn opens_and_migrates_the_database_before_the_web_process_starts() {
 				"[engine] database {} open, migrations applied: core 0001_init, core 0002_auth, \
 				 core 0003_api_tokens, core 0004_action_kernel, core 0005_decision_successor, healer \
 				 0001_heartbeat, healer 0002_observe, healer 0003_holds, healer 0004_import_reviews, \
-				 healer 0005_releases_runtime, healer 0006_outcomes, healer 0007_incident_ids, \
-				 downloads 0001_heartbeat\n",
+				 healer 0005_releases_runtime, healer 0006_outcomes, healer 0007_incident_ids, healer \
+				 0008_library_status, downloads 0001_heartbeat\n",
 				database.display()
 			),
 			"[engine] jobs scheduled: core/actions-sweep, core/actions-watch, core/apps-health, \
