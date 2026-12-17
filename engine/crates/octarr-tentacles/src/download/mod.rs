@@ -279,6 +279,20 @@ pub(crate) fn may_spend(
 		.map_err(|refusal| Error::Invalid(refusal.as_str()))
 }
 
+/// A short, stable reference for links and event topics. Never used to authorize a write.
+#[must_use]
+pub fn transfer_reference(client: &str, id: &str) -> String {
+	// FNV-1a: stable across runs and builds, which the pages rely on between two requests
+	let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+
+	for byte in client.bytes().chain([0]).chain(id.bytes()) {
+		hash ^= u64::from(byte);
+		hash = hash.wrapping_mul(0x0100_0000_01b3);
+	}
+
+	format!("t{hash:016x}")
+}
+
 /// A transfer's id in its client: a torrent's hash, a usenet job's id. Only meaningful together
 /// with the client it came from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]

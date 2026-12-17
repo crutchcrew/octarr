@@ -195,6 +195,7 @@ fn raw_query(query: Option<&str>) -> RawQuery {
 			"state" => raw.state = value,
 			"client" => raw.client = value,
 			"q" => raw.q = value,
+			"reference" => raw.reference = value,
 			"sort" => raw.sort = value,
 			"dir" => raw.dir = value,
 			"page" => raw.page = value,
@@ -482,7 +483,7 @@ impl Service for Downloads {
 
 		// Once: a reload mounts no service again, and the kernel takes each playbook once
 		if self.registered.set(()).is_ok() {
-			actions::register(context, &self.staged)
+			actions::register_with_poller(context, &self.staged, Some(&poller))
 				.map_err(|error| MountError(format!("its playbooks: {error}")))?;
 		}
 

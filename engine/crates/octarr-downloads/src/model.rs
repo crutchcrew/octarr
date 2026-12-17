@@ -494,6 +494,7 @@ pub enum SortDirection {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
 pub struct RawQuery {
+	pub reference: Option<String>,
 	pub state: Option<String>,
 	pub client: Option<String>,
 	pub q: Option<String>,
@@ -509,6 +510,7 @@ pub struct RawQuery {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export_to = "downloads-transfers.ts"))]
 pub struct ListQuery {
+	pub reference: Option<String>,
 	pub state: Option<DownloadState>,
 	pub client: Option<String>,
 	/// Words every transfer shown has in its name, category, save path or client.
@@ -536,6 +538,7 @@ impl From<RawQuery> for ListQuery {
 		let number = |text: Option<&str>| text.and_then(|text| text.trim().parse::<usize>().ok());
 
 		Self {
+			reference: some_text(raw.reference),
 			state: raw
 				.state
 				.as_deref()
@@ -555,6 +558,12 @@ impl From<RawQuery> for ListQuery {
 impl ListQuery {
 	/// Whether `row` is one the query asks for, the state aside.
 	fn matches_but_state(&self, row: &TransferRow) -> bool {
+		if self.reference.as_ref().is_some_and(|reference| {
+			*reference != octarr_tentacles::download::transfer_reference(&row.client, &row.id)
+		}) {
+			return false;
+		}
+
 		if self
 			.client
 			.as_ref()

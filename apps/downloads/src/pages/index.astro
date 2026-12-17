@@ -9,7 +9,7 @@ import { downloadsApi } from '#/server/api'
 
 import { controlOf } from '#/components/control'
 import Filters from '#/components/filters.astro'
-import { listHref, listQuery } from '#/components/format'
+import { listHref, listQuery, transferHref } from '#/components/format'
 import TransfersView from '#/components/transfers-view.astro'
 import WatchStream from '#/components/watch-stream.astro'
 
@@ -43,15 +43,52 @@ if (Astro.request.method === 'POST' && admin) {
 
 const query = listQuery(Astro.url)
 
-const [answer, clients] = await Promise.all([
-	api.transfers(Astro.request, query),
+const reference = Astro.url.searchParams.get('reference')
+
+// A link names one download whatever the list is narrowed to: asked along with a state it is
+// not in, a download that is there would read as gone
+const lookup =
+	reference !== null && /^t[\da-f]{16}$/u.test(reference)
+		? new URLSearchParams({ reference })
+		: null
+
+const [asked, clients] = await Promise.all([
+	api.transfers(Astro.request, lookup ?? query),
 	api.clients(Astro.request),
 ])
+
+let answer = asked
+
+if (lookup !== null && asked.ok) {
+	const [transfer] = asked.data.transfers
+
+	// A link from another page names a download by a reference that holds nothing of its hash
+	if (asked.data.matched === 1 && transfer !== undefined) {
+		// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+		return Astro.redirect(transferHref(transfer.client, transfer.id), 303)
+	}
+
+	// A control the admin just sent from this address was refused: what it said comes first
+	error ??= 'That download is no longer in its client. Here is everything that is.'
+	// The list that sentence promises: the reference matched nothing
+	answer = await api.transfers(Astro.request, query)
+}
 
 // The healer may be off, or not read the clients yet: the panels then show only what they are
 const desired = clients.ok && clients.data.read ? clients.data.clients : []
 
 const done = Astro.url.searchParams.get('done')
+
+const removed = Astro.url.searchParams.get('removed')
+
+// A removed download has no page of its own left to say what became of it and of its files
+const removals = new Map([
+	['gone', 'The download was already gone from its client. Nothing was deleted.'],
+	['delete', 'The download was removed and its files deleted.'],
+	['keep', 'The download was removed. Its files are still on disk.'],
+])
+
+const removal = removed === null ? undefined : removals.get(removed)
 
 // The engine only lets signed-in people this far; a session that ended since goes back to sign
 // in, and the live region's fetch is told so
@@ -77,13 +114,20 @@ const src = listHref(query)
 	<div class="flex flex-col gap-1">
 		<h1 class="text-2xl font-semibold tracking-tight">Downloads</h1>
 		<p class="text-sm text-muted-foreground">
-			All transfers from all download clients, listed together. The clients are asked only while
-			this page is open, and changing one is a proposal to the action kernel.
+			Open a download to inspect its files, pause it or remove it from its client.
 		</p>
 	</div>
 	{error !== null && (
 		<Alert variant="destructive" title="That didn't go through">
 			{error}
+		</Alert>
+	)}
+	{removal !== undefined && (
+		<Alert variant="success" data-removed={removed}>
+			{removal}{' '}
+			<a href="/ledger?service=downloads" class="underline underline-offset-4">
+				See it in the ledger
+			</a>
 		</Alert>
 	)}
 	{done !== null && error === null && (

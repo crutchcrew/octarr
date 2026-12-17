@@ -109,15 +109,10 @@ pub const CLIENTS: &str = "downloads.clients";
 /// topic is one word the bus takes whatever the client's name and the transfer's id are.
 #[must_use]
 pub fn transfer_topic(client: &str, id: &str) -> String {
-	// FNV-1a: stable across runs and builds, which the pages rely on between two requests
-	let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-
-	for byte in client.bytes().chain([0]).chain(id.bytes()) {
-		hash ^= u64::from(byte);
-		hash = hash.wrapping_mul(0x0100_0000_01b3);
-	}
-
-	format!("downloads.transfer.t{hash:016x}")
+	format!(
+		"downloads.transfer.{}",
+		octarr_tentacles::download::transfer_reference(client, id)
+	)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -920,6 +915,31 @@ impl Poller {
 				idle: true,
 				..Progress::default()
 			}),
+		}
+	}
+
+	/// A verified removal supersedes the cached list and detail. Let an earlier poll finish
+	/// first so it cannot put the old row back after the owner is redirected to Downloads.
+	pub(crate) async fn removed(&self, client: &Client, id: &str) {
+		let slot = lock(&self.slots)
+			.list
+			.iter()
+			.find(|slot| slot.client.same(client))
+			.cloned();
+		if let Some(slot) = slot {
+			let _asking = slot.asking.lock().await;
+			let mut known = lock(&slot.known);
+			if let Some(Answer {
+				value: Ok(rows), ..
+			}) = &mut known.transfers
+			{
+				rows.retain(|row| !row.id.eq_ignore_ascii_case(id));
+			}
+			for (key, detail) in &mut known.details {
+				if key.eq_ignore_ascii_case(id) {
+					*detail = Answer::new(Seen::Gone);
+				}
+			}
 		}
 	}
 

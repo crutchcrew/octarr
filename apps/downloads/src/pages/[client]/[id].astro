@@ -69,6 +69,11 @@ if (Astro.request.method === 'POST') {
 
 		const removed = ran.ok && ran.data.done && read.value.item.playbook.startsWith('remove-')
 
+		// Where a removal lands: the list, which says what became of the data
+		const kept = read.value.item.playbook === 'remove-with-data' ? 'delete' : 'keep'
+		const gone = ran.ok && ran.data.outcome.result === 'already_done'
+		const removedHref = `/downloads?removed=${gone ? 'gone' : kept}`
+
 		if (wantsJson(Astro.request)) {
 			if (!ran.ok || !ran.data.done) {
 				// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
@@ -82,15 +87,13 @@ if (Astro.request.method === 'POST') {
 
 			// A transfer that is gone has no page to stay on
 			// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
-			return Response.json(removed ? { message, redirect: '/downloads' } : { message })
+			return Response.json(removed ? { message, redirect: removedHref } : { message })
 		}
 
 		if (ran.ok && ran.data.done) {
 			// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
 			return Astro.redirect(
-				removed
-					? '/downloads'
-					: `${href}?${new URLSearchParams({ done: ran.data.outcome.result })}`,
+				removed ? removedHref : `${href}?${new URLSearchParams({ done: ran.data.outcome.result })}`,
 				303,
 			)
 		}
@@ -114,7 +117,10 @@ const notice =
 		? null
 		: outcomeMessage({ result: done, actionId: null, decisionId: null, guard: null, message: null })
 
-const answer = await downloads.transfer(Astro.request, client, id)
+const [answer, settings] = await Promise.all([
+	downloads.transfer(Astro.request, client, id),
+	admin && !isFragment(Astro.request) ? api.actionSettings(Astro.request) : null,
+])
 
 if (!answer.ok && answer.status === 401) {
 	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
@@ -172,7 +178,10 @@ const title = answer.ok ? answer.data.transfer.name : 'Transfer'
 	</div>
 	{problem !== null && (
 		<Alert variant={problem.variant} title="That action didn't run" data-action-problem>
-			{problem.message}
+			{problem.message}{' '}
+			<a class="underline underline-offset-4" href="/ledger?service=downloads">
+				Open the ledger
+			</a>
 		</Alert>
 	)}
 	{notice !== null && problem === null && (
@@ -203,6 +212,7 @@ const title = answer.ok ? answer.data.transfer.name : 'Transfer'
 	)}
 	{admin && confirming === null && answer.ok && (
 		<TransferActions
+			settings={settings?.ok === true ? settings.data : null}
 			transfer={answer.data.transfer}
 			capabilities={answer.data.client?.capabilities ?? null}
 			action={href}
