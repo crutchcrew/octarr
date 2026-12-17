@@ -411,7 +411,8 @@ impl AppRegistry {
 				// The problem names the app, never what the error holds about its address
 				Err(_) => problems.push(format!(
 					"{}: app \"{}\": its client cannot be set up with this url and credential",
-					app.file, app.name
+					app.declared_in(),
+					app.name
 				)),
 			}
 		}

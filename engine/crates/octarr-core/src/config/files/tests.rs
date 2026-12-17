@@ -85,7 +85,7 @@ fn every_toml_file_is_read_in_order_and_the_apps_are_merged() {
 				app.kind,
 				app.name.as_str(),
 				app.url.as_str(),
-				app.file.as_str()
+				app.declared_in()
 			))
 			.collect::<Vec<_>>(),
 		[
@@ -483,4 +483,187 @@ fn a_toml_entry_that_is_not_a_regular_file_is_a_problem_and_does_not_stall_the_r
 			"pipe.toml: it is not a regular file",
 		]
 	);
+}
+
+fn key(value: &str) -> Credential {
+	Credential::Key(Secret::new(value.to_owned()))
+}
+
+#[test]
+fn a_saved_app_joins_the_apps_of_the_files_and_changes_the_hash() {
+	let dir = TempDir::new();
+	write(&dir, "10-sonarr.toml", SONARR);
+	let files = ok(load(&dir));
+	let before = files.hash().to_owned();
+	let radarr = ok(saved(
+		Kind::Radarr,
+		"radarr",
+		"http://radarr.example:7878/",
+		key("radarr-key"),
+	));
+
+	let (config, left_out) = files.with_saved(vec![radarr]);
+	let names: Vec<&str> = config.apps.iter().map(|app| app.name.as_str()).collect();
+	let saved_one = config.apps.iter().find(|app| app.name == "radarr");
+
+	assert_eq!(names, ["radarr", "sonarr"]);
+	assert_eq!(left_out, []);
+	assert_ne!(config.hash(), before);
+	assert_eq!(
+		saved_one.map(|app| (app.url.as_str(), &app.source, app.declared_in())),
+		Some((
+			"http://radarr.example:7878",
+			&CredentialSource::Saved,
+			"the Apps page"
+		))
+	);
+	assert!(
+		config
+			.describe()
+			.contains("credential saved on the Apps page (***), in the Apps page")
+	);
+	assert!(!config.describe().contains("radarr-key"));
+}
+
+#[test]
+fn a_saved_app_with_the_name_of_a_file_app_is_left_out_and_the_file_app_runs() {
+	let dir = TempDir::new();
+	write(&dir, "10-sonarr.toml", SONARR);
+	let twin = ok(saved(
+		Kind::Sonarr,
+		"sonarr",
+		"http://other.example:8989",
+		key("other-key"),
+	));
+
+	let (config, left_out) = ok(load(&dir)).with_saved(vec![twin]);
+	let running: Vec<(&str, &str)> = config
+		.apps
+		.iter()
+		.map(|app| (app.name.as_str(), app.url.as_str()))
+		.collect();
+
+	assert_eq!(running, [("sonarr", "http://sonarr.example:8989")]);
+	assert_eq!(
+		left_out.iter().map(ToString::to_string).collect::<Vec<_>>(),
+		[
+			"app \"sonarr\" is saved on the Apps page and declared in 10-sonarr.toml too: the declared one runs, the saved one is left out"
+		]
+	);
+}
+
+#[test]
+fn a_saved_app_is_checked_by_the_rules_of_its_kind_and_no_problem_repeats_a_value() {
+	let login = || Credential::Login {
+		username: "octarr".to_owned(),
+		password: Secret::new("the-password".to_owned()),
+	};
+	let refused = [
+		saved(Kind::Sonarr, "Sonarr", "http://sonarr.example", key("k")),
+		saved(Kind::Sonarr, "sonarr", "sonarr example", key("k")),
+		saved(Kind::Sonarr, "sonarr", "ftp://sonarr.example", key("k")),
+		saved(
+			Kind::Sonarr,
+			"sonarr",
+			"http://u:the-password@sonarr.example",
+			key("k"),
+		),
+		saved(
+			Kind::Sonarr,
+			"sonarr",
+			"http://sonarr.example?apikey=the-key",
+			key("k"),
+		),
+		saved(
+			Kind::Sonarr,
+			"sonarr",
+			"http://sonarr.example",
+			Credential::None,
+		),
+		saved(Kind::Sonarr, "sonarr", "http://sonarr.example", key("")),
+		saved(Kind::Sonarr, "sonarr", "http://sonarr.example", login()),
+		saved(
+			Kind::FlareSolverr,
+			"solver",
+			"http://solver.example",
+			key("k"),
+		),
+		saved(
+			Kind::Transmission,
+			"daemon",
+			"http://daemon.example",
+			key("k"),
+		),
+		saved(
+			Kind::Transmission,
+			"daemon",
+			"http://daemon.example",
+			Credential::Login {
+				username: "a:b".to_owned(),
+				password: Secret::new("the-password".to_owned()),
+			},
+		),
+	]
+	.map(err);
+
+	assert_eq!(
+		refused,
+		[
+			"A name is a lower-case letter, then up to 31 lower-case letters, digits and dashes.",
+			"The address is not a URL, such as http://sonarr.example:8989.",
+			"The address must start with http:// or https://.",
+			"The address holds a user or a password: they go in the fields for them.",
+			"The address must not hold a query or a fragment.",
+			"Sonarr needs its API key.",
+			"The key is empty.",
+			"Sonarr takes an API key, not a user and a password.",
+			"FlareSolverr takes no credential.",
+			"Transmission takes a user and a password, not a key.",
+			"The user name must not be empty or hold a colon.",
+		]
+	);
+	assert!(
+		refused
+			.iter()
+			.all(|problem| !problem.contains("the-password") && !problem.contains("the-key"))
+	);
+}
+
+#[test]
+fn a_saved_app_may_leave_out_a_credential_its_kind_can_do_without() {
+	let open = [
+		saved(
+			Kind::FlareSolverr,
+			"solver",
+			"http://solver.example",
+			Credential::None,
+		),
+		saved(
+			Kind::Gluetun,
+			"vpn",
+			"http://vpn.example:8000",
+			Credential::None,
+		),
+		saved(
+			Kind::Transmission,
+			"daemon",
+			"http://daemon.example",
+			Credential::None,
+		),
+		saved(
+			Kind::Ntfy,
+			"phone",
+			"https://ntfy.example",
+			Credential::None,
+		),
+	]
+	.map(ok);
+
+	assert!(
+		open.iter()
+			.all(|app| app.source == CredentialSource::None && app.file.is_none())
+	);
+	assert_eq!(Asks::of(Kind::Sonarr), Asks::Key);
+	assert_eq!(Asks::of(Kind::Transmission), Asks::OptionalLogin);
+	assert_eq!(Asks::of(Kind::Ntfy), Asks::KeyOrLogin);
 }

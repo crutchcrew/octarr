@@ -33,6 +33,9 @@
 //!   file is refused, and so is a variable that is not set. A problem never repeats a value that
 //!   could be a secret: not a key, not a URL, not the text around a syntax error.
 //! - **Every problem at once**, each with the file it is in.
+//! - **Saved apps.** An app added on the Apps page is in no file: it is kept in the database,
+//!   its credential sealed ([`super::vault`]), and joins the apps of the files
+//!   ([`AppsConfig::with_saved`]). A name is unique across both, and a file's app stands.
 //! - **No directory** is no apps: octarr runs, and its pages say how to add one.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -145,6 +148,8 @@ pub enum CredentialSource {
 		/// The variable.
 		password_env: String,
 	},
+	/// Typed on the Apps page and kept sealed in the database.
+	Saved,
 }
 
 /// An app's credential, read from the environment.
@@ -186,9 +191,20 @@ pub struct App {
 	pub source: CredentialSource,
 	/// The credential itself.
 	pub credential: Credential,
-	/// The file that declares it.
-	pub file: String,
+	/// The file that declares it. None for an app saved on the Apps page.
+	pub file: Option<String>,
 }
+
+impl App {
+	/// Where the app is declared, for a problem: its file, or the Apps page.
+	#[must_use]
+	pub fn declared_in(&self) -> &str {
+		self.file.as_deref().unwrap_or(SAVED_ON)
+	}
+}
+
+/// Where a problem says an app saved on the Apps page is.
+const SAVED_ON: &str = "the Apps page";
 
 /// One problem with the configuration, and the file it is in when it is in one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -317,9 +333,9 @@ impl AppsConfig {
 		let mut seen = BTreeMap::new();
 
 		for app in &apps {
-			if let Some(first) = seen.insert(app.name.clone(), app.file.clone()) {
+			if let Some(first) = seen.insert(app.name.clone(), app.declared_in().to_owned()) {
 				problems.push(Problem {
-					file: Some(app.file.clone()),
+					file: app.file.clone(),
 					message: format!(
 						"two apps are named \"{}\" (the other is in {first}): a name is unique",
 						app.name
@@ -358,6 +374,7 @@ impl AppsConfig {
 		for app in &apps {
 			let source = match &app.source {
 				CredentialSource::None => "none".to_owned(),
+				CredentialSource::Saved => "saved".to_owned(),
 				CredentialSource::Key { env } => format!("key:{env}"),
 				CredentialSource::Login {
 					username,
@@ -431,6 +448,7 @@ impl AppsConfig {
 		for app in &self.apps {
 			let credential = match &app.source {
 				CredentialSource::None => "no credential".to_owned(),
+				CredentialSource::Saved => "credential saved on the Apps page (***)".to_owned(),
 				CredentialSource::Key { env } => format!("key from {env} (***)"),
 				CredentialSource::Login { password_env, .. } => {
 					format!("user and password from {password_env} (***)")
@@ -440,7 +458,10 @@ impl AppsConfig {
 			let _ = writeln!(
 				text,
 				"  {} ({}) at {}: {credential}, in {}",
-				app.name, app.kind, app.url, app.file
+				app.name,
+				app.kind,
+				app.url,
+				app.declared_in()
 			);
 		}
 
@@ -451,6 +472,134 @@ impl AppsConfig {
 
 		text
 	}
+}
+
+impl AppsConfig {
+	/// The same configuration with the apps saved on the Apps page beside those of the files,
+	/// and a problem for each saved app left out because a file declares its name.
+	///
+	/// A name is unique and the file stands: what is saved on a page never takes an app a file
+	/// declares out of the configuration, at a reload or at boot.
+	#[must_use]
+	pub fn with_saved(self, saved: Vec<App>) -> (Self, Vec<Problem>) {
+		let mut apps = self.apps;
+		let mut problems = Vec::new();
+
+		for app in saved {
+			if let Some(other) = apps.iter().find(|other| other.name == app.name) {
+				problems.push(Problem {
+					file: None,
+					message: format!(
+						"app \"{}\" is saved on the Apps page and declared in {} too: the declared \
+						 one runs, the saved one is left out",
+						app.name,
+						other.declared_in()
+					),
+				});
+			} else {
+				apps.push(app);
+			}
+		}
+
+		apps.sort_by(|a, b| a.name.cmp(&b.name));
+
+		(
+			Self::assemble(self.dir, self.found, self.files, apps, self.disabled),
+			problems,
+		)
+	}
+}
+
+/// What a kind of app signs in with, for the form that adds one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asks {
+	/// Nothing.
+	Nothing,
+	/// An API key, always.
+	Key,
+	/// An API key, when the app has authentication turned on.
+	OptionalKey,
+	/// A user name and a password, when the app has authentication turned on.
+	OptionalLogin,
+	/// A token, a user name and a password, or nothing.
+	KeyOrLogin,
+}
+
+impl Asks {
+	/// What `kind` asks for.
+	#[must_use]
+	pub const fn of(kind: Kind) -> Self {
+		match takes(kind) {
+			Takes::Nothing => Self::Nothing,
+			Takes::Key => Self::Key,
+			Takes::MaybeKey => Self::OptionalKey,
+			Takes::MaybeLogin => Self::OptionalLogin,
+			Takes::KeyOrLogin => Self::KeyOrLogin,
+		}
+	}
+}
+
+/// An app as the Apps page saves it, checked by the rules a file's app is checked by.
+///
+/// # Errors
+///
+/// What is wrong, in words for the form. It never repeats the address or the credential.
+pub fn saved(kind: Kind, name: &str, url: &str, credential: Credential) -> Result<App, String> {
+	if !is_name(name) {
+		return Err(format!(
+			"A name is a lower-case letter, then up to {} lower-case letters, digits and dashes.",
+			MAX_NAME - 1
+		));
+	}
+
+	let url = address(url).map_err(|problem| {
+		match problem {
+			BadUrl::NotUrl => "The address is not a URL, such as http://sonarr.example:8989.",
+			BadUrl::Scheme => "The address must start with http:// or https://.",
+			BadUrl::Login => {
+				"The address holds a user or a password: they go in the fields for them."
+			}
+			BadUrl::Query => "The address must not hold a query or a fragment.",
+			BadUrl::NoHost => "The address has no host.",
+		}
+		.to_owned()
+	})?;
+	let title = kind.title();
+
+	match (takes(kind), &credential) {
+		(_, Credential::Key(key)) if key.expose().is_empty() => {
+			return Err("The key is empty.".to_owned());
+		}
+		(_, Credential::Login { username, password }) if !is_username(username) => {
+			let _ = password;
+			return Err("The user name must not be empty or hold a colon.".to_owned());
+		}
+		(Takes::Nothing, Credential::Key(_) | Credential::Login { .. }) => {
+			return Err(format!("{title} takes no credential."));
+		}
+		(Takes::Key, Credential::None) => return Err(format!("{title} needs its API key.")),
+		(Takes::Key | Takes::MaybeKey, Credential::Login { .. }) => {
+			return Err(format!(
+				"{title} takes an API key, not a user and a password."
+			));
+		}
+		(Takes::MaybeLogin, Credential::Key(_)) => {
+			return Err(format!("{title} takes a user and a password, not a key."));
+		}
+		_ => {}
+	}
+
+	Ok(App {
+		kind,
+		name: name.to_owned(),
+		url,
+		source: match credential {
+			Credential::None => CredentialSource::None,
+			Credential::Key(_) | Credential::Login { .. } => CredentialSource::Saved,
+		},
+		credential,
+		file: None,
+	})
 }
 
 /// What changes when a file of the directory does: its names, sizes and modification times.
@@ -625,6 +774,40 @@ fn is_name(name: &str) -> bool {
 	name.len() <= MAX_NAME
 		&& bytes.next().is_some_and(|first| first.is_ascii_lowercase())
 		&& bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// Whether `username` can be the user of a login: something, with no colon (Basic credentials
+/// are split at the first one) and nothing that breaks a header.
+fn is_username(username: &str) -> bool {
+	!(username.is_empty() || username.contains(':') || username.chars().any(char::is_control))
+}
+
+/// What is wrong with an app's address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BadUrl {
+	NotUrl,
+	Scheme,
+	Login,
+	Query,
+	NoHost,
+}
+
+/// An app's address as the tentacles take it: `http` or `https`, a host, and no user, password,
+/// query or fragment.
+fn address(url: &str) -> Result<String, BadUrl> {
+	let parsed = Url::parse(url).map_err(|_| BadUrl::NotUrl)?;
+
+	if !matches!(parsed.scheme(), "http" | "https") {
+		Err(BadUrl::Scheme)
+	} else if !parsed.username().is_empty() || parsed.password().is_some() {
+		Err(BadUrl::Login)
+	} else if parsed.query().is_some() || parsed.fragment().is_some() {
+		Err(BadUrl::Query)
+	} else if parsed.host_str().is_none_or(str::is_empty) {
+		Err(BadUrl::NoHost)
+	} else {
+		Ok(url.trim_end_matches('/').to_owned())
+	}
 }
 
 /// One file being read, and where its problems go.
@@ -818,38 +1001,27 @@ impl FileReader<'_> {
 			url: url?,
 			source,
 			credential,
-			file: self.file.to_owned(),
+			file: Some(self.file.to_owned()),
 		})
 	}
 
 	/// The URL, as the tentacles take it. The problem never repeats it: it may hold a password.
 	fn url(&mut self, at: &str, url: &str) -> Option<String> {
-		let Ok(parsed) = Url::parse(url) else {
-			self.problem(format!(
-				"{at}: url is not a URL, such as http://sonarr.example:8989"
-			));
-			return None;
+		let problem = match address(url) {
+			Ok(url) => return Some(url),
+			Err(BadUrl::NotUrl) => "url is not a URL, such as http://sonarr.example:8989",
+			Err(BadUrl::Scheme) => "url must start with http:// or https://",
+			Err(BadUrl::Login) => {
+				"url holds a user or a password, and a secret never goes in a file: use username and password_env"
+			}
+			Err(BadUrl::Query) => {
+				"url must not hold a query or a fragment; a key in a query belongs in key_env"
+			}
+			Err(BadUrl::NoHost) => "url has no host",
 		};
 
-		if !matches!(parsed.scheme(), "http" | "https") {
-			self.problem(format!("{at}: url must start with http:// or https://"));
-			None
-		} else if !parsed.username().is_empty() || parsed.password().is_some() {
-			self.problem(format!(
-				"{at}: url holds a user or a password, and a secret never goes in a file: use username and password_env"
-			));
-			None
-		} else if parsed.query().is_some() || parsed.fragment().is_some() {
-			self.problem(format!(
-				"{at}: url must not hold a query or a fragment; a key in a query belongs in key_env"
-			));
-			None
-		} else if parsed.host_str().is_none_or(str::is_empty) {
-			self.problem(format!("{at}: url has no host"));
-			None
-		} else {
-			Some(url.trim_end_matches('/').to_owned())
-		}
+		self.problem(format!("{at}: {problem}"));
+		None
 	}
 
 	/// A variable the credential is read from: its value. The problem names the variable only.
@@ -941,10 +1113,7 @@ impl FileReader<'_> {
 				None
 			}
 			(Takes::MaybeLogin | Takes::KeyOrLogin, None, Some(username), Some(env)) => {
-				if username.is_empty()
-					|| username.contains(':')
-					|| username.chars().any(char::is_control)
-				{
+				if !is_username(&username) {
 					self.problem(format!("{at}: username must not be empty or hold a colon"));
 					return None;
 				}

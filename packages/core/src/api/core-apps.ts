@@ -16,9 +16,10 @@ export interface AppView {
 	 */
 	url: string
 	/**
-	 * The file of the config directory that declares it.
+	 * The file of the config directory that declares it. None for an app saved on the Apps
+	 * page, which that page can change.
 	 */
-	file: string
+	file: string | null
 	/**
 	 * The services that need it or use it, by title.
 	 */

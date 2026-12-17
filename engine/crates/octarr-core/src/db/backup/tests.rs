@@ -155,7 +155,7 @@ async fn a_backup_is_private_verified_and_restorable() {
 	let restored = ok(Database::open(&restored_path, crate::db::DbOptions::default()).await);
 	let migrated = ok(restored.migrate(&[SHELF]).await);
 	assert_eq!(migrated.applied, vec![]);
-	assert_eq!(migrated.already, 6);
+	assert_eq!(migrated.already, 7);
 	assert_eq!(
 		number(&restored, "SELECT count(*) FROM shelf_books").await,
 		2
