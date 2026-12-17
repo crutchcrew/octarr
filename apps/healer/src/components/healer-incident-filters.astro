@@ -6,6 +6,7 @@ import { Field, FieldLabel } from '@octarr/ui/field'
 import { Select } from '@octarr/ui/select'
 
 import { incidentState, stage } from '#/lib/healer'
+import { causeName } from '#/lib/triage'
 
 interface Props {
 	/* The choices to filter by come with the incidents. */
@@ -30,7 +31,7 @@ function choices(options: FilterOption[], key: string): FilterOption[] {
 }
 
 const statuses = [
-	{ value: 'active', label: 'Not resolved' },
+	{ value: 'active', label: 'Open' },
 	{ value: 'all', label: 'Every state' },
 	...['open', 'needs_decision', 'acting', 'escalated', 'resolved'].map((state) => ({
 		value: state,
@@ -68,7 +69,7 @@ const statuses = [
 			<option value="">Every cause</option>
 			{choices(answer.ok ? answer.data.causes : [], 'cause').map((cause) => (
 				<option value={cause.value} selected={value('cause') === cause.value || undefined}>
-					{cause.label}
+					{causeName(cause.value, cause.label)}
 				</option>
 			))}
 		</Select>
@@ -96,4 +97,5 @@ const statuses = [
 		</Select>
 	</Field>
 	<Button type="submit">Show</Button>
+	{value('order') !== '' && <input type="hidden" name="order" value={value('order')} />}
 </form>

@@ -15,7 +15,9 @@ import {
 } from '@octarr/ui/table'
 import { Time } from '@octarr/ui/time'
 
-import { actionClass, incidentHref, incidentState, nextPageHref, stage } from '#/lib/healer'
+import { incidentHref, incidentState, nextPageHref, stage } from '#/lib/healer'
+import { counted } from '#/lib/outcomes'
+import { causeName, nextStep, subject, urgent } from '#/lib/triage'
 
 interface Props {
 	/* A page of the incidents that match the filters, and the choices to filter by. */
@@ -31,9 +33,40 @@ const { answer, query, later } = Astro.props
 const next = answer.ok
 	? nextPageHref('/healer/incidents', query, answer.data.nextCursor)
 	: undefined
+
+/* How many incidents on record are in `states`. */
+function count(states: string[]): number {
+	return answer.ok
+		? answer.data.states
+				.filter((option) => states.includes(option.value))
+				.reduce((sum, option) => sum + option.count, 0)
+		: 0
+}
+
+/* The list with one state filter in place of the one it has, every other filter kept. */
+function withStatus(status: string): string {
+	const asked = new URLSearchParams(query)
+
+	asked.delete('after')
+	asked.set('status', status)
+
+	return `/healer/incidents?${asked}`
+}
+
+const status = answer.ok ? answer.data.filters.status : 'active'
+
+// Resolved incidents are on record too: the counts say so before anyone has to look for them
+const views = [
+	{ id: 'active', label: 'Open', count: count(['open', 'acting', 'needs_decision', 'escalated']) },
+	{ id: 'needs_decision', label: 'Waiting for you', count: count(['needs_decision']) },
+	{ id: 'resolved', label: 'Resolved', count: count(['resolved']) },
+	{ id: 'all', label: 'All', count: answer.ok ? answer.data.total : 0 },
+]
+
+const resolvedView = status === 'resolved'
 ---
 
-<div class="flex flex-col gap-6" data-healer-incidents>
+<div class="flex flex-col gap-4" data-healer-incidents>
 	{!answer.ok && (
 		<Alert variant="destructive" title="The healer didn't answer" data-incidents-failed>
 			{answer.message}
@@ -41,70 +74,91 @@ const next = answer.ok
 	)}
 	{answer.ok && answer.data.total === 0 && (
 		<EmptyState
-			title="No incidents on record"
-			description="An incident opens when items past their time budget share a cause. None has, or the healer has not read the apps yet."
+			title="No problems on record"
+			description="A problem opens when something waits longer than it should and octarr can name why. None has, or the healer has not read the apps yet."
 			class="rounded-2xl border border-dashed border-border"
 		/>
 	)}
+	{answer.ok && answer.data.total > 0 && (
+		<nav aria-label="Problems by state" class="flex flex-wrap gap-2 text-sm" data-incident-views>
+			{views.map((view) => (
+				<a
+					href={withStatus(view.id)}
+					aria-current={status === view.id ? 'page' : undefined}
+					class="rounded-full border border-border px-3 py-1 text-muted-foreground hover:text-foreground aria-[current=page]:border-accent aria-[current=page]:text-foreground"
+					data-view={view.id}
+				>
+					{view.label} <span class="tabular-nums">{view.count}</span>
+				</a>
+			))}
+		</nav>
+	)}
 	{answer.ok && answer.data.total > 0 && answer.data.matched === 0 && (
 		<p class="text-sm text-muted-foreground" data-incidents-none>
-			None of the <span class="tabular-nums">{answer.data.total}</span> incidents on record match
-			these filters.
+			{status === 'active' && answer.data.filters.cause === null
+				? 'Nothing is open. Resolved problems are still on record.'
+				: 'Nothing on record matches these filters.'}
 		</p>
 	)}
 	{answer.ok && answer.data.incidents.length > 0 && (
 		<Table label="Incidents">
 			<TableCaption>
-				<span class="tabular-nums">{answer.data.incidents.length}</span> of the{' '}
-				<span class="tabular-nums">{answer.data.matched}</span> that match, of{' '}
-				<span class="tabular-nums">{answer.data.total}</span> on record, the oldest first. What
-				octarr would do is recorded only: it observes and changes nothing.
+				<span class="tabular-nums">{answer.data.incidents.length}</span> of{' '}
+				<span class="tabular-nums">{answer.data.matched}</span>
+				{answer.data.filters.prioritize
+					? resolvedView
+						? ', the most recently resolved first.'
+						: ', the ones that need you first, then those that hold up the most.'
+					: ', the oldest first.'}
 			</TableCaption>
 			<TableHeader>
 				<TableRow>
-					<TableHead>Cause</TableHead>
+					<TableHead>Problem</TableHead>
+					<TableHead>Affects</TableHead>
 					<TableHead>State</TableHead>
-					<TableHead>About</TableHead>
-					<TableHead class="text-end">Items</TableHead>
-					<TableHead>Since</TableHead>
-					<TableHead>octarr would</TableHead>
+					<TableHead>{resolvedView ? 'Resolved' : 'Since'}</TableHead>
+					<TableHead>What to do</TableHead>
 				</TableRow>
 			</TableHeader>
 			<TableBody>
 				{answer.data.incidents.map((incident) => (
 					<TableRow data-incident={incident.key} data-cause={incident.cause}>
-						<TableHead scope="row">
+						<TableHead scope="row" class="align-top">
 							<a
 								href={incidentHref(incident.id)}
 								class="underline-offset-4 hover:underline focus-visible:underline"
 							>
-								<Badge variant="neutral" class="font-mono">
-									{incident.cause}
-								</Badge>{' '}
-								{incident.causeTitle}
+								{causeName(incident.cause, incident.causeTitle)}
 							</a>
-							<span class="block text-xs text-muted-foreground">{stage(incident.stage)}</span>
+							<span class="block text-xs font-normal text-muted-foreground">
+								{stage(incident.stage)} · <span class="font-mono">{incident.cause}</span>
+							</span>
 						</TableHead>
-						<TableCell>
+						<TableCell class="align-top">
+							{subject(incident.scope, incident.example)}
+							<span class="block text-xs text-muted-foreground">
+								{incident.items > 0 && (
+									<span class="tabular-nums">{counted(incident.items, 'item')}</span>
+								)}
+								{incident.items > 0 && incident.apps.length > 0 && ' · '}
+								{incident.apps.join(', ')}
+							</span>
+						</TableCell>
+						<TableCell class="align-top">
 							<Badge variant={incidentState(incident.state).variant}>
 								{incidentState(incident.state).label}
 							</Badge>
-						</TableCell>
-						<TableCell class="text-muted-foreground">
-							{incident.scope}
-							{incident.apps.length > 0 && (
-								<span class="block text-xs">{incident.apps.join(', ')}</span>
+							{incident.state === 'open' && urgent(incident) && (
+								<span class="block text-xs text-destructive">Urgent</span>
 							)}
 						</TableCell>
-						<TableCell class="text-end tabular-nums">{incident.items}</TableCell>
-						<TableCell class="whitespace-nowrap">
-							<Time datetime={incident.since} />
+						<TableCell class="align-top whitespace-nowrap">
+							<Time datetime={incident.resolvedAt ?? incident.since} />
 						</TableCell>
-						<TableCell class="text-muted-foreground" data-proposal>
-							<Badge variant={actionClass(incident.proposalClass).variant}>
-								{actionClass(incident.proposalClass).label}
-							</Badge>{' '}
-							{incident.proposal}
+						<TableCell class="align-top text-muted-foreground" data-proposal>
+							{incident.state === 'resolved'
+								? 'Nothing: it cleared.'
+								: nextStep(incident.cause, incident.stage)}
 						</TableCell>
 					</TableRow>
 				))}

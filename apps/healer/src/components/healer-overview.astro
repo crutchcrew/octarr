@@ -16,7 +16,10 @@ import {
 } from '@octarr/ui/table'
 import { Time } from '@octarr/ui/time'
 
-import { explainHref, incidentHref, reach, spoken } from '#/lib/healer'
+import { explainHref, reach } from '#/lib/healer'
+import { itemState } from '#/lib/library'
+import { counted } from '#/lib/outcomes'
+import { causeName, incidentGroups, nextStep } from '#/lib/triage'
 
 interface Props {
 	/* What the healer's last pass found. */
@@ -41,22 +44,89 @@ function stale(app: AppRow): { what: string; since: number } | null {
 
 const kept = new Map(overview.ok ? overview.data.apps.map((app) => [app.name, stale(app)]) : [])
 
-const numbers = overview.ok
-	? [
-			{ id: 'missing', label: 'Missing', value: overview.data.counts.missing },
-			{ id: 'overdue', label: 'Overdue', value: overview.data.counts.overdue },
-			{ id: 'unexplained', label: 'Unexplained', value: overview.data.counts.unexplained },
-			{ id: 'not-covered', label: 'Not covered', value: overview.data.counts.notCovered },
-			{ id: 'incidents', label: 'Open incidents', value: overview.data.counts.incidentsOpen },
-			{ id: 'ghosts', label: 'Ghost rows', value: overview.data.counts.ghosts },
-			{ id: 'stale', label: 'Stale sources', value: overview.data.counts.staleSources },
-			{
-				id: 'requests-unmatched',
-				label: 'Requests not in a library',
-				value: overview.data.counts.requestsUnmatched,
-			},
-		]
-	: []
+// Ten downloads stuck for one reason are one thing to fix: the page lists causes, not incidents
+const groups = overview.ok ? incidentGroups(overview.data.incidents) : []
+
+const silent = overview.ok ? overview.data.apps.filter((app) => app.reach !== 'up') : []
+
+const counts = overview.ok ? overview.data.counts : undefined
+
+// The numbers a person acts on, each with where to go for it
+const numbers =
+	counts === undefined
+		? []
+		: [
+				{
+					id: 'incidents',
+					label: 'Problems',
+					value: counts.incidentsOpen,
+					hint: 'Open, each with a named cause',
+					href: '/healer/incidents',
+				},
+				{
+					id: 'missing',
+					label: 'Missing',
+					value: counts.missing,
+					hint: 'Aired or released, no file yet',
+					href: '/healer/library?show=missing',
+				},
+				{
+					id: 'overdue',
+					label: 'Waiting too long',
+					value: counts.overdue,
+					hint: 'Past the wait set in Settings',
+					href: '#overdue',
+				},
+				{
+					id: 'not-covered',
+					label: 'Not monitored',
+					value: counts.notCovered,
+					hint: 'Aired episodes in seasons that are off',
+					href: '/healer/library?show=missing',
+				},
+			]
+
+// Shown only when they are not zero: most days none of them says anything
+const oddities =
+	counts === undefined
+		? []
+		: [
+				{
+					id: 'unexplained',
+					value: counts.unexplained,
+					text: 'waiting too long with no cause octarr could name',
+					href: '#overdue',
+				},
+				{
+					id: 'ghosts',
+					value: counts.ghosts,
+					text: 'queue entries whose download is gone from the client',
+					href: '/healer/queue',
+				},
+				{
+					id: 'stale',
+					value: counts.staleSources,
+					text: 'lists an app did not hand over at the last check',
+					href: '#apps-read',
+				},
+				{
+					id: 'requests-unmatched',
+					value: counts.requestsUnmatched,
+					text: 'approved requests with no entry in a library',
+					href: '/healer/timeline',
+				},
+			].filter((oddity) => oddity.value > 0)
+
+/* How many causes want a person, as the page's first line. */
+function headlineOf(count: number): string {
+	if (count === 0) {
+		return 'Nothing needs your attention'
+	}
+
+	return count === 1 ? '1 thing needs your attention' : `${count} things need your attention`
+}
+
+const headline = headlineOf(groups.length)
 ---
 
 <div class="flex flex-col gap-6" data-healer-overview>
@@ -67,110 +137,155 @@ const numbers = overview.ok
 	)}
 	{overview.ok && overview.data.lastPass === null && (
 		<EmptyState
-			title="No pass yet"
+			title="No check yet"
 			description="The healer reads the apps a minute or so after octarr starts, then every minute. This page fills in by itself."
 			class="rounded-2xl border border-dashed border-border"
 		/>
 	)}
 	{overview.ok && overview.data.lastPass !== null && (
 		<>
-			<Card class="flex flex-col gap-4" data-last-pass>
-				<p class="text-sm">
-					Last pass <Time datetime={overview.data.lastPass.finishedAt} />, reading{' '}
-					{overview.data.lastPass.kind === 'full' ? 'the libraries and the queues' : 'the queues'}{' '}
-					with <span class="tabular-nums">{overview.data.lastPass.requests}</span> requests, none of
-					them a write.
-					{!overview.data.lastPass.complete && (
-						<span class="text-warning"> Some app did not answer; see below.</span>
+			<section aria-labelledby="attention" class="flex flex-col gap-3" data-attention>
+				<div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+					<h2 id="attention" class="text-lg font-semibold">
+						{headline}
+					</h2>
+					{groups.length > 0 && (
+						<a href="/healer/incidents" class="text-sm font-medium text-accent hover:underline">
+							Every problem
+						</a>
 					)}
-				</p>
-				<dl class="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
+				</div>
+				{silent.length > 0 && (
+					<Alert variant="warning" title="An app is not answering" data-apps-silent>
+						{silent.map((app) => app.name).join(', ')}: octarr works from what it last read until{' '}
+						{silent.length === 1 ? 'it answers' : 'they answer'} again. Check{' '}
+						{silent.length === 1 ? 'it' : 'them'} on the{' '}
+						<a href="/apps" class="underline underline-offset-4">
+							Apps page
+						</a>
+						.
+					</Alert>
+				)}
+				{groups.length === 0 ? (
+					<p class="text-sm text-muted-foreground">
+						Everything the healer watches is either in the library or still within its wait.
+					</p>
+				) : (
+					<ul class="flex flex-col gap-2" aria-label="Problems by cause">
+						{groups.map((group) => (
+							<li>
+								<Card
+									class="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+									data-incident={group.cause}
+									data-urgent={group.urgent || undefined}
+								>
+									<div class="flex min-w-0 flex-col gap-1">
+										<div class="flex flex-wrap items-center gap-2">
+											<a
+												href={group.href}
+												class="font-medium underline-offset-4 hover:underline focus-visible:underline"
+											>
+												{group.title}
+											</a>
+											{group.urgent && <Badge variant="destructive">Needs you</Badge>}
+											{group.count > 1 && (
+												<span class="text-xs text-muted-foreground tabular-nums">
+													{group.count} cases
+												</span>
+											)}
+										</div>
+										<p class="text-sm text-muted-foreground">{nextStep(group.cause, '')}</p>
+									</div>
+									<p class="shrink-0 text-sm text-muted-foreground sm:text-end">
+										{group.items > 0 && (
+											<span class="block text-foreground tabular-nums">
+												{counted(group.items, 'item')} held up
+											</span>
+										)}
+										<span class="block text-xs">
+											since <Time datetime={group.since} />
+										</span>
+									</p>
+								</Card>
+							</li>
+						))}
+					</ul>
+				)}
+			</section>
+
+			<Card class="flex flex-col gap-4">
+				<dl class="grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
 					{numbers.map((number) => (
 						<div class="flex flex-col" data-count={number.id}>
 							<dt class="text-muted-foreground">{number.label}</dt>
-							<dd class="text-2xl font-semibold tabular-nums">{number.value}</dd>
+							<dd class="text-2xl font-semibold tabular-nums">
+								{number.value === 0 ? (
+									number.value
+								) : (
+									<a href={number.href} class="underline-offset-4 hover:underline">
+										{number.value}
+									</a>
+								)}
+							</dd>
+							<dd class="text-xs text-muted-foreground">{number.hint}</dd>
 						</div>
 					))}
 				</dl>
-				<p class="text-xs text-muted-foreground">
-					<span data-passes class="tabular-nums">
+				{oddities.length > 0 && (
+					<ul class="flex flex-col gap-1 text-sm text-muted-foreground" aria-label="Also found">
+						{oddities.map((oddity) => (
+							<li data-count={oddity.id}>
+								<a href={oddity.href} class="underline-offset-4 hover:underline">
+									<span class="font-medium text-foreground tabular-nums">{oddity.value}</span>{' '}
+									{oddity.text}
+								</a>
+							</li>
+						))}
+					</ul>
+				)}
+				<p class="text-xs text-muted-foreground" data-last-pass>
+					Last check <Time datetime={overview.data.lastPass.finishedAt} />, of{' '}
+					{overview.data.lastPass.kind === 'full' ? 'the libraries and the queues' : 'the queues'}:{' '}
+					<span class="tabular-nums">{overview.data.lastPass.requests}</span> requests to the apps,
+					none of them a write.{' '}
+					<span class="tabular-nums" data-passes>
 						{overview.data.passes}
 					</span>{' '}
-					passes on record.
+					checks so far.
 					{overview.data.lastFullAt !== null && (
 						<>
 							{' '}
 							Libraries last read <Time datetime={overview.data.lastFullAt} />.
 						</>
 					)}
+					{!overview.data.lastPass.complete && (
+						<span class="text-warning"> An app did not answer; see below.</span>
+					)}
 				</p>
 			</Card>
 
-			<section aria-labelledby="incidents" class="flex flex-col gap-3">
-				<h2 id="incidents" class="text-lg font-semibold">
-					Open incidents
-				</h2>
-				{overview.data.incidents.length === 0 ? (
-					<p class="text-sm text-muted-foreground">None. Nothing the healer watches is stuck.</p>
-				) : (
-					<Table label="Open incidents">
-						<TableCaption>
-							What the healer would do is a proposal only: it observes and changes nothing.
-						</TableCaption>
-						<TableHeader>
-							<TableRow>
-								<TableHead>Cause</TableHead>
-								<TableHead>About</TableHead>
-								<TableHead class="text-end">Items</TableHead>
-								<TableHead>Since</TableHead>
-								<TableHead>Proposal</TableHead>
-							</TableRow>
-						</TableHeader>
-						<TableBody>
-							{overview.data.incidents.map((incident) => (
-								<TableRow
-									id={`incident-${incident.key}`}
-									class="scroll-mt-4 target:bg-accent/8"
-									data-incident={incident.cause}
-								>
-									<TableHead scope="row">
-										<a
-											href={incidentHref(incident.id)}
-											class="underline-offset-4 hover:underline focus-visible:underline"
-										>
-											<span class="font-mono text-xs text-muted-foreground">{incident.cause}</span>{' '}
-											{incident.causeTitle}
-										</a>
-									</TableHead>
-									<TableCell class="text-muted-foreground">{incident.scope}</TableCell>
-									<TableCell class="text-end tabular-nums">{incident.items}</TableCell>
-									<TableCell class="whitespace-nowrap">
-										<Time datetime={incident.since} />
-									</TableCell>
-									<TableCell class="text-muted-foreground">{incident.proposal}</TableCell>
-								</TableRow>
-							))}
-						</TableBody>
-					</Table>
-				)}
-			</section>
-
-			<section aria-labelledby="overdue" class="flex flex-col gap-3">
+			<section aria-labelledby="overdue" class="flex scroll-mt-4 flex-col gap-3">
 				<h2 id="overdue" class="text-lg font-semibold">
-					Overdue
+					Waiting too long
 				</h2>
 				{overview.data.overdue.length === 0 ? (
-					<p class="text-sm text-muted-foreground">Nothing is past its time budget.</p>
+					<p class="text-sm text-muted-foreground">Nothing is past its wait.</p>
 				) : (
-					<Table label="Overdue items">
+					<Table label="Items waiting too long">
 						<TableCaption>
-							The longest overdue first, at most fifty of{' '}
-							<span class="tabular-nums">{overview.data.counts.overdue}</span>.
+							The longest wait first
+							{overview.data.counts.overdue > overview.data.overdue.length && (
+								<>
+									, <span class="tabular-nums">{overview.data.overdue.length}</span> of{' '}
+									<span class="tabular-nums">{overview.data.counts.overdue}</span>
+								</>
+							)}
+							. Open one to see what it waits for and what you can do.
 						</TableCaption>
 						<TableHeader>
 							<TableRow>
 								<TableHead>Item</TableHead>
-								<TableHead>State</TableHead>
+								<TableHead>Where it is</TableHead>
 								<TableHead>Why</TableHead>
 							</TableRow>
 						</TableHeader>
@@ -185,10 +300,17 @@ const numbers = overview.ok
 											{item.title}
 										</a>
 									</TableHead>
-									<TableCell>
-										<Badge>{spoken(item.state)}</Badge>
+									<TableCell class="whitespace-nowrap">
+										{itemState(item.state)}
+										<span class="block text-xs text-muted-foreground">
+											since <Time datetime={item.stateSince} />
+										</span>
 									</TableCell>
-									<TableCell class="text-muted-foreground">{item.explanation}</TableCell>
+									<TableCell class="text-muted-foreground">
+										{item.cause === null
+											? item.explanation
+											: causeName(item.cause, item.explanation)}
+									</TableCell>
 								</TableRow>
 							))}
 						</TableBody>
@@ -196,7 +318,7 @@ const numbers = overview.ok
 				)}
 			</section>
 
-			<section aria-labelledby="apps-read" class="flex flex-col gap-3">
+			<section aria-labelledby="apps-read" class="flex scroll-mt-4 flex-col gap-3">
 				<h2 id="apps-read" class="text-lg font-semibold">
 					Apps it reads
 				</h2>
@@ -205,7 +327,7 @@ const numbers = overview.ok
 						<TableRow>
 							<TableHead>App</TableHead>
 							<TableHead>Kind</TableHead>
-							<TableHead>Last pass</TableHead>
+							<TableHead>Last check</TableHead>
 							<TableHead>Last answered</TableHead>
 						</TableRow>
 					</TableHeader>

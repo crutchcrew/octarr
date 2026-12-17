@@ -1,9 +1,11 @@
 ---
 import App from '@octarr/core/layouts/app'
 import { isFragment, signedOut } from '@octarr/core/lib/fragment'
+import { Alert } from '@octarr/ui/alert'
 import { Live } from '@octarr/ui/live'
 
 import { incidentHref, incidentKey } from '#/lib/healer'
+import { causeName } from '#/lib/triage'
 import { healerApi } from '#/server/api'
 
 import HealerIncident from '#/components/healer-incident.astro'
@@ -11,7 +13,27 @@ import HealerNav from '#/components/healer-nav.astro'
 
 const key = incidentKey(Astro.params.id)
 
-const answer = await healerApi().healerIncident(Astro.request, key)
+const admin = Astro.locals.user?.role === 'admin'
+
+let error: string | null = null
+
+// The one thing a person can ask of the healer here: to look again now rather than in a minute
+if (Astro.request.method === 'POST') {
+	const asked = await healerApi().healerRecheck(Astro.request)
+
+	if (asked.ok) {
+		// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+		return Astro.redirect(`${incidentHref(key)}?done=checking`, 303)
+	}
+
+	error = asked.message
+	Astro.response.status = asked.status
+}
+
+const [answer, queue] = await Promise.all([
+	healerApi().healerIncident(Astro.request, key),
+	healerApi().healerQueue(Astro.request),
+])
 
 // A session that ended goes back to sign in, and the live region's fetch is told so
 if (!answer.ok && answer.status === 401) {
@@ -40,23 +62,46 @@ const topics = ['core.jobs']
 
 // An incident the engine has no record of is named by nothing the address holds
 const title = answer.ok
-	? `${answer.data.summary.cause}: ${answer.data.summary.causeTitle}`
+	? causeName(answer.data.summary.cause, answer.data.summary.causeTitle)
 	: 'Incident'
+
+// The downloads that are part of it are where a person can do something about it
+const downloads =
+	answer.ok && queue.ok
+		? queue.data.rows.filter((row) => row.incidentId === answer.data.summary.id)
+		: []
+
+const checking = Astro.url.searchParams.get('done') === 'checking'
 ---
 
-<App title={`${answer.ok ? answer.data.summary.cause : 'Incident'} · Healer`}>
+<App title={`${title} · Healer`}>
 	<h1 class="text-2xl font-semibold tracking-tight">Healer</h1>
 	<HealerNav here="incidents" />
 	<div class="flex flex-col gap-1">
 		<a href="/healer/incidents" class="text-sm text-muted-foreground hover:text-foreground">
-			← Every incident
+			← Every problem
 		</a>
 		<h2 class="text-xl font-semibold break-words" data-incident-title>
 			{title}
+			{answer.ok && (
+				<span class="ms-2 align-middle font-mono text-xs font-normal text-muted-foreground">
+					{answer.data.summary.cause}
+				</span>
+			)}
 		</h2>
 	</div>
+	{error !== null && (
+		<Alert variant="destructive" title="That didn't go through">
+			{error}
+		</Alert>
+	)}
+	{checking && (
+		<Alert variant="success" data-checking>
+			A check started. This page updates by itself when it ends.
+		</Alert>
+	)}
 	<Live topic={topics} src={src}>
-		<HealerIncident answer={answer} />
+		<HealerIncident answer={answer} downloads={downloads} admin={admin} />
 	</Live>
-	<HealerIncident slot="fragment" answer={answer} />
+	<HealerIncident slot="fragment" answer={answer} downloads={downloads} admin={admin} />
 </App>

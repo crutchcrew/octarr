@@ -57,9 +57,10 @@ function besides(problems: string[], status: number): string[] {
 /** The cause of the incident the mock Sonarr's overdue episode opens. */
 const OVERDUE = 'F-S1'
 
-/** An incident's page shows its cause, its evidence and the record of what octarr would do. */
+/** An incident's page shows its cause, what octarr would do and, folded away, its evidence. */
 async function showsTheIncident(page: Page): Promise<void> {
 	await expect(page.locator('[data-incident-title]')).toContainText(OVERDUE)
+	await page.locator('[data-incident-record] summary').click()
 	await expect(page.locator('[data-incident-explanation]')).toContainText('nothing was done')
 	await expect(page.locator('[data-evidence]')).toBeVisible()
 	await expect(page.locator('[data-evidence] dt').first()).not.toBeEmpty()
@@ -172,13 +173,11 @@ test.describe('healer incidents and explanations', () => {
 
 		expect(overdue, JSON.stringify(listed)).toBeDefined()
 		await page.getByLabel('Cause').selectOption(OVERDUE)
-		await page.getByLabel('State').selectOption('all')
+		await page.getByLabel('State', { exact: true }).selectOption('all')
 		await page.getByRole('button', { name: 'Show' }).click()
 		await expect(page).toHaveURL(new RegExp(`status=all&cause=${OVERDUE}`, 'u'))
-		const rows = page.locator('[data-incident]')
-
-		await expect(rows.first()).toHaveAttribute('data-cause', OVERDUE)
-		await rows.first().getByRole('link').click()
+		await expect(page.locator('[data-incident]').first()).toHaveAttribute('data-cause', OVERDUE)
+		await page.locator('[data-incident]').first().getByRole('link').click()
 
 		await expect(page).toHaveURL(/\/healer\/incidents\/[^/]+$/u)
 		await showsTheIncident(page)

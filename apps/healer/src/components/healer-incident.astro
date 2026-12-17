@@ -1,29 +1,38 @@
 ---
 import type { IncidentDetail } from '@octarr/core/api/healer-incidents'
+import type { QueueRow } from '@octarr/core/api/healer-queue'
 import type { Answer } from '@octarr/core/server/engine/transport'
 import { Alert } from '@octarr/ui/alert'
 import { Badge } from '@octarr/ui/badge'
+import { Button } from '@octarr/ui/button'
 import { Card } from '@octarr/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@octarr/ui/table'
 import { Time } from '@octarr/ui/time'
 
-import { actionClass, explainHref, incidentState, spoken, stage } from '#/lib/healer'
+import { actionClass, explainHref, incidentState } from '#/lib/healer'
+import { itemState } from '#/lib/library'
+import { counted } from '#/lib/outcomes'
+import { nextStep, subject, urgent } from '#/lib/triage'
+
+import HealerQueueRows from './healer-queue-rows.astro'
 
 interface Props {
 	/* The incident in full, or why the engine did not give it. */
 	answer: Answer<IncidentDetail>
+	/* The queue rows that are part of it: the downloads a person can open and act on. */
+	downloads: QueueRow[]
+	/* Whether the reader may ask for a check now. */
+	admin: boolean
 }
 
-const { answer } = Astro.props
+const { answer, downloads, admin } = Astro.props
 
-const facts = answer.ok
-	? [
-			{ id: 'stage', label: 'Stage', text: stage(answer.data.summary.stage) },
-			{ id: 'scope', label: 'About', text: answer.data.summary.scope },
-			{ id: 'items', label: 'Items', text: `${answer.data.summary.items}` },
-			{ id: 'priority', label: 'Heard about', text: spoken(answer.data.summary.priority) },
-		]
-	: []
+const summary = answer.ok ? answer.data.summary : undefined
+
+const resolved = summary?.state === 'resolved'
+
+// An app that does not answer is fixed where its address and key are
+const platform = summary?.stage === 'platform' || summary?.scope.startsWith('service ') === true
 ---
 
 <div class="flex flex-col gap-6" data-healer-incident>
@@ -32,108 +41,100 @@ const facts = answer.ok
 			{answer.message}
 		</Alert>
 	)}
-	{answer.ok && (
+	{answer.ok && summary !== undefined && (
 		<>
-			<Card class="flex flex-col gap-3" data-incident-summary>
+			<Card class="flex flex-col gap-4" data-incident-summary>
 				<div class="flex flex-wrap items-center gap-2">
-					<Badge variant="neutral" class="font-mono">
-						{answer.data.summary.cause}
+					<Badge variant={incidentState(summary.state).variant} data-incident-state>
+						{incidentState(summary.state).label}
 					</Badge>
-					<Badge variant={incidentState(answer.data.summary.state).variant} data-incident-state>
-						{incidentState(answer.data.summary.state).label}
-					</Badge>
+					{!resolved && urgent(summary) && <Badge variant="destructive">Needs you</Badge>}
+					<span class="text-sm text-muted-foreground">
+						{subject(summary.scope, summary.example)}
+						{summary.items > 0 && <> · {counted(summary.items, 'item')} held up</>} · since{' '}
+						<Time datetime={summary.since} />
+						{summary.resolvedAt !== null && (
+							<>
+								, resolved <Time datetime={summary.resolvedAt} />
+							</>
+						)}
+					</span>
 				</div>
-				<p class="text-sm" data-incident-explanation>
-					{answer.data.explanation}
+				<p class="text-sm text-muted-foreground" data-cause-description>
+					{answer.data.causeDescription}
 				</p>
-				<dl class="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-					{facts.map((fact) => (
-						<div class="flex flex-col" data-fact={fact.id}>
-							<dt class="text-muted-foreground">{fact.label}</dt>
-							<dd>{fact.text}</dd>
+				{resolved ? (
+					<p class="text-sm" data-next>
+						It cleared by itself or was fixed. Nothing is left to do.
+					</p>
+				) : (
+					<div class="flex flex-col gap-3">
+						<div class="flex flex-col gap-1">
+							<h3 class="text-sm font-semibold">What to do</h3>
+							<p class="text-sm" data-next>
+								{nextStep(summary.cause, summary.stage)}
+							</p>
 						</div>
-					))}
-				</dl>
-				<p class="text-xs text-muted-foreground">
-					Since <Time datetime={answer.data.summary.since} />, last seen{' '}
-					<Time datetime={answer.data.summary.lastSeenAt} />
-					{answer.data.summary.resolvedAt !== null && (
-						<>
-							, resolved <Time datetime={answer.data.summary.resolvedAt} />
-						</>
-					)}
-					.
-				</p>
+						<div class="flex flex-wrap items-center gap-3 text-sm">
+							{platform && (
+								<a href="/apps" class="font-medium text-accent underline-offset-4 hover:underline">
+									Open Apps
+								</a>
+							)}
+							{downloads.length > 0 && (
+								<a
+									href="#downloads"
+									class="font-medium text-accent underline-offset-4 hover:underline"
+								>
+									{downloads.length === 1 ? 'See the download' : 'See the downloads'}
+								</a>
+							)}
+							{answer.data.items.length > 0 && (
+								<a
+									href="#affected"
+									class="font-medium text-accent underline-offset-4 hover:underline"
+								>
+									See what is held up
+								</a>
+							)}
+							{admin && (
+								<form method="post" class="contents">
+									<Button type="submit" variant="outline" size="sm" data-check-again>
+										Check again now
+									</Button>
+								</form>
+							)}
+						</div>
+					</div>
+				)}
 			</Card>
 
-			<section aria-labelledby="proposal" class="flex flex-col gap-3" data-shadow-proposal>
-				<h3 id="proposal" class="text-lg font-semibold">
-					What octarr would do
-				</h3>
-				<Card class="flex flex-col gap-2 text-sm">
-					<p>
-						<Badge variant={actionClass(answer.data.proposal.class).variant}>
-							{actionClass(answer.data.proposal.class).label}
-						</Badge>{' '}
-						{answer.data.proposal.summary}
+			{downloads.length > 0 && (
+				<section aria-labelledby="downloads" class="flex scroll-mt-4 flex-col gap-3">
+					<h3 id="downloads" class="text-lg font-semibold">
+						{downloads.length === 1 ? 'The download' : 'The downloads'}
+					</h3>
+					<p class="text-sm text-muted-foreground">
+						Open one to pause it, check its data again or remove it.
 					</p>
-					<ul class="flex flex-col gap-1 text-muted-foreground">
-						<li>
-							Playbook <span class="font-mono text-xs">{answer.data.proposal.playbook}</span>:{' '}
-							{answer.data.proposal.classMeaning.toLowerCase()}.
-						</li>
-						<li>{answer.data.proposal.libraryFiles}</li>
-						<li>
-							{answer.data.proposal.destructive
-								? 'It would remove data or do something that cannot be undone.'
-								: 'It removes nothing and can be undone.'}
-						</li>
-						<li>
-							{answer.data.proposal.oneTap
-								? 'The owner could approve it with one tap from the notification.'
-								: 'The owner would confirm it on the page, not from a notification.'}
-						</li>
-					</ul>
-					{answer.data.proposal.observeOnly && (
-						<p class="text-xs text-muted-foreground" data-observe-only>
-							Recorded for review only. octarr observes and sent no write to any app.
-						</p>
-					)}
-				</Card>
-			</section>
+					<HealerQueueRows rows={downloads} label="Downloads of this problem" problems={false} />
+				</section>
+			)}
 
-			<section aria-labelledby="evidence" class="flex flex-col gap-3">
-				<h3 id="evidence" class="text-lg font-semibold">
-					Evidence
-				</h3>
-				{answer.data.evidence.length === 0 ? (
-					<p class="text-sm text-muted-foreground">No field was recorded for it.</p>
-				) : (
-					<dl class="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr]" data-evidence>
-						{answer.data.evidence.map((row) => (
-							<>
-								<dt class="font-mono text-xs text-muted-foreground">{row.field}</dt>
-								<dd class="break-all">{row.value}</dd>
-							</>
-						))}
-					</dl>
-				)}
-			</section>
-
-			<section aria-labelledby="affected" class="flex flex-col gap-3">
+			<section aria-labelledby="affected" class="flex scroll-mt-4 flex-col gap-3">
 				<h3 id="affected" class="text-lg font-semibold">
-					Affected items
+					What is held up
 				</h3>
 				{answer.data.items.length === 0 ? (
 					<p class="text-sm text-muted-foreground">
-						It is about the platform, not about particular items.
+						No particular episode or movie: it is about an app, and everything that goes through it.
 					</p>
 				) : (
 					<Table label="Affected items">
 						<TableHeader>
 							<TableRow>
 								<TableHead>Item</TableHead>
-								<TableHead>State</TableHead>
+								<TableHead>Where it is</TableHead>
 								<TableHead>Why</TableHead>
 							</TableRow>
 						</TableHeader>
@@ -148,16 +149,20 @@ const facts = answer.ok
 											{item.title}
 										</a>
 										{item.app !== null && (
-											<span class="block text-xs text-muted-foreground">{item.app}</span>
+											<span class="block text-xs font-normal text-muted-foreground">
+												{item.app}
+											</span>
 										)}
 									</TableHead>
-									<TableCell>
+									<TableCell class="whitespace-nowrap">
 										{item.state === null ? (
-											<span class="text-muted-foreground">Not tracked</span>
+											<span class="text-muted-foreground">No longer tracked</span>
 										) : (
-											<Badge>{spoken(item.state)}</Badge>
+											itemState(item.state)
 										)}
-										{item.overdue && <span class="block text-xs text-warning">Overdue</span>}
+										{item.overdue && (
+											<span class="block text-xs text-warning">Waiting too long</span>
+										)}
 									</TableCell>
 									<TableCell class="text-muted-foreground">{item.explanation ?? ''}</TableCell>
 								</TableRow>
@@ -166,6 +171,64 @@ const facts = answer.ok
 					</Table>
 				)}
 			</section>
+
+			<section aria-labelledby="proposal" class="flex flex-col gap-3" data-shadow-proposal>
+				<h3 id="proposal" class="text-lg font-semibold">
+					What octarr would do by itself
+				</h3>
+				<Card class="flex flex-col gap-2 text-sm">
+					<p>{answer.data.proposal.summary}</p>
+					<ul class="flex flex-col gap-1 text-muted-foreground">
+						<li>
+							<Badge variant={actionClass(answer.data.proposal.class).variant}>
+								{actionClass(answer.data.proposal.class).label}
+							</Badge>{' '}
+							{answer.data.proposal.classMeaning}.
+						</li>
+						<li>{answer.data.proposal.libraryFiles}</li>
+						<li>
+							{answer.data.proposal.destructive
+								? 'It would remove data or do something that cannot be undone.'
+								: 'It removes nothing and can be undone.'}
+						</li>
+					</ul>
+					{answer.data.proposal.observeOnly && (
+						<p class="text-muted-foreground" data-observe-only>
+							octarr only observes for now, so it did none of this. To let it act on problems like
+							this one, change its mode in the{' '}
+							<a href="/ledger" class="underline underline-offset-4">
+								ledger
+							</a>
+							.
+						</p>
+					)}
+				</Card>
+			</section>
+
+			<details class="text-sm" data-incident-record>
+				<summary class="cursor-pointer text-muted-foreground">
+					The full record ({answer.data.evidence.length} facts)
+				</summary>
+				<div class="mt-3 flex flex-col gap-3">
+					<p data-incident-explanation>{answer.data.explanation}</p>
+					<p class="text-xs text-muted-foreground">
+						First seen <Time datetime={answer.data.openedAt} />, last seen{' '}
+						<Time datetime={summary.lastSeenAt} />.
+					</p>
+					{answer.data.evidence.length === 0 ? (
+						<p class="text-muted-foreground">No fact was recorded for it.</p>
+					) : (
+						<dl class="grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]" data-evidence>
+							{answer.data.evidence.map((row) => (
+								<>
+									<dt class="font-mono text-xs text-muted-foreground">{row.field}</dt>
+									<dd class="break-all">{row.value}</dd>
+								</>
+							))}
+						</dl>
+					)}
+				</div>
+			</details>
 		</>
 	)}
 </div>
