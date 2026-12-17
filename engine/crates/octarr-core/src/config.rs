@@ -20,6 +20,7 @@ use url::Url;
 use crate::net::TrustedProxies;
 
 pub mod files;
+pub mod vault;
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 7575;
@@ -394,6 +395,9 @@ pub struct Config {
 pub struct AppsDir {
 	/// `OCTARR_CONFIG_DIR`, absolute. Unset: no apps. The image sets it to `/config`.
 	pub config_dir: Option<PathBuf>,
+	/// `OCTARR_APPS_KEY`: what seals the credentials of the apps saved on the Apps page. Unset:
+	/// a key octarr makes for itself in the data directory.
+	pub key: Option<Secret>,
 }
 
 impl Config {
@@ -436,6 +440,7 @@ impl Config {
 		};
 		let apps = AppsDir {
 			config_dir: env.get(files::CONFIG_DIR).map(|dir| absolute(base, dir)),
+			key: apps_key(env, &mut issues),
 		};
 		let actions = Actions {
 			rehearsal: switch(env, "OCTARR_ACTIONS_REHEARSAL", &mut issues),
@@ -648,6 +653,25 @@ fn metrics(env: &Env, issues: &mut Vec<Issue>) -> Metrics {
 	});
 
 	Metrics { token }
+}
+
+fn apps_key(env: &Env, issues: &mut Vec<Issue>) -> Option<Secret> {
+	let key = env.get(vault::APPS_KEY)?;
+
+	// The problem names the rule, never the value
+	if key.chars().count() < vault::MIN_KEY_CHARACTERS {
+		issue(
+			issues,
+			vault::APPS_KEY,
+			format!(
+				"must have at least {} characters: it seals the credentials of the saved apps",
+				vault::MIN_KEY_CHARACTERS
+			),
+		);
+		return None;
+	}
+
+	Some(Secret::new(key.to_owned()))
 }
 
 fn accounts(env: &Env, issues: &mut Vec<Issue>) -> Accounts {

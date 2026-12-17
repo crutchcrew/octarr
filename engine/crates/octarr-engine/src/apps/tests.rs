@@ -17,7 +17,7 @@ fn sonarr(name: &str, url: &str, key: &str) -> App {
 			env: "SONARR_API_KEY".to_owned(),
 		},
 		credential: Credential::Key(ConfigSecret::new(key.to_owned())),
-		file: "apps.toml".to_owned(),
+		file: Some("apps.toml".to_owned()),
 	}
 }
 

@@ -227,6 +227,7 @@ fn reports_every_problem_together() {
 			("OCTARR_TRUST_PROXY", "proxy.lan, 10.0.0.0/33"),
 			("OCTARR_BACKUP_KEEP", "0"),
 			("OCTARR_METRICS_TOKEN", "short"),
+			("OCTARR_APPS_KEY", "too-short-to-seal-with"),
 			("OCTARR_WEB_PORT", "0"),
 			("OCTARR_WEB_DIR", "missing"),
 			("OCTARR_WEB_STARTUP_TIMEOUT_MS", "0"),
@@ -260,6 +261,8 @@ fn reports_every_problem_together() {
 				.to_owned(),
 			"OCTARR_WEB_LIVENESS_TIMEOUT_MS: \"0\" is not a whole number of at least 1".to_owned(),
 			"OCTARR_WEB_LIVENESS_FAILURES: \"1.5\" is not a whole number of at least 1".to_owned(),
+			"OCTARR_APPS_KEY: must have at least 32 characters: it seals the credentials of the saved apps"
+				.to_owned(),
 		]
 	);
 }
