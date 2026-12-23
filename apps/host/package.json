@@ -18,7 +18,7 @@
 	},
 	"devDependencies": {
 		"@astrojs/check": "^0.9.12",
-		"@astrojs/node": "^11.2.0",
+		"@astrojs/node": "^11.2.1",
 		"@octarr/downloads": "workspace:*",
 		"@octarr/healer": "workspace:*",
 		"@octarr/ui": "workspace:*",
