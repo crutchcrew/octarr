@@ -29,7 +29,7 @@
 	"devDependencies": {
 		"@astrojs/check": "^0.9.12",
 		"@octarr/ui": "workspace:*",
-		"astro": "^7.5.0",
+		"astro": "^7.5.2",
 		"tailwindcss": "^4.3.5",
 		"typescript": "^6.0.3"
 	}
