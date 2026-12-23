@@ -20,7 +20,7 @@
 	"devDependencies": {
 		"@astrojs/compiler-rs": "^0.6.0",
 		"@configg/bases": "^0.1.19",
-		"@types/bun": "^1.4.5",
+		"@types/bun": "^1.5.0",
 		"vite-plus": "~1.9.0"
 	},
 	"packageManager": "bun@1.4.5"
