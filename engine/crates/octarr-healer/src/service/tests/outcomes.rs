@@ -69,6 +69,7 @@ fn item(number: i64) -> String {
 /// A media server that lists the episodes in `numbers`.
 fn jellyfin(numbers: &[i64]) -> JellyfinState {
 	let mut state = JellyfinState::new(KEY);
+	state.queues_refreshes = true;
 	let (shows, folder) = (mock_jellyfin::id(2), mock_jellyfin::id(12));
 	let show = mock_jellyfin::series(&mock_jellyfin::id(201), &folder, "Lantern Bay", 7001);
 	let season = mock_jellyfin::season(&mock_jellyfin::id(211), &show, 1);

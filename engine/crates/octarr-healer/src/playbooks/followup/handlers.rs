@@ -32,6 +32,11 @@ use crate::service::Shared;
 /// How long one read or call of a handler may take.
 const CALL: Duration = Duration::from_secs(30);
 
+/// How many times a read-back looks for the artwork a refresh was asked for, and how long it
+/// waits in between: the media server only queues the refresh.
+const LOOKS: u32 = 40;
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+
 fn deadline() -> Instant {
 	Instant::now() + CALL
 }
@@ -285,22 +290,34 @@ impl Handler for ImageRefresh {
 
 	fn verify<'a>(&'a self, action: &'a Planned) -> BoxFuture<'a, Result<Verified, HandlerError>> {
 		Box::pin(async move {
-			let Some(item) = self.item(action).await? else {
-				return Ok(Verified::Missing("The item is gone.".to_owned()));
-			};
 			let before = action
 				.params
 				.get("name")
 				.and_then(Value::as_str)
 				.map(str::to_owned);
 
-			Ok(if before.is_some() && item.name != before {
-				Verified::Violated("The refresh changed the item's title.".to_owned())
-			} else if item.has_primary_image() {
-				Verified::Landed("The item has its artwork again.".to_owned())
-			} else {
-				Verified::Missing("The item still has no artwork.".to_owned())
-			})
+			for look in 0..LOOKS {
+				if look > 0 {
+					tokio::time::sleep(LOOK_EVERY).await;
+				}
+				let Some(item) = self.item(action).await? else {
+					return Ok(Verified::Missing("The item is gone.".to_owned()));
+				};
+				if before.is_some() && item.name != before {
+					return Ok(Verified::Violated(
+						"The refresh changed the item's title.".to_owned(),
+					));
+				}
+				if item.has_primary_image() {
+					return Ok(Verified::Landed(
+						"The item has its artwork again.".to_owned(),
+					));
+				}
+			}
+
+			Ok(Verified::Missing(
+				"The item still has no artwork.".to_owned(),
+			))
 		})
 	}
 }

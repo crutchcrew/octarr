@@ -159,12 +159,16 @@ fn episode_of<'a>(programme: &Programme, items: &'a [Item]) -> Option<&'a Item> 
 				&& item.series_name.as_deref().map(words).as_ref() == Some(&show)
 		})
 		.collect();
-	let titled = numbered
+	let titled: Vec<&Item> = numbered
 		.iter()
-		.find(|item| !title.is_empty() && item.name.as_deref().map(words).as_ref() == Some(&title));
-	let episode = match (titled, numbered.as_slice()) {
-		(Some(episode), _) => *episode,
-		(None, [only]) if title.is_empty() || only.index_number_end > only.index_number => *only,
+		.copied()
+		.filter(|item| {
+			!title.is_empty() && item.name.as_deref().map(words).as_ref() == Some(&title)
+		})
+		.collect();
+	let episode = match (titled.as_slice(), numbered.as_slice()) {
+		([only], _) => *only,
+		([], [only]) if title.is_empty() || only.index_number_end > only.index_number => *only,
 		_ => return None,
 	};
 
@@ -237,6 +241,10 @@ mod tests {
 			Some("remake")
 		);
 		assert_eq!(found(airing(Some("Neither"), 1), library())?, None);
+		// Both can call it the same, and then nothing does
+		let mut alike = library();
+		alike[1]["Name"] = json!("Fog");
+		assert_eq!(found(airing(Some("Fog"), 1), alike)?, None);
 		assert_eq!(found(airing(None, 1), library())?, None);
 		Ok(())
 	}

@@ -79,6 +79,12 @@ pub struct JellyfinState {
 	/// The tag of each primary image [`JellyfinState::drop_primary_image`] took away, by the
 	/// item's id, for a refresh of the images to bring back.
 	pub dropped_images: BTreeMap<String, String>,
+	/// Queues a refresh of the images as the real app does: what it brings back is not there yet
+	/// at the first read of the items after it.
+	pub queues_refreshes: bool,
+	/// The dropped images a queued refresh is about to bring back.
+	#[serde(skip)]
+	queued_images: BTreeMap<String, String>,
 	/// The pictures items were given, by the item's id. Any other primary image is served as
 	/// [`picture_of`] its item.
 	pub given_images: BTreeMap<String, Vec<u8>>,
@@ -173,6 +179,19 @@ impl JellyfinState {
 		self.hidden.extend(hidden);
 
 		count
+	}
+
+	/// Finishes the image refreshes that were asked for.
+	fn finish_refreshes(&mut self) {
+		for (id, tag) in std::mem::take(&mut self.queued_images) {
+			if let Some(item) = self.items.iter_mut().find(|item| item["Id"] == id.as_str()) {
+				if !item["ImageTags"].is_object() {
+					item["ImageTags"] = json!({});
+				}
+
+				item["ImageTags"]["Primary"] = json!(tag);
+			}
+		}
 	}
 
 	/// Takes the primary image of the item `id` away, as when its file on disk was lost. A
@@ -861,6 +880,7 @@ async fn items(State(state): Shared, Query(params): Params, fault: Injected) -> 
 		.filter(|item| kinds.is_empty() || kinds.iter().any(|kind| item["Type"] == json!(kind)))
 		.cloned()
 		.collect();
+	state.finish_refreshes();
 
 	// The real app sorts by the name unless it is asked for another order, and by the name last
 	// in any order
@@ -1040,22 +1060,17 @@ async fn refresh_item(
 	let mut state = lock(&state);
 	let state = &mut *state;
 
-	let Some(item) = state
-		.items
-		.iter_mut()
-		.find(|item| item["Id"].as_str() == Some(id.as_str()))
-	else {
+	if !state.has(&id) {
 		return StatusCode::NOT_FOUND.into_response();
-	};
+	}
 
 	if params.get("imageRefreshMode").map(String::as_str) == Some("FullRefresh")
 		&& let Some(tag) = state.dropped_images.remove(&id)
 	{
-		if !item["ImageTags"].is_object() {
-			item["ImageTags"] = json!({});
+		state.queued_images.insert(id, tag);
+		if !state.queues_refreshes {
+			state.finish_refreshes();
 		}
-
-		item["ImageTags"]["Primary"] = json!(tag);
 	}
 
 	StatusCode::NO_CONTENT.into_response()
