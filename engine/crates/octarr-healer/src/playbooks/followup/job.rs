@@ -588,11 +588,12 @@ pub async fn run(
 	store::forget_grabs(db, traced).await?;
 	store::keep_findings(db, findings, media_outage.clone(), now).await?;
 	deliver(&context, &outcomes, now).await;
-	covers::run(&mut pass, media.as_ref()).await?;
 
 	timelines(&context, &seen, media_outage.is_some(), now).await?;
 	merges(&mut pass, &outcomes).await?;
 	space(&mut pass, &shared, &outcomes, &files, &seen).await?;
+	// Last: a slow media server can use up the time that is left, and holds up nothing else then
+	covers::run(&mut pass, media.as_ref()).await?;
 
 	context.publish(["healer"]);
 	Ok(())
