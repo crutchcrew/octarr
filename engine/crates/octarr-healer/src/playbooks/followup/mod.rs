@@ -1,5 +1,5 @@
 //! What follows an import: the media server shows the file under the right title and keeps its
-//! artwork, the subtitles are there, the request that asked for it says so, a series folded
+//! artwork, the live TV guide shows its episodes by their covers, the subtitles are there, the request that asked for it says so, a series folded
 //! into another upstream ends up whole, and the download clients hold no space the library no
 //! longer needs.
 //!
@@ -8,6 +8,7 @@
 //! it a mode, so nothing is sent until then. The [`web`] routes serve what the pass found, and
 //! [`verdicts`] shares healer's verdict on each transfer with the services that list them.
 
+mod covers;
 pub mod handlers;
 pub mod hook;
 pub mod job;
@@ -24,7 +25,8 @@ use octarr_core::service::{Context, MountError};
 use octarr_tentacles::{bazarr, download, jellyfin, sonarr};
 
 use self::handlers::{
-	ImageRefresh, MergeImport, MergeRetire, PathRefresh, SpaceRemoval, SubtitleSearch, SwarmSwap,
+	GuideCover, ImageRefresh, MergeImport, MergeRetire, PathRefresh, SpaceRemoval, SubtitleSearch,
+	SwarmSwap,
 };
 use self::hook::HookClient;
 use self::settings::OutcomeSettings;
@@ -34,8 +36,10 @@ pub use self::job::OUTCOMES_JOB;
 
 /// A path update in the media server for a file it does not list.
 pub const JELLYFIN_REFRESH: &str = "jellyfin-refresh";
-/// An image refresh of one item after an upgrade.
+/// An image refresh of one item that has no picture.
 pub const JELLYFIN_IMAGES: &str = "jellyfin-images";
+/// The cover of an episode, given to an airing of it in the live TV guide.
+pub const JELLYFIN_GUIDE_COVERS: &str = "jellyfin-guide-covers";
 /// A subtitle search for one episode or movie.
 pub const BAZARR_SEARCH: &str = "bazarr-search";
 /// The import of a removed series' files into the one that took its place.
@@ -103,6 +107,15 @@ pub fn register(
 			ImageRefresh { context: context() },
 		)
 		.writes(jellyfin::operation::REFRESH_ITEM),
+	)?;
+	add(
+		JELLYFIN_GUIDE_COVERS,
+		Playbook::new(
+			"Show an episode in the live TV guide by its cover",
+			Class::A1,
+			GuideCover { context: context() },
+		)
+		.writes(jellyfin::operation::SET_PRIMARY_IMAGE),
 	)?;
 	add(
 		BAZARR_SEARCH,

@@ -208,7 +208,7 @@ impl Handler for PathRefresh {
 	}
 }
 
-/// An image refresh of one item after an upgrade, its metadata left alone: `jellyfin-images`.
+/// An image refresh of one item without a picture, its metadata left alone: `jellyfin-images`.
 pub struct ImageRefresh {
 	pub context: Context,
 }
@@ -300,6 +300,76 @@ impl Handler for ImageRefresh {
 				Verified::Landed("The item has its artwork again.".to_owned())
 			} else {
 				Verified::Missing("The item still has no artwork.".to_owned())
+			})
+		})
+	}
+}
+
+/// An episode's cover, given to an airing of it that has none: `jellyfin-guide-covers`.
+pub struct GuideCover {
+	pub context: Context,
+}
+
+impl GuideCover {
+	/// Whether the airing has a picture. `None` once it is out of the guide.
+	async fn covered(&self, action: &Planned) -> Result<Option<bool>, HandlerError> {
+		let jellyfin = client::<Jellyfin>(&self.context, text(action, "app")?)?;
+		jellyfin
+			.item(text(action, "item")?, deadline())
+			.await
+			.map(|item| item.map(|item| item.has_primary_image()))
+			.map_err(|error| failed("the programme was not read", &error))
+	}
+}
+
+impl Handler for GuideCover {
+	fn app(&self, action: &Planned) -> Option<String> {
+		text(action, "app").ok().map(str::to_owned)
+	}
+
+	fn pre_check<'a>(
+		&'a self,
+		action: &'a Planned,
+	) -> BoxFuture<'a, Result<PreCheck, HandlerError>> {
+		Box::pin(async move {
+			Ok(match self.covered(action).await? {
+				None => PreCheck::Refuse("The programme is no longer in the guide.".to_owned()),
+				Some(true) => PreCheck::AlreadyDone("The programme has a picture.".to_owned()),
+				Some(false) => PreCheck::Proceed,
+			})
+		})
+	}
+
+	fn execute<'a>(
+		&'a self,
+		action: &'a Planned,
+		permit: &'a WritePermit,
+	) -> BoxFuture<'a, Result<(), HandlerError>> {
+		Box::pin(async move {
+			let jellyfin = client::<Jellyfin>(&self.context, text(action, "app")?)?;
+			// A cover that can't be read leaves the programme as it was
+			let cover = jellyfin
+				.primary_image(text(action, "episode")?, deadline())
+				.await
+				.map_err(|error| {
+					HandlerError::not_sent(format!(
+						"the episode's cover was not read: {:?}",
+						error.class()
+					))
+				})?;
+			jellyfin
+				.set_primary_image(permit, text(action, "item")?, &cover, deadline())
+				.await
+				.map_err(|error| failed("the cover was not taken", &error))
+		})
+	}
+
+	fn verify<'a>(&'a self, action: &'a Planned) -> BoxFuture<'a, Result<Verified, HandlerError>> {
+		Box::pin(async move {
+			Ok(match self.covered(action).await? {
+				Some(true) => Verified::Landed("The guide shows the episode's cover.".to_owned()),
+				Some(false) => Verified::Missing("The programme still has no picture.".to_owned()),
+				None => Verified::Missing("The programme is out of the guide.".to_owned()),
 			})
 		})
 	}

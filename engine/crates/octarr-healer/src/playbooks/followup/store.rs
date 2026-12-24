@@ -1529,6 +1529,22 @@ pub async fn merge_of(
 	.await
 }
 
+/// Forgets the proposals of `playbook` made before `before`.
+pub async fn forget_proposals(
+	db: &ServiceDatabase,
+	playbook: &'static str,
+	before: i64,
+) -> Result<(), DbError> {
+	db.write(move |tx| {
+		tx.execute(
+			"DELETE FROM healer_outcome_proposals WHERE playbook = ?1 AND proposed_at < ?2",
+			params![playbook, before],
+		)?;
+		Ok::<_, DbError>(())
+	})
+	.await
+}
+
 /// What a proposal can still turn into: one waiting for its owner, approved and not done, or
 /// under way.
 pub const UNSETTLED: [&str; 5] = [

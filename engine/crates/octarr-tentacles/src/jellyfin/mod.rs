@@ -1,5 +1,5 @@
 //! The Jellyfin tentacle: reads of the libraries, their settings, the users' playback settings
-//! and the items with the streams of their files, and two writes that ask Jellyfin to look again.
+//! the items with the streams of their files, and the live TV guide, and a few writes.
 //!
 //! Every path, parameter and field here was checked against the controllers and the model
 //! classes in Jellyfin's source (`jellyfin/jellyfin`) at the tag `v12.4`. The parts the tentacle
@@ -23,6 +23,7 @@
 //!   Radarr do after an import, so it scans that path and nothing else.
 //! - [`Jellyfin::refresh_item`] refreshes one item's metadata or images, as the dashboard's
 //!   "Refresh metadata" does, by the modes of [`ItemRefresh`].
+//! - [`Jellyfin::set_primary_image`] gives one item a picture, as the dashboard's image editor does.
 //! - [`Jellyfin::set_library_options`] and [`Jellyfin::set_user_configuration`] send a library's
 //!   options or a user's configuration back whole, as the caller read it with only its changes in
 //!   it. [`LibraryOptions`] and [`UserConfiguration`] are read so that such a write returns every
@@ -36,6 +37,8 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use octarr_core::actions::{WritePermit, WriteSpend};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -51,8 +54,8 @@ use crate::{BoxFuture, Instant};
 pub use index::LibraryItems;
 pub use models::{
 	CollectionType, EmbeddedSubtitles, Item, ItemKind, LibraryOptions, LocationType, MediaPath,
-	MediaStream, RefreshStatus, StreamKind, SubtitleMode, SystemInfo, User, UserConfiguration,
-	UserPolicy, VirtualFolder,
+	MediaStream, Programme, RefreshStatus, StreamKind, SubtitleMode, SystemInfo, User,
+	UserConfiguration, UserPolicy, VirtualFolder,
 };
 
 use models::ItemsPage;
@@ -64,15 +67,35 @@ pub mod operation {
 
 	pub const MEDIA_UPDATED: &str = "media_updated";
 	pub const REFRESH_ITEM: &str = "refresh_item";
+	pub const SET_PRIMARY_IMAGE: &str = "set_primary_image";
 }
 
 /// The kind of target a write permit names a path by, for [`Jellyfin::media_updated`]: the path
 /// as Jellyfin sees it.
 pub const PATH_TARGET: &str = "jellyfin_path";
 
-/// The kind of target a write permit names an item by, for [`Jellyfin::refresh_item`]: its id in
-/// 32 hex digits, lower case, without hyphens.
+/// The kind of target a write permit names an item by, for [`Jellyfin::refresh_item`] and
+/// [`Jellyfin::set_primary_image`]: its id in 32 hex digits, lower case, without hyphens.
 pub const ITEM_TARGET: &str = "jellyfin_item";
+
+/// A picture as Jellyfin serves it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Image {
+	/// What it is, such as `image/jpeg`.
+	pub content_type: String,
+	/// The file.
+	pub bytes: Vec<u8>,
+}
+
+/// Prints the type and the size, not the file.
+impl std::fmt::Debug for Image {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("Image")
+			.field("content_type", &self.content_type)
+			.field("length", &self.bytes.len())
+			.finish()
+	}
+}
 
 /// How much of one kind of an item's data a refresh reads again. `MetadataRefreshMode` in the
 /// source, which uses the same words for images.
@@ -181,6 +204,7 @@ pub struct Jellyfin {
 	virtual_folders: Cache<(), Arc<Vec<VirtualFolder>>>,
 	users: Cache<(), Arc<Vec<User>>>,
 	items: Cache<ItemsKey, Arc<LibraryItems>>,
+	walk: Walk,
 }
 
 impl Jellyfin {
@@ -215,6 +239,7 @@ impl Jellyfin {
 			virtual_folders: list(client, options.libraries_ttl, "/Library/VirtualFolders"),
 			users: list(client, options.users_ttl, "/Users"),
 			items: walked(client, options.items_ttl, options.walk),
+			walk: options.walk,
 			base,
 		}
 	}
@@ -326,6 +351,71 @@ impl Jellyfin {
 		let page: ItemsPage = self.base.client().json(request, deadline).await?;
 
 		Ok(page.items.into_iter().next())
+	}
+
+	/// Every programme of the live TV guide that has not ended, soonest first. Empty for a
+	/// Jellyfin without live TV. Never cached: the guide moves on by itself.
+	///
+	/// A guide is walked in pages as a library is, one request for each 250 programmes by default.
+	///
+	/// # Errors
+	///
+	/// Any [`Error`] of a page's request.
+	pub async fn programmes(&self, deadline: Instant) -> Result<Vec<Programme>, Error> {
+		let client = self.base.client();
+		let fetch = |page: u32, page_size: u32| {
+			let start = u64::from(page.saturating_sub(1)) * u64::from(page_size);
+			let request = with_primary_image(Request::get("/LiveTv/Programs"))
+				.query("hasAired", false)
+				.query("sortBy", "StartDate")
+				.query("sortOrder", "Ascending")
+				.query("enableTotalRecordCount", true)
+				.query("startIndex", start)
+				.query("limit", page_size);
+
+			async move {
+				let page: ItemsPage<Programme> = client.json(request, deadline).await?;
+
+				Ok(Page {
+					total: page.total_record_count,
+					records: page.items,
+				})
+			}
+		};
+
+		paging::collect(self.walk, |one: &Programme| one.id.clone(), fetch)
+			.await
+			.map(|paged| paged.records)
+	}
+
+	/// The primary image of the item `id`, as Jellyfin holds it. Never cached.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`], and nothing sent, when `id` is not an id. [`Error::Decode`] when what
+	/// came is not a picture. Any [`Error`] of the request: Jellyfin answers 404 for an item
+	/// without one.
+	pub async fn primary_image(&self, id: &str, deadline: Instant) -> Result<Image, Error> {
+		let request = Request::get(format!("/Items/{}/Images/Primary", item_id(id)?))
+			.keep_header("content-type");
+
+		self.base
+			.client()
+			.run(request, deadline, |response| {
+				let content_type = response
+					.header("content-type")
+					.filter(|kind| kind.starts_with("image/"))
+					.map(str::to_owned);
+
+				match content_type {
+					Some(content_type) if !response.body.is_empty() => Ok(Image {
+						content_type,
+						bytes: response.body,
+					}),
+					_ => Err(Error::Decode("the answer is not a picture".to_owned())),
+				}
+			})
+			.await
 	}
 
 	/// Every library's name, item id and options as Jellyfin writes them, with every field it
@@ -512,6 +602,40 @@ impl Jellyfin {
 		sent
 	}
 
+	/// Makes `image` the primary image of the one item `id`, in place of any it has: one
+	/// `POST /Items/{id}/Images/Primary`. Jellyfin keeps the picture before it answers.
+	///
+	/// The body is the file in base64, which the API's description does not say: Jellyfin decodes
+	/// whatever comes, and answers the plain file with a 500.
+	///
+	/// The cached walks are dropped: a read after this one asks again.
+	///
+	/// # Errors
+	///
+	/// [`Error::Invalid`], and nothing sent, when `id` is not an id, or the permit is not for
+	/// [`operation::SET_PRIMARY_IMAGE`] at this instance on the `(`[`ITEM_TARGET`]`, id)`, the id
+	/// in 32 lower-case hex digits. Any [`Error`] of the request: Jellyfin answers 404 for an item
+	/// it does not have.
+	pub async fn set_primary_image(
+		&self,
+		permit: &WritePermit,
+		id: &str,
+		image: &Image,
+		deadline: Instant,
+	) -> Result<(), Error> {
+		let id = item_id(id)?;
+		let spend = self.spend(permit, operation::SET_PRIMARY_IMAGE, (ITEM_TARGET, &id))?;
+		let request = Request::write(spend, Method::POST, format!("/Items/{id}/Images/Primary"))
+			.raw(
+				&image.content_type,
+				BASE64.encode(&image.bytes).into_bytes(),
+			);
+		let sent = self.base.client().send(request, deadline).await.map(drop);
+
+		self.forget_items();
+		sent
+	}
+
 	/// Drops every walk of a library the tentacle keeps, so the next [`Jellyfin::items`] asks
 	/// Jellyfin again. A write calls this itself; a caller that knows Jellyfin changed by
 	/// another way can too. Sends nothing.
@@ -557,11 +681,15 @@ fn is_a_name(kind: &ItemKind) -> bool {
 }
 
 /// A read of items with the fields the tentacle models, and without the per-user data it does
-/// not. Of the images only the tag of the primary one is asked for, which says whether there is
-/// one.
+/// not.
 fn items_request() -> Request {
-	Request::get("/Items")
-		.query("fields", ITEM_FIELDS)
+	with_primary_image(Request::get("/Items").query("fields", ITEM_FIELDS))
+}
+
+/// `request` for items without the per-user data. Of the images only the tag of the primary one is
+/// asked for, which says whether there is one.
+fn with_primary_image(request: Request) -> Request {
+	request
 		.query("enableUserData", false)
 		.query("enableImages", true)
 		.query("enableImageTypes", "Primary")

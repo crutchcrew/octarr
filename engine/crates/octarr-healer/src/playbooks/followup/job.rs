@@ -31,8 +31,8 @@ use super::store::{
 use super::transfers;
 use super::web::{Link, MergeView, RequestTimeline, SeriesRef, StageStamp};
 use super::{
-	BAZARR_SEARCH, JELLYFIN_IMAGES, JELLYFIN_REFRESH, MERGE_IMPORT, MERGE_RETIRE, Outcomes,
-	SPACE_REMOVE, SWARM_SWAP, handlers,
+	BAZARR_SEARCH, JELLYFIN_REFRESH, MERGE_IMPORT, MERGE_RETIRE, Outcomes, SPACE_REMOVE,
+	SWARM_SWAP, covers, handlers,
 };
 use crate::media::{Language, LanguageCode, LanguageSource};
 use crate::outcomes::{
@@ -61,7 +61,7 @@ pub const OUTCOMES_EVERY: Duration = Duration::from_mins(5);
 pub const OUTCOMES_TIMEOUT: Duration = Duration::from_mins(4);
 
 /// How long one read of an app may take.
-const READ: Duration = Duration::from_secs(60);
+pub(super) const READ: Duration = Duration::from_secs(60);
 
 /// How many imports one pass checks; the rest wait for the next.
 const IMPORTS_PER_PASS: usize = 64;
@@ -81,9 +81,6 @@ const DETAILS_PER_PASS: usize = 64;
 
 /// How long a proposal that came to nothing waits before the same fact is proposed again.
 const PROPOSE_AGAIN_AFTER: i64 = 6 * 60 * 60 * 1000;
-
-/// How long an upgraded file's artwork is watched for.
-const UPGRADE_WATCH: i64 = 24 * 60 * 60 * 1000;
 
 /// A transfer that receives nothing collects a strike each this long, and is removed this long
 /// after it stopped unless it recovers.
@@ -148,6 +145,17 @@ fn propose_again(last: Option<&Proposed>, now: i64) -> bool {
 	})
 }
 
+/// Whether something proposed before, with `last` on record, is proposed again now that it is
+/// missing once more: as [`propose_again`], but one that was done was lost since, so it is done
+/// again after the same wait.
+fn lost_again(last: Option<&Proposed>, now: i64) -> bool {
+	last.is_none_or(|last| {
+		propose_again(Some(last), now)
+			|| (matches!(last.result.as_str(), "succeeded" | "already_done")
+				&& now - last.at >= PROPOSE_AGAIN_AFTER)
+	})
+}
+
 /// Brings each proposal that had not settled up to where the kernel has it now: a decision
 /// answered, expired or cancelled, an action carried out or failed.
 ///
@@ -175,22 +183,35 @@ pub async fn settle(context: &Context) -> Result<(), octarr_core::db::DbError> {
 }
 
 /// What one pass has on hand, and what it proposed.
-struct Pass<'a> {
-	context: &'a Context,
+pub(super) struct Pass<'a> {
+	pub(super) context: &'a Context,
 	proposals: BTreeMap<(String, String), Proposed>,
-	now: i64,
+	pub(super) now: i64,
 }
 
 impl Pass<'_> {
 	/// Proposes `proposal` once for the fact `key` of `playbook`, unless it was proposed and is
 	/// pending or done.
 	async fn propose(&mut self, key: String, proposal: Proposal) -> Option<String> {
-		let playbook = proposal.playbook.clone();
-		let entry = (playbook.clone(), key.clone());
+		let entry = (proposal.playbook.clone(), key.clone());
 		if !propose_again(self.proposals.get(&entry), self.now) {
 			return self.proposals.get(&entry).map(|known| known.result.clone());
 		}
 
+		self.send(key, proposal).await
+	}
+
+	/// Whether the thing `key` that `playbook` puts back is missing and due to be proposed: see
+	/// [`lost_again`].
+	pub(super) fn lost_again(&self, playbook: &str, key: &str) -> bool {
+		let entry = (playbook.to_owned(), key.to_owned());
+		lost_again(self.proposals.get(&entry), self.now)
+	}
+
+	/// Proposes `proposal` for the fact `key` and records what came of it.
+	pub(super) async fn send(&mut self, key: String, proposal: Proposal) -> Option<String> {
+		let playbook = proposal.playbook.clone();
+		let entry = (playbook.clone(), key.clone());
 		let proposed = match self.context.actions().propose(proposal).await {
 			Ok(outcome) => Proposed {
 				result: outcome_word(outcome.result).to_owned(),
@@ -217,11 +238,11 @@ impl Pass<'_> {
 }
 
 /// The media server as one pass read it.
-struct Media {
-	name: String,
-	items: Vec<Item>,
+pub(super) struct Media {
+	pub(super) name: String,
+	pub(super) items: Vec<Item>,
 	snapshot: LibrarySnapshot,
-	embedded: EmbeddedTitles,
+	pub(super) embedded: EmbeddedTitles,
 }
 
 impl Media {
@@ -567,6 +588,7 @@ pub async fn run(
 	store::forget_grabs(db, traced).await?;
 	store::keep_findings(db, findings, media_outage.clone(), now).await?;
 	deliver(&context, &outcomes, now).await;
+	covers::run(&mut pass, media.as_ref()).await?;
 
 	timelines(&context, &seen, media_outage.is_some(), now).await?;
 	merges(&mut pass, &outcomes).await?;
@@ -991,30 +1013,6 @@ async fn presence(
 		let clean = row.flags.as_deref() == Some("[]");
 		if row.in_library_at.is_some() && clean {
 			row.complete_at.get_or_insert(now);
-		}
-		// An upgraded file whose item came back without its artwork gets an image refresh
-		if let Some(item) = item
-			&& row.replaced.is_some()
-			&& now - row.imported_at <= UPGRADE_WATCH
-			&& !item.has_primary_image()
-			&& media.embedded == EmbeddedTitles::Disabled
-		{
-			let proposal = Proposal::new(
-				JELLYFIN_IMAGES,
-				Target::new(octarr_tentacles::jellyfin::ITEM_TARGET, item.id.clone()),
-				format!(
-					"Fetch the artwork of {} again, nothing else",
-					item_label(file)
-				),
-			)
-			.params(json!({
-				"app": media.name,
-				"item": item.id,
-				"name": item.name,
-				"path": path,
-			}));
-			pass.propose(format!("{}:{}", media.name, item.id), proposal)
-				.await;
 		}
 	}
 

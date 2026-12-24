@@ -1,4 +1,4 @@
-//! A mock Jellyfin: the reads octarr's tentacle uses, and the two writes it sends.
+//! A mock Jellyfin: the reads octarr's tentacle uses, and the writes it sends.
 //!
 //! The records are JSON values in Jellyfin's own shape, so a test can bend one any way it likes:
 //! `item["Type"] = json!("Hologram")`. The functions below build records that hold the fields the
@@ -12,7 +12,11 @@
 //! The writes change the state as far as a test can read it back: an item [hidden](JellyfinState::hide)
 //! under a path is listed again once `/Library/Media/Updated` names that path, and an item whose
 //! primary image was [dropped](JellyfinState::drop_primary_image) gets it back from a refresh of
-//! its images. Nothing else of an item changes.
+//! its images. An item given a picture serves it, and its tag changes. Nothing else of an item
+//! changes.
+//!
+//! The programmes of the live TV guide are [items](programme) too, under their channel and not a
+//! library.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -21,11 +25,13 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::header::AUTHORIZATION;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -73,6 +79,9 @@ pub struct JellyfinState {
 	/// The tag of each primary image [`JellyfinState::drop_primary_image`] took away, by the
 	/// item's id, for a refresh of the images to bring back.
 	pub dropped_images: BTreeMap<String, String>,
+	/// The pictures items were given, by the item's id. Any other primary image is served as
+	/// [`picture_of`] its item.
+	pub given_images: BTreeMap<String, Vec<u8>>,
 	/// How far the item list has been moved by [`Fault::ReorderPages`].
 	#[serde(skip)]
 	moved: usize,
@@ -554,6 +563,29 @@ pub fn episode(id: &str, season: &Value, number: i64) -> Value {
 	episode
 }
 
+/// An airing in the live TV guide of episode `number` of season `season` of `show`, without a
+/// picture.
+#[must_use]
+pub fn programme(id: &str, show: &str, season: i64, number: i64, title: &str) -> Value {
+	// The API says `Program` here, though it is asked for `LiveTvProgram`
+	let mut programme = item(id, &self::id(9001), show, "Program");
+
+	remove(&mut programme, "LocationType");
+	programme["EpisodeTitle"] = json!(title);
+	programme["ParentIndexNumber"] = json!(season);
+	programme["IndexNumber"] = json!(number);
+	programme["IsSeries"] = json!(true);
+	programme["ImageTags"] = json!({});
+
+	programme
+}
+
+/// The picture the mock serves for the item `id` until it is given another.
+#[must_use]
+pub fn picture_of(id: &str) -> Vec<u8> {
+	format!("the picture of {id}").into_bytes()
+}
+
 /// A running mock Jellyfin. It is a [`Mock`], plus a way to change what it serves.
 #[derive(Debug)]
 pub struct MockJellyfin {
@@ -598,6 +630,11 @@ pub async fn start_on(listen: SocketAddr, state: JellyfinState) -> io::Result<Mo
 		.route("/Items", get(items))
 		.route("/Library/Media/Updated", post(media_updated))
 		.route("/Items/{id}/Refresh", post(refresh_item))
+		.route(
+			"/Items/{id}/Images/Primary",
+			get(primary_image).post(set_primary_image),
+		)
+		.route("/LiveTv/Programs", get(programmes))
 		.fallback(not_found)
 		.with_state(Arc::clone(&state));
 	let app = App {
@@ -1020,6 +1057,100 @@ async fn refresh_item(
 
 		item["ImageTags"]["Primary"] = json!(tag);
 	}
+
+	StatusCode::NO_CONTENT.into_response()
+}
+
+/// `GET /LiveTv/Programs`: the guide, a page of it at a time, in the order it was written.
+async fn programmes(State(state): Shared, Query(params): Params) -> Response {
+	let number = |name: &str, default: usize| {
+		params
+			.get(name)
+			.and_then(|value| value.parse().ok())
+			.unwrap_or(default)
+	};
+	let all: Vec<Value> = lock(&state)
+		.items
+		.iter()
+		.filter(|item| item["Type"] == "Program")
+		.cloned()
+		.collect();
+	let page: Vec<&Value> = all
+		.iter()
+		.skip(number("startIndex", 0))
+		.take(number("limit", NO_LIMIT))
+		.collect();
+
+	Json(json!({
+		"Items": page,
+		"TotalRecordCount": all.len(),
+		"StartIndex": number("startIndex", 0),
+	}))
+	.into_response()
+}
+
+/// `GET /Items/{id}/Images/Primary`: the picture, or the real app's 404 for an item without one.
+async fn primary_image(State(state): Shared, Path(raw): Path<String>) -> Response {
+	let id = match guid(&raw) {
+		Ok(id) => id,
+		Err(refusal) => return refusal,
+	};
+	let state = lock(&state);
+	let has_one = state
+		.items
+		.iter()
+		.any(|item| item["Id"] == json!(id) && item["ImageTags"]["Primary"].is_string());
+
+	if !has_one {
+		return StatusCode::NOT_FOUND.into_response();
+	}
+
+	let picture = state
+		.given_images
+		.get(&id)
+		.cloned()
+		.unwrap_or_else(|| picture_of(&id));
+
+	([(CONTENT_TYPE, "image/jpeg")], picture).into_response()
+}
+
+/// `POST /Items/{id}/Images/Primary`: the item has the picture in the body from then on. The real
+/// app answers 400 for a body that does not say it is a picture, and fails with a 500 on one that
+/// is not base64.
+async fn set_primary_image(
+	State(state): Shared,
+	Path(raw): Path<String>,
+	headers: HeaderMap,
+	body: String,
+) -> Response {
+	let id = match guid(&raw) {
+		Ok(id) => id,
+		Err(refusal) => return refusal,
+	};
+	let mut state = lock(&state);
+	let state = &mut *state;
+	let Some(item) = state.items.iter_mut().find(|item| item["Id"] == json!(id)) else {
+		return StatusCode::NOT_FOUND.into_response();
+	};
+	let is_a_picture = headers
+		.get(CONTENT_TYPE)
+		.and_then(|value| value.to_str().ok())
+		.is_some_and(|kind| kind.starts_with("image/"));
+
+	if !is_a_picture {
+		return (StatusCode::BAD_REQUEST, "Incorrect ContentType.").into_response();
+	}
+
+	let Ok(picture) = STANDARD.decode(body) else {
+		return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+	};
+
+	if !item["ImageTags"].is_object() {
+		item["ImageTags"] = json!({});
+	}
+
+	item["ImageTags"]["Primary"] = json!(format!("{:032x}", picture.len()));
+	state.given_images.insert(id, picture);
 
 	StatusCode::NO_CONTENT.into_response()
 }

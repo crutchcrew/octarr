@@ -21,7 +21,8 @@ use octarr_tentacles::seerr::{self, Seerr};
 use super::*;
 use crate::playbooks::followup::settings::{HookTarget, LocalFolder, OutcomeSettings, hook_url};
 use crate::playbooks::followup::{
-	BAZARR_SEARCH, JELLYFIN_IMAGES, JELLYFIN_REFRESH, MERGE_IMPORT, MERGE_RETIRE, OUTCOMES_JOB,
+	BAZARR_SEARCH, JELLYFIN_GUIDE_COVERS, JELLYFIN_IMAGES, JELLYFIN_REFRESH, MERGE_IMPORT,
+	MERGE_RETIRE, OUTCOMES_JOB,
 };
 use crate::settings::Settings;
 
@@ -452,6 +453,123 @@ async fn an_upgrade_that_lost_its_artwork_gets_one_image_refresh_and_keeps_its_t
 	assert_eq!(name, "Example Episode 2");
 	assert!(image.is_string());
 	assert_eq!(refreshes, [format!("/Items/{}/Refresh", item(2))]);
+	stack.finish().await
+}
+
+/// The id of an airing in the guide.
+fn airing(number: u64) -> String {
+	mock_jellyfin::id(9100 + number)
+}
+
+/// The media server of [`jellyfin`] with an airing in its guide, without a picture, for each of
+/// `episodes`.
+fn guide(numbers: &[i64], episodes: &[i64]) -> JellyfinState {
+	let mut state = jellyfin(numbers);
+	for (airs, number) in (1..).zip(episodes) {
+		state.items.push(mock_jellyfin::programme(
+			&airing(airs),
+			"Lantern Bay",
+			1,
+			*number,
+			&format!("Example Episode {number}"),
+		));
+	}
+	state
+}
+
+/// The paths of the pictures the media server was given, in order.
+fn pictures(stack: &Stack) -> Vec<String> {
+	stack
+		.jellyfin
+		.writes()
+		.iter()
+		.filter(|write| write.path.ends_with("/Images/Primary"))
+		.map(|write| write.path.clone())
+		.collect()
+}
+
+#[tokio::test]
+async fn an_airing_without_a_picture_gets_its_episodes_cover_and_gets_it_back_when_lost()
+-> TestResult {
+	let mut media = guide(&[1, 2], &[2, 1]);
+	// The guide's source gave the second airing a picture of its own
+	if let Some(own) = media.items.iter_mut().find(|one| one["Id"] == airing(2)) {
+		own["ImageTags"] = json!({ "Primary": "its own" });
+	}
+	let stack = Stack::start("guide", sonarr(&[1, 2]), media, OutcomeSettings::default()).await?;
+	stack.enable(&[JELLYFIN_GUIDE_COVERS]).await?;
+	let given = format!("/Items/{}/Images/Primary", airing(1));
+
+	stack.pass().await?;
+	stack.pass().await?;
+
+	assert_eq!(pictures(&stack), std::slice::from_ref(&given));
+	assert_eq!(
+		stack.jellyfin.state().given_images,
+		[(airing(1), mock_jellyfin::picture_of(&item(2)))].into()
+	);
+	assert_eq!(stack.proposed(JELLYFIN_GUIDE_COVERS).await?, ["succeeded"]);
+
+	// The guide changed what it says of the airing, and the media server dropped the picture:
+	// it comes back, but not before the wait is over
+	stack.jellyfin.state().drop_primary_image(&airing(1));
+	stack.pass().await?;
+	assert_eq!(pictures(&stack).len(), 1);
+	stack.pass().await?;
+	assert_eq!(pictures(&stack), [given.clone(), given]);
+	stack.finish().await
+}
+
+#[tokio::test]
+async fn a_guide_full_of_bare_airings_is_covered_a_few_a_pass_and_only_once_allowed() -> TestResult
+{
+	let media = guide(&[1, 2], &[1, 2, 1, 2, 1, 2]);
+	let stack = Stack::start(
+		"guide-cap",
+		sonarr(&[1, 2]),
+		media,
+		OutcomeSettings::default(),
+	)
+	.await?;
+
+	// Observing: what it would do is recorded and nothing is sent
+	stack.pass().await?;
+	assert_eq!(
+		stack.proposed(JELLYFIN_GUIDE_COVERS).await?,
+		["shadow", "shadow", "shadow", "shadow"]
+	);
+	assert_eq!(pictures(&stack), Vec::<String>::new());
+
+	// Allowed: the two that wait come first, then the ones it only watched, once their wait is over
+	stack.enable(&[JELLYFIN_GUIDE_COVERS]).await?;
+	stack.pass().await?;
+	assert_eq!(pictures(&stack).len(), 2);
+	stack.pass().await?;
+	stack.pass().await?;
+	assert_eq!(pictures(&stack).len(), 6);
+	stack.finish().await
+}
+
+#[tokio::test]
+async fn an_episode_that_never_had_a_picture_gets_an_image_refresh_without_an_upgrade() -> TestResult
+{
+	let mut media = guide(&[1, 2], &[1]);
+	assert!(media.drop_primary_image(&item(1)));
+	let stack = Stack::start("bare", sonarr(&[1, 2]), media, OutcomeSettings::default()).await?;
+	stack
+		.enable(&[JELLYFIN_IMAGES, JELLYFIN_GUIDE_COVERS])
+		.await?;
+
+	// First the episode gets its cover, and once it has one its airing does
+	stack.pass().await?;
+	assert_eq!(stack.proposed(JELLYFIN_IMAGES).await?, ["succeeded"]);
+	assert_eq!(pictures(&stack), Vec::<String>::new());
+	stack.pass().await?;
+
+	assert_eq!(
+		pictures(&stack),
+		[format!("/Items/{}/Images/Primary", airing(1))]
+	);
 	stack.finish().await
 }
 
