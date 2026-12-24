@@ -32,9 +32,9 @@ use crate::service::Shared;
 /// How long one read or call of a handler may take.
 const CALL: Duration = Duration::from_secs(30);
 
-/// How many times a read-back looks for the artwork a refresh was asked for, and how long it
-/// waits in between: the media server only queues the refresh.
-const LOOKS: u32 = 40;
+/// How long a read-back goes on looking for the artwork a refresh was asked for, and how long it
+/// waits between two looks: the media server only queues the refresh.
+const LOOK_FOR: Duration = Duration::from_secs(20);
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 
 fn deadline() -> Instant {
@@ -296,10 +296,8 @@ impl Handler for ImageRefresh {
 				.and_then(Value::as_str)
 				.map(str::to_owned);
 
-			for look in 0..LOOKS {
-				if look > 0 {
-					tokio::time::sleep(LOOK_EVERY).await;
-				}
+			let until = Instant::now() + LOOK_FOR;
+			loop {
 				let Some(item) = self.item(action).await? else {
 					return Ok(Verified::Missing("The item is gone.".to_owned()));
 				};
@@ -313,11 +311,13 @@ impl Handler for ImageRefresh {
 						"The item has its artwork again.".to_owned(),
 					));
 				}
+				if Instant::now() >= until {
+					return Ok(Verified::Missing(
+						"The item still has no artwork.".to_owned(),
+					));
+				}
+				tokio::time::sleep(LOOK_EVERY).await;
 			}
-
-			Ok(Verified::Missing(
-				"The item still has no artwork.".to_owned(),
-			))
 		})
 	}
 }
