@@ -528,9 +528,7 @@ impl Item {
 	/// Whether it has a primary image: the poster of a movie or a show, the still of an episode.
 	#[must_use]
 	pub fn has_primary_image(&self) -> bool {
-		self.image_tags
-			.iter()
-			.any(|(kind, tag)| kind.eq_ignore_ascii_case("Primary") && !tag.is_empty())
+		has_primary(&self.image_tags)
 	}
 
 	/// Its running time.
@@ -542,6 +540,47 @@ impl Item {
 			.checked_mul(NANOSECONDS_PER_TICK)
 			.map(Duration::from_nanos)
 	}
+}
+
+/// One airing of a programme in the live TV guide. `BaseItemDto` in the source, as far as it says
+/// which episode is on and whether the guide has a picture of it.
+///
+/// Its [`Programme::name`] is the show's name, and its numbers are the guide's: a guide that gives
+/// none leaves them out.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Programme {
+	/// Jellyfin's id of the airing: 32 hex digits. The same episode at another time has another.
+	pub id: String,
+	/// The name of the show, or of the film.
+	#[serde(default)]
+	pub name: Option<String>,
+	/// The episode's title.
+	#[serde(default)]
+	pub episode_title: Option<String>,
+	/// The number of the episode in its season.
+	#[serde(default)]
+	pub index_number: Option<i64>,
+	/// The season's number.
+	#[serde(default)]
+	pub parent_index_number: Option<i64>,
+	/// The tag of each image it has, by the image's type. `ImageTags` in the API.
+	#[serde(default, deserialize_with = "present")]
+	pub image_tags: BTreeMap<String, String>,
+}
+
+impl Programme {
+	/// Whether the guide has a picture of it.
+	#[must_use]
+	pub fn has_primary_image(&self) -> bool {
+		has_primary(&self.image_tags)
+	}
+}
+
+/// Whether `tags`, an item's `ImageTags`, name a primary image.
+fn has_primary(tags: &BTreeMap<String, String>) -> bool {
+	tags.iter()
+		.any(|(kind, tag)| kind.eq_ignore_ascii_case("Primary") && !tag.is_empty())
 }
 
 /// Reads a map of names to texts and drops the entries without a text. Jellyfin leaves a null
@@ -560,11 +599,11 @@ fn present<'de, D: Deserializer<'de>>(
 
 /// One page of items. `QueryResult` in the source.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub(super) struct ItemsPage {
+#[serde(rename_all = "PascalCase", bound(deserialize = "T: Deserialize<'de>"))]
+pub(super) struct ItemsPage<T = Item> {
 	/// `None` when the server sends no count. That is not a library of nothing.
 	#[serde(default)]
 	pub total_record_count: Option<u64>,
 	#[serde(default, deserialize_with = "or_default")]
-	pub items: Vec<Item>,
+	pub items: Vec<T>,
 }

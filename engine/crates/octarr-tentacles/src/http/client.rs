@@ -323,6 +323,7 @@ pub struct Request {
 	form: Vec<(String, String)>,
 	files: Vec<FilePart>,
 	json: Option<Vec<u8>>,
+	raw: Option<(String, Vec<u8>)>,
 	accepted: Vec<StatusCode>,
 	kept: Vec<&'static str>,
 }
@@ -377,6 +378,7 @@ impl Request {
 			form: Vec::new(),
 			files: Vec::new(),
 			json: None,
+			raw: None,
 			accepted: Vec::new(),
 			kept: Vec::new(),
 		}
@@ -448,6 +450,14 @@ impl Request {
 		self
 	}
 
+	/// Sets a body that is sent as it is, under `content_type`, for an app that takes a file as
+	/// the whole body. It replaces any form field, and a JSON body replaces it.
+	#[must_use]
+	pub(crate) fn raw(mut self, content_type: impl Into<String>, body: Vec<u8>) -> Self {
+		self.raw = Some((content_type.into(), body));
+		self
+	}
+
 	/// Whether the request reads, writes or notifies.
 	#[must_use]
 	pub const fn class(&self) -> Class {
@@ -492,6 +502,7 @@ impl fmt::Debug for Request {
 			.field("form", &names(&self.form))
 			.field("files", &self.files.len())
 			.field("json", &self.json.is_some())
+			.field("raw", &self.raw.is_some())
 			.field("accepted", &self.accepted)
 			.field("kept", &self.kept)
 			.finish()
@@ -736,6 +747,8 @@ impl Client {
 			builder = builder
 				.header("content-type", "application/json")
 				.body(json);
+		} else if let Some((content_type, body)) = request.raw {
+			builder = builder.header("content-type", content_type).body(body);
 		} else if !request.files.is_empty() {
 			let mut form = multipart::Form::new();
 

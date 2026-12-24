@@ -36,6 +36,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   unmonitored seasons included. The same answers are under `/api/v1/healer/incidents`,
   `/api/v1/healer/explain` and `/api/v1/healer/completeness` for a token with `read`, and the
   `ask-octarr-first` skill tells an agent to ask there before it touches an app.
+- Healer gives episodes and movies their covers in Jellyfin. A programme in the live TV guide
+  without a picture gets the cover of its episode in the library, matched by show, season, episode
+  and title, and an episode or movie without a cover has its images fetched again. The playbooks,
+  `jellyfin-guide-covers` and `jellyfin-images`, only observe until an admin sets them to auto on
+  the Ledger page.
 - A strict Content-Security-Policy on every page: scripts and styles only from octarr itself, or
   inline with a nonce made for that page, and no frames, plugins or other origins. Responses also
   carry `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy` and a `Permissions-Policy`

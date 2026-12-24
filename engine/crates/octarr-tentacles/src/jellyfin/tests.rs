@@ -23,8 +23,15 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// The API key of every mock. The redaction test searches for it.
 const KEY: &str = "j3llyf1n-key-41c8e02d9a5b";
 
-/// Every read the tentacle has, by name.
-const READS: [&str; 5] = ["system_info", "virtual_folders", "users", "items", "item"];
+/// Every read the tentacle has that answers with JSON, by name. A picture is the other one.
+const READS: [&str; 6] = [
+	"system_info",
+	"virtual_folders",
+	"users",
+	"items",
+	"item",
+	"programmes",
+];
 
 /// The query every read of items starts with.
 const ITEMS_QUERY: &str = "fields=Path%2CProviderIds%2CMediaStreams%2CDateCreated%2CParentId&enableUserData=false&enableImages=true&enableImageTypes=Primary&imageTypeLimit=1";
@@ -104,6 +111,7 @@ impl Rig {
 				.await
 				.map(drop),
 			"item" => jellyfin.item(&mock::id(101), deadline).await.map(drop),
+			"programmes" => jellyfin.programmes(deadline).await.map(drop),
 			_ => Err(Error::Invalid("no such read")),
 		}
 	}
@@ -664,6 +672,7 @@ async fn every_read_sends_the_key_and_none_writes() -> TestResult {
 			"/Users",
 			"/Items",
 			"/Items",
+			"/LiveTv/Programs",
 		]
 	);
 	assert!(
@@ -922,7 +931,7 @@ async fn an_injected_401_is_auth_on_every_read() -> TestResult {
 
 	let classes = rig.classes(Duration::from_secs(30)).await?;
 
-	assert_eq!(classes, [Some(ErrorClass::Auth); 5]);
+	assert_eq!(classes, [Some(ErrorClass::Auth); READS.len()]);
 	Ok(())
 }
 
@@ -934,7 +943,7 @@ async fn an_injected_5xx_is_status_on_every_read() -> TestResult {
 	let classes = rig.classes(Duration::from_secs(30)).await?;
 	let one = rig.read("items", far()).await;
 
-	assert_eq!(classes, [Some(ErrorClass::Status); 5]);
+	assert_eq!(classes, [Some(ErrorClass::Status); READS.len()]);
 	assert!(matches!(one, Err(Error::Status { code: 503, .. })));
 	Ok(())
 }
@@ -946,7 +955,7 @@ async fn an_injected_reset_is_reset_on_every_read() -> TestResult {
 
 	let classes = rig.classes(Duration::from_secs(30)).await?;
 
-	assert_eq!(classes, [Some(ErrorClass::Reset); 5]);
+	assert_eq!(classes, [Some(ErrorClass::Reset); READS.len()]);
 	Ok(())
 }
 
@@ -957,7 +966,7 @@ async fn injected_malformed_json_is_decode_on_every_read() -> TestResult {
 
 	let classes = rig.classes(Duration::from_secs(30)).await?;
 
-	assert_eq!(classes, [Some(ErrorClass::Decode); 5]);
+	assert_eq!(classes, [Some(ErrorClass::Decode); READS.len()]);
 	Ok(())
 }
 
@@ -969,8 +978,8 @@ async fn an_injected_timeout_is_timeout_on_every_read_at_the_deadline() -> TestR
 
 	let classes = rig.classes(Duration::from_secs(5)).await?;
 
-	assert_eq!(classes, [Some(ErrorClass::Timeout); 5]);
-	assert_eq!(started.elapsed(), Duration::from_secs(25));
+	assert_eq!(classes, [Some(ErrorClass::Timeout); READS.len()]);
+	assert_eq!(started.elapsed(), Duration::from_secs(30));
 	Ok(())
 }
 
@@ -982,7 +991,7 @@ async fn an_injected_slow_body_is_cut_off_at_the_deadline() -> TestResult {
 
 	let classes = rig.classes(Duration::from_secs(5)).await?;
 
-	assert_eq!(classes, [Some(ErrorClass::Timeout); 5]);
+	assert_eq!(classes, [Some(ErrorClass::Timeout); READS.len()]);
 	Ok(())
 }
 
@@ -995,7 +1004,7 @@ async fn an_injected_slow_body_that_arrives_in_time_is_read_whole() -> TestResul
 	let classes = rig.classes(Duration::from_secs(30)).await?;
 	let library = jellyfin.items(&shows(), &SHOW_KINDS, far()).await?;
 
-	assert_eq!(classes, [None; 5]);
+	assert_eq!(classes, [None; READS.len()]);
 	assert_eq!(library.items().len(), 5);
 	Ok(())
 }
@@ -1016,7 +1025,7 @@ async fn an_injected_unknown_enum_value_reads_as_unknown() -> TestResult {
 		.await?
 		.ok_or("no episode")?;
 
-	assert_eq!(classes, [None; 5]);
+	assert_eq!(classes, [None; READS.len()]);
 	assert_eq!(
 		folders[0].collection_type,
 		CollectionType::Unknown(future.clone())
@@ -1343,6 +1352,9 @@ async fn no_error_or_debug_output_holds_the_key() -> TestResult {
 		state.virtual_folders[0]["RefreshProgress"] = json!(KEY);
 		state.users[0]["Policy"]["IsAdministrator"] = json!(KEY);
 		state.items[1]["RunTimeTicks"] = json!(KEY);
+		let mut programme = mock::programme(&mock::id(951), "Example Show", 1, 1, "A Title");
+		programme["IndexNumber"] = json!(KEY);
+		state.items.push(programme);
 	}
 
 	for name in READS {
@@ -1857,5 +1869,159 @@ async fn a_refresh_of_an_item_jellyfin_does_not_have_is_its_404() -> TestResult 
 		"{result:?}"
 	);
 	assert_eq!(rig.mock.writes().len(), 1);
+	Ok(())
+}
+
+fn image_permit(instance: &str, id: &str) -> WritePermit {
+	WritePermit::for_tests_of(
+		operation::SET_PRIMARY_IMAGE,
+		instance,
+		Target::new(ITEM_TARGET, id),
+		1,
+	)
+}
+
+/// The example with an airing of the show's second episode, without a picture, in its guide.
+fn airing(rig: &Rig) -> String {
+	let id = mock::id(951);
+	let programme = mock::programme(&id, "Example Show", 1, 2, "Example Episode 2");
+	rig.mock.state().items.push(programme);
+	id
+}
+
+#[tokio::test]
+async fn the_guide_is_what_has_not_ended_soonest_first() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(pages_of(1, 1, 10))?;
+	let first = airing(&rig);
+	let second = mock::id(952);
+	let film = json!({ "Id": second, "Name": "A Film", "Type": "Program" });
+	rig.mock.state().items.push(film);
+
+	let guide = jellyfin.programmes(far()).await?;
+
+	assert_eq!(
+		guide.iter().map(|one| one.id.clone()).collect::<Vec<_>>(),
+		[first, second]
+	);
+	assert_eq!(guide[0].name.as_deref(), Some("Example Show"));
+	assert_eq!(guide[0].episode_title.as_deref(), Some("Example Episode 2"));
+	assert_eq!(
+		(guide[0].parent_index_number, guide[0].index_number),
+		(Some(1), Some(2))
+	);
+	assert!(!guide[0].has_primary_image());
+	assert_eq!(guide[1].index_number, None);
+	assert_eq!(
+		rig.mock
+			.requests()
+			.iter()
+			.map(|request| request.query.clone())
+			.collect::<Vec<_>>(),
+		[0, 1].map(|start| format!(
+			"enableUserData=false&enableImages=true&enableImageTypes=Primary&imageTypeLimit=1\
+			 &hasAired=false&sortBy=StartDate&sortOrder=Ascending&enableTotalRecordCount=true\
+			 &startIndex={start}&limit=1"
+		))
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_picture_read_from_one_item_is_given_to_another_in_base64() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	let (episode, programme) = (mock::id(222), airing(&rig));
+
+	let picture = jellyfin.primary_image(&episode, far()).await?;
+	jellyfin
+		.set_primary_image(
+			&image_permit("main", &programme),
+			&programme,
+			&picture,
+			far(),
+		)
+		.await?;
+	let given = jellyfin.primary_image(&programme, far()).await?;
+
+	assert_eq!(picture.content_type, "image/jpeg");
+	assert_eq!(picture.bytes, mock::picture_of(&episode));
+	assert_eq!(given, picture);
+	let writes = rig.mock.writes();
+	assert_eq!(writes.len(), 1);
+	assert_eq!(writes[0].path, format!("/Items/{programme}/Images/Primary"));
+	assert_eq!(writes[0].body, BASE64.encode(&picture.bytes).into_bytes());
+	assert!(
+		jellyfin
+			.item(&programme, far())
+			.await?
+			.is_some_and(|item| item.has_primary_image())
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn an_item_without_a_picture_has_none_to_read() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	let programme = airing(&rig);
+
+	let missing = jellyfin.primary_image(&programme, far()).await;
+
+	assert!(matches!(missing, Err(Error::Status { code: 404, .. })));
+	Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_a_picture_is_never_passed_on_as_one() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	let mut classes = Vec::new();
+
+	for fault in [Fault::MalformedJson, Fault::ServerError(503), Fault::Reset] {
+		rig.mock.clear_faults();
+		rig.mock.inject("*", fault);
+		let read = jellyfin.primary_image(&mock::id(221), far()).await;
+		classes.push(read.err().map(|error| error.class()));
+	}
+
+	assert_eq!(
+		classes,
+		[ErrorClass::Decode, ErrorClass::Status, ErrorClass::Reset].map(Some)
+	);
+	Ok(())
+}
+
+#[tokio::test]
+async fn a_picture_under_a_permit_for_something_else_is_not_sent() -> TestResult {
+	let rig = Rig::start().await?;
+	let jellyfin = rig.jellyfin(no_cache())?;
+	let id = mock::id(101);
+	let picture = Image {
+		content_type: "image/png".to_owned(),
+		bytes: vec![1, 2, 3],
+	};
+
+	for (permit, why) in [
+		(
+			item_permit("main", &id),
+			"the write permit is for another operation",
+		),
+		(
+			image_permit("another", &id),
+			"the write permit is for another app",
+		),
+		(
+			image_permit("main", &mock::id(102)),
+			"the write permit is for another target",
+		),
+	] {
+		let refused = jellyfin
+			.set_primary_image(&permit, &id, &picture, far())
+			.await;
+		assert_eq!(refused, Err(Error::Invalid(why)));
+	}
+
+	assert_eq!(rig.mock.requests(), []);
 	Ok(())
 }
