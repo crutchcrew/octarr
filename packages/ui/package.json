@@ -26,7 +26,7 @@
 		"@astrojs/check": "^0.9.12",
 		"@happy-dom/global-registrator": "^21.0.4",
 		"@tailwindcss/vite": "^4.3.5",
-		"astro": "^7.5.0",
+		"astro": "^7.5.2",
 		"astrobook": "https://github.com/crutchcrew/astrobook/releases/download/v0.14.0-crutchcrew.3/astrobook-0.14.0-crutchcrew.3.tgz",
 		"tailwindcss": "^4.3.5",
 		"typescript": "^6.0.3"
