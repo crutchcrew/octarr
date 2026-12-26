@@ -22,7 +22,7 @@
 		"@octarr/downloads": "workspace:*",
 		"@octarr/healer": "workspace:*",
 		"@octarr/ui": "workspace:*",
-		"@playwright/test": "^1.66.0",
+		"@playwright/test": "^1.66.1",
 		"@simplewebauthn/browser": "^14.2.0",
 		"@tailwindcss/vite": "^4.3.5",
 		"astro": "^7.5.0",
