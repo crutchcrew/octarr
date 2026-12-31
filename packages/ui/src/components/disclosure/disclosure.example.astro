@@ -1,0 +1,29 @@
+---
+import Disclosure from './disclosure.astro'
+---
+
+<div class="flex w-full max-w-md flex-col gap-3 text-sm">
+	<Disclosure
+		id="disclosure-season-2"
+		open
+		class="rounded-xl border border-border bg-surface"
+		summaryClass="justify-between px-4 py-3 hover:bg-hover"
+	>
+		<span slot="summary" class="font-medium">
+			Season 2
+		</span>
+		<p class="border-t border-border px-4 py-3 text-muted-foreground">Ten episodes, all here.</p>
+	</Disclosure>
+	<Disclosure
+		id="disclosure-season-1"
+		class="rounded-xl border border-border bg-surface"
+		summaryClass="justify-between px-4 py-3 hover:bg-hover"
+	>
+		<span slot="summary" class="font-medium">
+			Season 1
+		</span>
+		<p class="border-t border-border px-4 py-3 text-muted-foreground">
+			Eight episodes, one missing.
+		</p>
+	</Disclosure>
+</div>

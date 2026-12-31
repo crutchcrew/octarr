@@ -1,0 +1,33 @@
+---
+import ChevronDown from '@lucide/astro/icons/chevron-down'
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+interface Props extends HTMLAttributes<'details'> {
+	/* A live region keeps what the reader opened by this id. */
+	id: string
+	/* Classes of the line that opens and closes it. */
+	summaryClass?: string
+}
+
+const { id, summaryClass, class: className, ...props } = Astro.props
+
+// Native details: it opens, and find-in-page reaches into it, before any script loads
+---
+
+<details data-slot="disclosure" {id} class={className} {...props}>
+	<summary
+		class={cx(
+			'flex cursor-default list-none items-center gap-3 rounded-md select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden',
+			summaryClass,
+		)}
+	>
+		<slot name="summary" />
+		<ChevronDown
+			class="size-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none [[open]>summary>&]:rotate-180"
+			aria-hidden="true"
+		/>
+	</summary>
+	<slot />
+</details>

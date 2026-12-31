@@ -1,0 +1,17 @@
+---
+import ShelfItem from './shelf-item.astro'
+import Shelf from './shelf.astro'
+
+const items = ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight']
+---
+
+<Shelf aria-label="Numbers" class="w-full max-w-xl text-sm">
+	{items.map((item, index) => (
+		<ShelfItem id={`shelf-${item}`} group="shelf-example" name={item} href={`#${item}`}>
+			<span slot="face" class="grid aspect-square place-items-center rounded-lg bg-muted">
+				{index + 1}
+			</span>
+			<p class="text-muted-foreground">More about {item}.</p>
+		</ShelfItem>
+	))}
+</Shelf>

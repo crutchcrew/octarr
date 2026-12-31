@@ -440,3 +440,14 @@ pub fn download_client_config() -> Value {
 pub fn indexer_config() -> Value {
 	json!({ "id": 1, "minimumAge": 0, "retention": 0, "maximumSize": 0, "rssSyncInterval": 60 })
 }
+
+/// A valid one-pixel PNG so image consumers can decode the mock's answer.
+pub(crate) fn poster() -> Response {
+	use base64::Engine as _;
+	let png = base64::engine::general_purpose::STANDARD
+		.decode(
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==",
+		)
+		.unwrap_or_default();
+	([("content-type", "image/png")], png).into_response()
+}

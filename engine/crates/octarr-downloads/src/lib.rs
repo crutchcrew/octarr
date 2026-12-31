@@ -15,3 +15,6 @@ mod service;
 mod torrent;
 
 pub use self::service::{Downloads, DownloadsStatus, ID, KINDS};
+
+/// Live transfers used by the content library.
+pub mod active;

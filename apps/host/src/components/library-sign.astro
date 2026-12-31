@@ -1,0 +1,26 @@
+---
+import type { ContentFilter } from '@octarr/core/api/healer-content'
+import { formatPercent } from '@octarr/core/lib/format'
+import { StatusIcon } from '@octarr/ui/status-icon'
+import type { HTMLAttributes } from 'astro/types'
+
+import { STATUSES } from '#/lib/library'
+
+interface Props extends HTMLAttributes<'span'> {
+	status: ContentFilter
+	/* How far along it is, from 0 to 1. */
+	progress?: number
+	/* Whether words beside it say the same, so it needs none of its own. */
+	silent?: boolean
+}
+
+const { status, progress, silent = false, ...props } = Astro.props
+
+const { label, glyph, tone } = STATUSES[status]
+
+const words = progress === undefined ? label : `${label}, ${formatPercent(progress)}`
+
+// The one way a status is drawn, on a poster, in a filter and beside an episode
+---
+
+<StatusIcon {glyph} {tone} {progress} label={silent ? undefined : words} {...props} />

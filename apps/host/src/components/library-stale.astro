@@ -1,0 +1,19 @@
+---
+import { Alert } from '@octarr/ui/alert'
+
+interface Props {
+	/* Whether titles are behind, not only their downloads. */
+	library: boolean
+}
+
+const { library } = Astro.props
+---
+
+<Alert variant="warning" title="Some of this may be out of date" data-library-stale>
+	{library
+		? 'A Sonarr or Radarr did not answer the last read, so its titles are as they were before.'
+		: 'A queue or a download client did not answer the last read, so downloads are as they were before.'}{' '}
+	<a href="/apps" class="underline underline-offset-4">
+		See which app
+	</a>
+</Alert>

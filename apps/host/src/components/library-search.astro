@@ -1,0 +1,29 @@
+---
+import { Input } from '@octarr/ui/input'
+
+interface Props {
+	/* The library's query, as the page's address has it. */
+	query: URLSearchParams
+}
+
+const { query } = Astro.props
+
+// A plain form that asks for the page again on Enter: it works with scripts off
+---
+
+<form method="get" action="/" role="search" aria-label="Search the library">
+	{['tab', 'status'].map((key) => {
+		const value = query.get(key)
+
+		return value !== null && <input type="hidden" name={key} {value} />
+	})}
+	<Input
+		name="q"
+		type="search"
+		value={query.get('q') ?? ''}
+		maxlength={200}
+		placeholder="Find a title"
+		aria-label="Title"
+		enterkeyhint="search"
+	/>
+</form>

@@ -78,24 +78,7 @@ pub const PATH_TARGET: &str = "jellyfin_path";
 /// [`Jellyfin::set_primary_image`]: its id in 32 hex digits, lower case, without hyphens.
 pub const ITEM_TARGET: &str = "jellyfin_item";
 
-/// A picture as Jellyfin serves it.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Image {
-	/// What it is, such as `image/jpeg`.
-	pub content_type: String,
-	/// The file.
-	pub bytes: Vec<u8>,
-}
-
-/// Prints the type and the size, not the file.
-impl std::fmt::Debug for Image {
-	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		f.debug_struct("Image")
-			.field("content_type", &self.content_type)
-			.field("length", &self.bytes.len())
-			.finish()
-	}
-}
+pub use crate::http::Image;
 
 /// How much of one kind of an item's data a refresh reads again. `MetadataRefreshMode` in the
 /// source, which uses the same words for images.
@@ -401,20 +384,7 @@ impl Jellyfin {
 
 		self.base
 			.client()
-			.run(request, deadline, |response| {
-				let content_type = response
-					.header("content-type")
-					.filter(|kind| kind.starts_with("image/"))
-					.map(str::to_owned);
-
-				match content_type {
-					Some(content_type) if !response.body.is_empty() => Ok(Image {
-						content_type,
-						bytes: response.body,
-					}),
-					_ => Err(Error::Decode("the answer is not a picture".to_owned())),
-				}
-			})
+			.run(request, deadline, Image::from_response)
 			.await
 	}
 

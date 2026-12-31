@@ -1,5 +1,5 @@
-//! The engine as a whole and the download clients: nothing asks them anything while no Downloads
-//! page is open, Home and the health job included.
+//! The engine as a whole and the download clients: nothing asks them anything while no page that
+//! shows downloads is open, the Home summary and the health job included.
 
 use std::collections::BTreeSet;
 use std::error::Error;

@@ -1,0 +1,20 @@
+---
+interface Props {
+	lines: string[]
+	/* Whether something is wrong, and it is not only a wait. */
+	issue: boolean
+}
+
+const { lines, issue } = Astro.props
+---
+
+{lines.length > 0 && (
+	<ul
+		class:list={['flex flex-col gap-1', issue ? 'text-destructive' : 'text-muted-foreground']}
+		data-problems
+	>
+		{lines.map((line) => (
+			<li class="wrap-anywhere">{line}</li>
+		))}
+	</ul>
+)}

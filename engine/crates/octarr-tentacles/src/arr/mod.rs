@@ -365,3 +365,20 @@ pub(crate) mod raw {
 		client.send(request, deadline).await.map(drop)
 	}
 }
+
+/// Reads a poster without caching or accepting active image formats from the app.
+pub(crate) async fn poster(
+	client: &Client,
+	id: i64,
+	deadline: crate::Instant,
+) -> Result<crate::http::Image, Error> {
+	if id <= 0 {
+		return Err(Error::Invalid("a poster needs a positive id"));
+	}
+	let request = Request::get(format!("/api/v3/mediacover/{id}/poster-500.jpg"))
+		.keep_header("content-type")
+		.aside();
+	client
+		.run(request, deadline, crate::http::Image::from_response)
+		.await
+}

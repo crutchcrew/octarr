@@ -1,0 +1,81 @@
+---
+import type { ContentFilter } from '@octarr/core/api/healer-content'
+import type { ContentDetail } from '@octarr/core/api/healer-content-detail'
+import { Disclosure } from '@octarr/ui/disclosure'
+
+import { flowOf, type LiveTransfers, ringOf } from '#/lib/flow'
+import { episodeFilters, seasonName, seasonViews, unsaid, titleHref } from '#/lib/library'
+
+import LibraryFilters from './library-filters.astro'
+import LibraryItem from './library-item.astro'
+import LibrarySign from './library-sign.astro'
+
+interface Props {
+	detail: ContentDetail
+	/* What the episodes are narrowed to. */
+	filter: ContentFilter | null
+	live: LiveTransfers
+}
+
+const { detail, filter, live } = Astro.props
+
+const { title, seasons } = detail
+
+const views = seasonViews(seasons, filter)
+---
+
+<section aria-label="Episodes" class="flex flex-col gap-3">
+	<LibraryFilters
+		filters={episodeFilters(seasons)}
+		current={filter}
+		href={(status) => titleHref(title, status)}
+	/>
+	{views.length === 0 && (
+		<p class="text-sm text-muted-foreground" data-no-episodes>
+			{filter === null ? 'Sonarr lists no episodes yet.' : 'No episode has this status now.'}
+		</p>
+	)}
+	{views.map(({ season, episodes, open }) => (
+		<Disclosure
+			id={`season-${season.number}`}
+			{open}
+			class="rounded-xl border border-border bg-surface"
+			summaryClass="rounded-xl px-4 py-3 hover:bg-hover"
+			data-season={season.number}
+			data-status={season.status}
+		>
+			<Fragment slot="summary">
+				<LibrarySign status={season.status} />
+				<h2 class="flex-1 font-medium">{seasonName(season.number)}</h2>
+				<span class="text-sm text-muted-foreground tabular-nums">
+					{season.present} of {season.aired}
+				</span>
+			</Fragment>
+			<ol class="border-t border-border py-1">
+				{episodes.map((episode) => (
+					<li data-episode={episode.id} data-status={episode.status}>
+						<Disclosure
+							id={`episode-${episode.id}`}
+							summaryClass="px-4 py-2 text-sm hover:bg-hover"
+						>
+							<Fragment slot="summary">
+								<LibrarySign
+									status={episode.status}
+									progress={ringOf(episode.status, flowOf(episode.downloads, live))}
+								/>
+								<span class="w-5 shrink-0 text-end text-muted-foreground tabular-nums">
+									{episode.number}
+								</span>
+								<span class="min-w-0 flex-1 truncate">{episode.title ?? 'No title yet'}</span>
+								{unsaid(episode) && <LibrarySign status="issues" />}
+							</Fragment>
+							<div class="ps-21 pe-4 pt-1 pb-4">
+								<LibraryItem {title} item={episode} {live} />
+							</div>
+						</Disclosure>
+					</li>
+				))}
+			</ol>
+		</Disclosure>
+	))}
+</section>

@@ -378,6 +378,7 @@ async fn read_sonarr(
 
 	for one in series.iter() {
 		app.series.push(SeriesRecord {
+			series_type: series_type(&one.series_type),
 			id: one.id,
 			airing: match one.status {
 				sonarr::SeriesStatus::Ended => "ended",
@@ -1042,6 +1043,15 @@ fn transfer(transfer: &octarr_tentacles::download::Transfer) -> TransferRecord {
 		added_at: ms(transfer.added),
 		completed_at: ms(transfer.completed),
 		queue_position: transfer.queue_position,
+	}
+}
+
+fn series_type(kind: &sonarr::SeriesType) -> &'static str {
+	match kind {
+		sonarr::SeriesType::Anime => "anime",
+		sonarr::SeriesType::Daily => "daily",
+		sonarr::SeriesType::Standard => "standard",
+		sonarr::SeriesType::Unknown(_) => "unknown",
 	}
 }
 

@@ -69,6 +69,7 @@ pub(crate) const MIGRATIONS: MigrationSet = MigrationSet::new(
 		octarr_core::migration!("migrations/0006_outcomes.sql"),
 		octarr_core::migration!("migrations/0007_incident_ids.sql"),
 		octarr_core::migration!("migrations/0008_library_status.sql"),
+		octarr_core::migration!("migrations/0009_series_type.sql"),
 	],
 );
 
@@ -563,6 +564,7 @@ impl Service for Healer {
 		let import = crate::playbooks::imports::live::mount(context, &self.shared.settings)?;
 		let router = crate::web::routes(context, &self.shared)
 			.merge(crate::explain::routes(context))
+			.merge(crate::content::routes(context))
 			.merge(crate::reconcile::web::routes(context, &self.shared.runtime))
 			.merge(followup::web::routes(context))
 			.merge(import.router);

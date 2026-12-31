@@ -1,0 +1,79 @@
+---
+import type { ContentTitle } from '@octarr/core/api/healer-content'
+import type { ContentItem } from '@octarr/core/api/healer-content-detail'
+import { formatBytes } from '@octarr/core/lib/format'
+import { Time } from '@octarr/ui/time'
+
+import type { LiveTransfers } from '#/lib/flow'
+import { explainHref, problems, STATUSES } from '#/lib/library'
+
+import LibraryDownloads from './library-downloads.astro'
+import LibraryProblems from './library-problems.astro'
+
+interface Props {
+	title: ContentTitle
+	/* The movie, or one episode. */
+	item: ContentItem
+	live: LiveTransfers
+}
+
+const { title, item, live } = Astro.props
+
+const { file } = item
+
+const facts = [
+	file?.quality,
+	file?.resolution,
+	file?.videoCodec,
+	file !== null && file.size > 0 ? formatBytes(file.size) : null,
+	file?.cutoffUnmet ? 'upgrade wanted' : null,
+	item.overdue ? 'overdue' : null,
+].filter((fact) => fact !== null && fact !== undefined && fact !== '')
+
+const [transfer] = item.downloads.flatMap(({ reference }) => reference ?? [])
+
+const links = [
+	...(transfer === undefined
+		? []
+		: [
+				{
+					label: 'Open the download',
+					href: `/downloads?${new URLSearchParams({ reference: transfer })}`,
+				},
+			]),
+	...(item.incidentId === null
+		? []
+		: [{ label: 'Open the incident', href: `/healer/incidents/${item.incidentId}` }]),
+	...(item.issue || item.status === 'missing'
+		? [{ label: 'See why', href: explainHref(title, item) }]
+		: []),
+]
+---
+
+<div class="flex min-w-0 flex-col gap-2 text-sm">
+	<p class="text-muted-foreground">
+		<span class="text-foreground" data-item-status>
+			{STATUSES[item.status].label}
+		</span>
+		{facts.map((fact) => `, ${fact}`)}
+		{item.airDate !== null && (
+			<>
+				{item.status === 'upcoming'
+					? ', out '
+					: `, ${title.kind === 'movie' ? 'released' : 'aired'} `}
+				<Time datetime={item.airDate} />
+			</>
+		)}
+	</p>
+	<LibraryDownloads downloads={item.downloads} {live} />
+	<LibraryProblems lines={problems(item)} issue={item.issue} />
+	{links.length > 0 && (
+		<p class="flex flex-wrap gap-x-4 gap-y-1">
+			{links.map((link) => (
+				<a href={link.href} class="font-medium text-accent hover:underline">
+					{link.label}
+				</a>
+			))}
+		</p>
+	)}
+</div>

@@ -48,18 +48,13 @@ test.describe('services', () => {
 		await expect(page.locator('[data-service="healer"]')).toContainText(
 			/Watching \d+ series and \d+ movies/u,
 		)
-		// No Downloads page is open, so Downloads itself asks no client. Healer's reconcile pass
-		// reads qBittorrent on its own schedule after the startup floor, so Home shows either
-		// 2 of 2 (with qBittorrent still idle) or 3 of 3 once that pass has run.
-		await expect(page.locator('[data-service="downloads"]')).toContainText('Not asked yet')
-		await expect(page.locator('[data-apps]')).toContainText(/(?:2 of 2|3 of 3) apps answer\./u)
-
-		if (await page.locator('[data-apps-idle]').isVisible()) {
-			await expect(page.locator('[data-apps]')).toContainText('2 of 2 apps answer.')
-			await expect(page.locator('[data-apps-idle]')).toContainText('qbittorrent')
-		} else {
-			await expect(page.locator('[data-apps]')).toContainText('3 of 3 apps answer.')
-		}
+		// The library on Home shows how far each download is, so the client is asked while Home is
+		// open, and the page hears of its answer
+		await expect(page.locator('[data-service="downloads"]')).toContainText(/\d+ transfers/u, {
+			timeout: 30_000,
+		})
+		await expect(page.locator('[data-apps]')).toContainText('3 of 3 apps answer.')
+		await expect(page.locator('[data-home-summary]')).toBeVisible()
 	})
 
 	test('Apps shows each app’s health and none of their keys', async ({ page }) => {
@@ -106,7 +101,7 @@ test.describe('services', () => {
 
 		await page.goto('/')
 
-		await expect(page.locator('[data-service="downloads"]')).toContainText('Not asked yet')
+		await expect(page.locator('[data-service="downloads"]')).toContainText(/\d+ transfers/u)
 	})
 
 	test('Home and Apps are whole with scripts off', async ({ browser }) => {

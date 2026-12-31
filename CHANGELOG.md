@@ -7,6 +7,13 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Home is your library: every movie and show Sonarr and Radarr manage, in tabs for movies, TV shows
+  and anime, each a poster with one sign for its status, from available and downloading to import
+  blocked and missing. A card lifts under the pointer, or at a tap, and unfolds to say more: how
+  far its downloads are, their speed and the time left, and what went wrong. Any status narrows the
+  list, and the warning sign lists everything that needs a look. A show leads on to its seasons and
+  episodes, each with its own status, download, file and problems. The same answers are under
+  `/api/v1/healer/content` for a token with `read`.
 - Accounts: the first visit creates the admin account with a setup code, and after that you sign in
   with a username and password, or with a passkey you added in your account settings.
 - An event stream at `/api/v1/events` that tells signed-in pages what changed, so they can draw

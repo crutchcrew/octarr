@@ -1,0 +1,65 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+interface Props extends HTMLAttributes<'li'> {
+	/* A live region keeps the item the reader opened by this id. */
+	id: string
+	/* Items that share a group open one at a time. */
+	group: string
+	/* What it is called: cut to a line on the shelf, and whole once it is lifted. */
+	name: string
+	/* Where a click on the item leads: a pointer that hovers has seen what it holds by then. */
+	href: string
+}
+
+const { id, group, name, href, class: className, ...props } = Astro.props
+
+// The item lifts off the shelf and unfolds under itself, over what is below it, so nothing on the
+// shelf moves. A pointer does it by hovering. A tap or a key opens the details, which works before
+// any script loads.
+//
+// Its surface is two boxes, behind the face and under it, because the shelf is laid out by the face
+// alone. The shadow is a filter on both, so that they look like one. The name is there twice: the
+// one in the panel lies right over the one on the face, and has room for all of it
+---
+
+<li
+	data-slot="shelf-item"
+	class={cx(
+		'relative z-0 min-w-0 transition-[translate,filter,z-index] duration-200 ease-out hover:z-20 motion-reduce:transition-none lifted:-translate-y-1 lifted:drop-shadow-lifted lifted:delay-75 not-hover:lifted:z-10',
+		className,
+	)}
+	{...props}
+>
+	<div class="invisible absolute -inset-x-3 -top-3 bottom-0 rounded-t-xl border border-b-0 border-border bg-surface-raised opacity-0 transition-[opacity,visibility] duration-200 motion-reduce:transition-none lifted:visible lifted:opacity-100 lifted:delay-75"></div>
+	<details
+		{id}
+		name={group}
+		class="details-content:invisible details-content:absolute details-content:-inset-x-3 details-content:top-[calc(100%-1.25rem)] details-content:z-2 details-content:grid details-content:grid-rows-[0fr] details-content:overflow-hidden details-content:rounded-b-xl details-content:border details-content:border-t-0 details-content:border-border details-content:bg-surface-raised details-content:opacity-0 details-content:transition-[grid-template-rows,opacity,visibility] details-content:duration-200 details-content:ease-out details-content:[content-visibility:visible] motion-reduce:details-content:transition-none lifted:details-content:visible lifted:details-content:grid-rows-[1fr] lifted:details-content:opacity-100 lifted:details-content:delay-75"
+	>
+		<summary class="group/face relative flex cursor-pointer list-none flex-col gap-1.5 outline-none select-none [&::-webkit-details-marker]:hidden">
+			<span class="block rounded-lg outline-offset-2 outline-ring group-focus-visible/face:outline-2">
+				<slot name="face" />
+			</span>
+			<span class="h-5 truncate text-sm/5" data-slot="shelf-item-name">
+				{name}
+			</span>
+		</summary>
+		<div class="min-h-0 overflow-hidden">
+			<div class="flex flex-col gap-1 px-[calc(--spacing(3)-1px)] pb-3">
+				<span class="text-sm/5 wrap-anywhere" aria-hidden="true">
+					{name}
+				</span>
+				<slot />
+			</div>
+		</div>
+	</details>
+	<a
+		{href}
+		class="absolute inset-0 z-1 hidden rounded-lg [@media(hover:hover)]:block"
+		tabindex="-1"
+		aria-hidden="true"
+	></a>
+</li>

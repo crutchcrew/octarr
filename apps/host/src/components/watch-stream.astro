@@ -1,0 +1,7 @@
+---
+// Named with `watch=downloads`, the page's event stream counts as one that watches the downloads
+// for as long as it is open: the engine asks the download clients for their speeds only then. The
+// meta stands before the live regions, so the first of them finds it when it opens the stream.
+---
+
+<meta name="oc-live-stream" content="/api/v1/events?watch=downloads" />

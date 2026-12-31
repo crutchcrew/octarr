@@ -11,7 +11,8 @@
 //!   shown as it answered while the new answer comes; only one that never answered is waited
 //!   for, until the page's deadline.
 //!
-//! Home never asks: it sums up what the last answers said ([`Poller::cached`]). With no page open
+//! The Home summary sums cached answers ([`Poller::cached`]); its open library asks through
+//! the active route with a short deadline. With no page open
 //! the clients hear nothing from this service.
 //!
 //! Each client has a budget ([`Budget`]): at most [`BUDGET`] requests in any span of

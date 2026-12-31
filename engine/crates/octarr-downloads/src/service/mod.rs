@@ -363,8 +363,8 @@ fn rate(bytes_per_second: u64) -> String {
 	}
 }
 
-/// Counts the transfers of every client by what they are doing, from what each said last: Home
-/// asks no client anything. A client that did not answer makes the summary ask for attention,
+/// Counts the transfers from cached answers for the Home summary. The open library reads live
+/// numbers through `/active`. A client that did not answer makes the summary ask for attention,
 /// and the others still count. Before any page asked, it says so.
 fn summarize(context: &Context, poller: &Poller) -> Summary {
 	let look = poller.cached(context);
@@ -372,7 +372,7 @@ fn summarize(context: &Context, poller: &Poller) -> Summary {
 	if look.is_unasked() {
 		return Summary::new(
 			SummaryStatus::Ok,
-			"Not asked yet: the clients are asked while a Downloads page is open",
+			"Not asked yet: the clients are asked while Home or a Downloads page is open",
 		);
 	}
 
@@ -490,10 +490,24 @@ impl Service for Downloads {
 		let staged = self.staged.clone();
 		let on_status = context.clone();
 		let (on_list, list_poller) = (context.clone(), Arc::clone(&poller));
+		let (on_active, active_poller) = (context.clone(), Arc::clone(&poller));
 		let (on_one, one_poller) = (context.clone(), poller);
 
 		Ok(Router::new()
 			.route("/status", get(move || status(on_status.clone())))
+			.route(
+				"/active",
+				get(move || {
+					let context = on_active.clone();
+					let poller = Arc::clone(&active_poller);
+					async move {
+						let look = poller
+							.view(&context, Instant::now() + Duration::from_secs(2))
+							.await;
+						json(StatusCode::OK, &crate::active::answer(&look))
+					}
+				}),
+			)
 			.route(
 				"/transfers",
 				get(move |request: Request| {

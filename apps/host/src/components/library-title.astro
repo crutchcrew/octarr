@@ -1,0 +1,62 @@
+---
+import type { ContentFilter } from '@octarr/core/api/healer-content'
+import type { ContentDetail } from '@octarr/core/api/healer-content-detail'
+import type { Answer } from '@octarr/core/server/engine/transport'
+import { Alert } from '@octarr/ui/alert'
+import { Time } from '@octarr/ui/time'
+
+import type { LiveTransfers } from '#/lib/flow'
+import { titleLine } from '#/lib/library'
+
+import LibraryItem from './library-item.astro'
+import LibraryPoster from './library-poster.astro'
+import LibrarySeasons from './library-seasons.astro'
+import LibraryStale from './library-stale.astro'
+
+interface Props {
+	detail: Answer<ContentDetail>
+	filter: ContentFilter | null
+	live: LiveTransfers
+}
+
+const { detail, filter, live } = Astro.props
+
+const title = detail.ok ? detail.data.title : null
+---
+
+<div class="flex flex-col gap-8" data-library-title>
+	{!detail.ok && (
+		<Alert variant="destructive" title="This title can't be shown" data-title-failed>
+			{detail.message}
+		</Alert>
+	)}
+	{detail.ok && title !== null && (
+		<>
+			{(detail.data.libraryStale || detail.data.queueStale) && (
+				<LibraryStale library={detail.data.libraryStale} />
+			)}
+			<div class="flex gap-5 sm:gap-6">
+				<div class="w-24 shrink-0 sm:w-32">
+					<LibraryPoster {title} {live} />
+				</div>
+				<div class="flex min-w-0 flex-1 flex-col gap-3">
+					<h1 class="text-2xl font-semibold tracking-tight text-balance">{title.title}</h1>
+					{title.kind === 'series' && (
+						<div class="flex flex-col gap-1 text-sm text-muted-foreground">
+							<p>
+								{titleLine(title)}, from {title.app}
+							</p>
+							{title.nextAirAt !== null && (
+								<p>
+									Next episode <Time datetime={title.nextAirAt} />
+								</p>
+							)}
+						</div>
+					)}
+					{detail.data.movie !== null && <LibraryItem {title} item={detail.data.movie} {live} />}
+				</div>
+			</div>
+			{title.kind === 'series' && <LibrarySeasons detail={detail.data} {filter} {live} />}
+		</>
+	)}
+</div>

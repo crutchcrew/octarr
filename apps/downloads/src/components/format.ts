@@ -1,8 +1,14 @@
 import type { ClientHealth, DownloadState, SortKey } from '@octarr/core/api/downloads-transfers'
-import { formatBytes } from '@octarr/core/lib/format'
+import { formatRate } from '@octarr/core/lib/format'
 import type { BadgeVariant } from '@octarr/ui/badge'
 
-export { formatBytes, transferHref } from '@octarr/core/lib/format'
+export {
+	formatBytes,
+	formatEta,
+	formatPercent,
+	formatRate,
+	transferHref,
+} from '@octarr/core/lib/format'
 
 /** Each state's word on the page and the color it reads in. */
 export const STATES: Record<DownloadState, { label: string; variant: BadgeVariant }> = {
@@ -58,52 +64,11 @@ export const SORTS: Record<SortKey, string> = {
 	added: 'Added',
 }
 
-/** "1.5 MB/s", or nothing much for a transfer standing still. */
-export function formatRate(bytesPerSecond: number | null | undefined): string {
-	if (bytesPerSecond === null || bytesPerSecond === undefined) {
-		return '–'
-	}
-
-	return bytesPerSecond === 0 ? '0 B/s' : `${formatBytes(bytesPerSecond)}/s`
-}
-
 /** A speed limit: none is "No limit". */
 export function formatLimit(bytesPerSecond: number | null | undefined): string {
 	return bytesPerSecond === null || bytesPerSecond === undefined || bytesPerSecond === 0
 		? 'No limit'
 		: formatRate(bytesPerSecond)
-}
-
-/** "2 h 5 min": the time left, in its two largest units. */
-export function formatEta(seconds: number | null | undefined): string {
-	if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) {
-		return '–'
-	}
-
-	const parts: [number, string][] = [
-		[Math.floor(seconds / 86_400), 'd'],
-		[Math.floor((seconds % 86_400) / 3600), 'h'],
-		[Math.floor((seconds % 3600) / 60), 'min'],
-		[Math.floor(seconds % 60), 's'],
-	]
-
-	const first = parts.findIndex(([amount]) => amount > 0)
-
-	if (first === -1) {
-		return '0 s'
-	}
-
-	return parts
-		.slice(first, first + 2)
-		.flatMap(([amount, unit]) => (amount > 0 ? [`${amount} ${unit}`] : []))
-		.join(' ')
-}
-
-/** "42%", from 0 to 1, down so that only a whole transfer says 100. */
-export function formatPercent(fraction: number): string {
-	const percent = Math.floor(Math.min(Math.max(fraction, 0), 1) * 1000) / 10
-
-	return `${Number.isInteger(percent) ? percent : percent.toFixed(1)}%`
 }
 
 /** A ratio with two decimals, or a dash where the client has none. */

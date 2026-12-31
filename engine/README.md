@@ -262,8 +262,21 @@ registrar.register(octarr_downloads::Downloads)?;
   bookkeeping of those changes; the schema outside the prefix is compared before and after, and a
   migration that changed it is rolled back.
 
-`healer` needs a Sonarr or a Radarr and uses Prowlarr, Seerr, Jellyfin and Bazarr. `downloads`
-needs a qBittorrent or a Transmission. Each has a heartbeat job every 5 min, a status route
+`healer` needs a Sonarr or a Radarr and uses Prowlarr, Seerr, Jellyfin and Bazarr.
+`GET /api/v1/healer/content` reads the mirrored content library. It accepts `tab`
+(`movies`, `shows` or `anime`; without one, the first with a match), `status` (`issues` or any
+title status), word search `q`, `page` and `per` (60 by default, at most 200). Titles with issues
+come first. Counts cover each tab and status; series include episode status counts. `GET /api/v1/healer/content/{app}/{kind}/{id}`
+reads a movie or a series with every episode, newest seasons first and specials last.
+`GET /api/v1/healer/poster/{app}/{kind}/{id}` forwards a raster poster through the configured app
+without exposing its key. Here `kind` is `movie` or `series`.
+
+`GET /api/v1/downloads/active` reads live numbers for every transfer except seeding and completed
+transfers, with opaque references shared with the library, aggregate speeds and silent clients.
+It gives the clients two seconds to answer while the Home library is open. The Home summary
+continues to use cached answers.
+
+`downloads` needs a qBittorrent or a Transmission. Each has a heartbeat job every 5 min, a status route
 (`GET /api/v1/<id>/status`) and a placeholder page at `/<id>/`. A debug build also has
 `GET /api/v1/healer/panic`, for the tests; a release build has no such route.
 

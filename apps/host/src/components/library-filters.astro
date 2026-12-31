@@ -1,0 +1,43 @@
+---
+import type { ContentFilter, ContentStatusCount } from '@octarr/core/api/healer-content'
+
+import { STATUSES } from '#/lib/library'
+
+import LibrarySign from './library-sign.astro'
+
+interface Props {
+	/* What can be asked for, with how many there are of it. */
+	filters: ContentStatusCount[]
+	/* The one asked for. */
+	current?: ContentFilter | null
+	/* The address with a filter, or with none. */
+	href: (filter: ContentFilter | null) => string
+	/* What they narrow, for screen readers. */
+	label?: string
+}
+
+const { filters, current = null, href, label = 'Status' } = Astro.props
+
+// Only the one asked for spells its name out. Asked for again, it lets go
+---
+
+<nav aria-label={label} class="-ms-2 flex flex-wrap gap-1 text-sm">
+	{filters.map(({ status, count }) => {
+		const here = status === current
+
+		return (
+			<a
+				href={href(here ? null : status)}
+				aria-current={here ? 'true' : undefined}
+				aria-label={`${STATUSES[status].label}, ${count}`}
+				title={here ? 'Show every status' : STATUSES[status].label}
+				class="inline-flex h-8 items-center gap-1 rounded-full ps-1 pe-3 text-muted-foreground tabular-nums hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-pressed aria-[current=true]:text-foreground"
+				data-filter={status}
+			>
+				<LibrarySign {status} silent />
+				{here && <span>{STATUSES[status].label}</span>}
+				{count}
+			</a>
+		)
+	})}
+</nav>

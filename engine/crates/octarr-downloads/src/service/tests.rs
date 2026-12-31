@@ -1559,3 +1559,29 @@ async fn the_list_and_a_transfer_carry_the_verdicts_another_service_shares() -> 
 	rig.db.close().await?;
 	Ok(())
 }
+
+#[tokio::test]
+async fn active_downloads_omit_finished_transfers_and_private_fields() -> TestResult {
+	let rig = Rig::start("active-downloads").await?;
+	rig.with_qbittorrent()?;
+	let (code, answer) = rig.get("/api/v1/downloads/active").await?;
+	assert_eq!(code, 200);
+	let transfers = answer["transfers"].as_array().ok_or("missing transfers")?;
+	assert_ne!(transfers.len(), 0);
+	for transfer in transfers {
+		assert_ne!(transfer["state"], "seeding");
+		assert_ne!(transfer["state"], "completed");
+		assert!(transfer.get("id").is_none());
+		assert!(transfer.get("name").is_none());
+		assert!(transfer.get("savePath").is_none());
+		assert!(
+			transfer["reference"]
+				.as_str()
+				.is_some_and(|r| !r.is_empty())
+		);
+	}
+	assert!(answer["polledAt"].is_i64());
+	rig.assert_no_write();
+	rig.db.close().await?;
+	Ok(())
+}
