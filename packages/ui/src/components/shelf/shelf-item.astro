@@ -10,7 +10,8 @@ interface Props extends HTMLAttributes<'li'> {
 	group: string
 	/* What it is called: cut to a line on the shelf, and whole once it is lifted. */
 	name: string
-	/* Where a click on the item leads: a pointer that hovers has seen what it holds by then. */
+	/* Where a click leads with a mouse alone, which has seen what the item holds by then. Where there
+	 * is a touch screen too, a tap has to unfold it, and a click then does the same. */
 	href: string
 }
 
@@ -58,7 +59,7 @@ const { id, group, name, href, class: className, ...props } = Astro.props
 	</details>
 	<a
 		{href}
-		class="absolute inset-0 z-1 hidden rounded-lg [@media(hover:hover)]:block"
+		class="absolute inset-0 z-1 hidden rounded-lg [@media(hover:hover)_and_(not_(any-pointer:coarse))]:block"
 		tabindex="-1"
 		aria-hidden="true"
 	></a>

@@ -202,7 +202,7 @@ pub struct ContentDownload {
 	pub cause: Option<String>,
 	/// The queue cause description.
 	pub problem: Option<String>,
-	/// Distinct app messages, at most five: the first four and the last.
+	/// Distinct app messages: at most five on a title, all of them on its items.
 	pub messages: Vec<String>,
 }
 

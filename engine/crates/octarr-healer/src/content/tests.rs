@@ -145,7 +145,15 @@ async fn content_detail_counts_shared_packs_upgrades_and_specials() -> TestResul
 	assert_eq!(detail.title.downloads.len(), 1);
 	assert_eq!(
 		detail.title.downloads[0].messages,
-		["hello", "a", "b", "c", "the error"]
+		["hello", "a", "b", "c", "d"]
+	);
+	// An episode has every message, the app's own error at the end included
+	assert_eq!(
+		detail.seasons[1].episodes[1].downloads[0]
+			.messages
+			.last()
+			.map(String::as_str),
+		Some("the error")
 	);
 	assert_eq!(detail.title.downloads[0].cause, None);
 	let movie = read::detail(&scope, "films".into(), ContentKind::Movie, 1)
@@ -254,5 +262,27 @@ async fn a_show_with_an_issue_says_why_without_a_download() -> TestResult {
 		Some("No search ran in time.")
 	);
 	assert_eq!(shows.titles[0].cause.as_deref(), Some("F-S1"));
+	close(db, path).await
+}
+
+#[tokio::test]
+async fn a_pack_with_a_row_for_each_episode_keeps_what_is_wrong_with_any() -> TestResult {
+	let (db, path) = fixture().await?;
+	let scope = db.confined_for_tests("healer");
+	db.write(|tx| {
+		tx.execute_batch(
+			"UPDATE healer_queue SET kind = 'episode', episode_id = 12, messages = '[]' WHERE id = 1;
+			INSERT INTO healer_queue (app,id,kind,series_id,episode_id,season,title,status,tracked_status,tracked_state,protocol,client_name,size,sizeleft,messages,first_seen_at,last_observed_at,transfer_client,transfer_id,link,absent_reads,cause)
+				VALUES ('tv',3,'episode',1,13,1,'Pack','downloading','warning','importBlocked','torrent','client',1000,500,'[\"no video\"]',1,1,'client','pack','joined',0,'F-I9');",
+		)?;
+		Ok::<_, DbError>(())
+	})
+	.await?;
+	let show = read::detail(&scope, "tv".into(), ContentKind::Series, 1)
+		.await?
+		.ok_or("missing series")?;
+	assert_eq!(show.title.downloads.len(), 1);
+	assert_eq!(show.title.downloads[0].cause.as_deref(), Some("F-I9"));
+	assert_eq!(show.title.downloads[0].messages, ["no video"]);
 	close(db, path).await
 }

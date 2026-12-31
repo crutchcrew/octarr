@@ -71,7 +71,7 @@ export interface ContentDownload {
 	 */
 	problem: string | null
 	/**
-	 * Distinct app messages, at most five: the first four and the last.
+	 * Distinct app messages: at most five on a title, all of them on its items.
 	 */
 	messages: string[]
 }

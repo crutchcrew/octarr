@@ -56,10 +56,6 @@ fn queues(connection: &Connection) -> Result<Vec<Queue>, DbError> {
 					messages.push(message);
 				}
 			}
-			// The app's own error comes last, after a line for each file: it is never the one left out
-			if messages.len() > 5 {
-				messages.drain(4..messages.len() - 1);
-			}
 			Ok(Queue {
 				app: r.get(0)?,
 				id: r.get(1)?,
@@ -158,11 +154,15 @@ impl Aggregate {
 			None
 		};
 		title.downloads = downloads(&self.downloads, queue);
+		// The items have them all
+		for download in &mut title.downloads {
+			download.messages.truncate(5);
+		}
 	}
 }
 fn downloads(indices: &BTreeSet<usize>, queue: &[Queue]) -> Vec<ContentDownload> {
-	let mut seen = BTreeSet::new();
-	let mut result = Vec::new();
+	let mut seen = BTreeMap::new();
+	let mut result: Vec<ContentDownload> = Vec::new();
 	for &index in indices {
 		let q = &queue[index];
 		let key = q
@@ -170,8 +170,21 @@ fn downloads(indices: &BTreeSet<usize>, queue: &[Queue]) -> Vec<ContentDownload>
 			.reference
 			.clone()
 			.unwrap_or_else(|| format!("{}:{}", q.app, q.id));
-		if seen.insert(key) {
+		let Some(&at) = seen.get(&key) else {
+			seen.insert(key, result.len());
 			result.push(q.download.clone());
+			continue;
+		};
+		// A pack has a row for each episode, and what is wrong may be with a later one
+		let first = &mut result[at];
+		if first.cause.is_none() {
+			first.cause.clone_from(&q.download.cause);
+			first.problem.clone_from(&q.download.problem);
+		}
+		for message in &q.download.messages {
+			if !first.messages.contains(message) {
+				first.messages.push(message.clone());
+			}
 		}
 	}
 	result
