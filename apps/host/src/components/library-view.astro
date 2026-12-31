@@ -70,7 +70,7 @@ const unmatched = answer?.unmatchedDownloads ?? 0
 	{answer !== null && asked !== undefined && answer.lastFullAt !== null && (
 		<>
 			{(answer.libraryStale || answer.queueStale) && <LibraryStale library={answer.libraryStale} />}
-			{(narrowed || answer.titles.length > 0) && (
+			{(narrowed || answer.titles.length > 0 || answer.tabs.length > 1) && (
 				<div class="flex flex-col gap-3">
 					<nav
 						aria-label="Library"

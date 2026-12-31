@@ -1,8 +1,8 @@
-//! Raster image validation shared by image proxies.
+//! A picture as an app serves it, and which kinds a browser is handed.
 
 use super::{Error, Response};
 
-/// A raster picture served by an app.
+/// A picture served by an app.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Image {
 	/// What it is, such as `image/jpeg`.
@@ -22,6 +22,7 @@ impl std::fmt::Debug for Image {
 }
 
 impl Image {
+	/// The picture for a browser, so none that can carry a script.
 	pub(crate) fn from_response(response: Response) -> Result<Self, Error> {
 		let content_type = response
 			.header("content-type")

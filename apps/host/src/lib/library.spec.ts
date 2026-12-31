@@ -49,6 +49,7 @@ function title(more: Partial<ContentTitle> = {}): ContentTitle {
 		present: 1,
 		nextAirAt: null,
 		note: null,
+		cause: null,
 		downloads: [],
 		...more,
 	}
@@ -173,6 +174,7 @@ describe('library', () => {
 			{ status: 'stalled', count: 1 },
 			{ status: 'missing', count: 1 },
 		])
+		expect(episodeFilters(seasons, 'failed')).toContainEqual({ status: 'failed', count: 0 })
 	})
 
 	it('tells of the downloads with a problem first, and of a few only', () => {
@@ -202,6 +204,9 @@ describe('library', () => {
 
 		expect(titleSummary(title({ note })).reason).toBeNull()
 		expect(titleSummary(title({ note, issues: 1 })).reason).toEqual({ text: note, others: 0 })
+		expect(titleSummary(title({ note, cause: 'F-S1', issues: 1 })).reason?.text).toBe(
+			'Search is late',
+		)
 	})
 
 	it('puts a title in a line', () => {

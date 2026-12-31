@@ -384,7 +384,20 @@ impl Jellyfin {
 
 		self.base
 			.client()
-			.run(request, deadline, Image::from_response)
+			.run(request, deadline, |response| {
+				let content_type = response
+					.header("content-type")
+					.filter(|kind| kind.starts_with("image/"))
+					.map(str::to_owned);
+
+				match content_type {
+					Some(content_type) if !response.body.is_empty() => Ok(Image {
+						content_type,
+						bytes: response.body,
+					}),
+					_ => Err(Error::Decode("the answer is not a picture".to_owned())),
+				}
+			})
 			.await
 	}
 

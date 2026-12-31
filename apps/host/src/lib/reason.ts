@@ -8,7 +8,10 @@ import type { ContentTitle } from '@octarr/core/api/healer-content'
 const REASONS = new Map([
 	['F-M3', 'Waits for its title'],
 	['F-M4', 'Numbering differs'],
+	['F-S1', 'Search is late'],
 	['F-S6', 'Not recognised'],
+	['F-S9', 'Indexer is down'],
+	['F-D1', 'None good enough'],
 	['F-D6', 'Keeps coming back'],
 	['F-Q1', 'No seeds'],
 	['F-Q2', 'No metadata'],
@@ -36,6 +39,7 @@ const REASONS = new Map([
 	['F-I14', 'Has samples'],
 	['F-I15', 'Several episodes'],
 	['F-I17', 'Damaged file'],
+	['F-X0', 'Unknown cause'],
 ])
 
 /** What is wrong with a title, for its card. */
@@ -52,7 +56,10 @@ export function reasonOf(title: ContentTitle): TitleReason | null {
 		[REASONS.get(cause ?? '') ?? problem, ...messages].filter((line) => line !== null).slice(0, 1),
 	)
 
-	const [text = title.issues > 0 ? title.note : null, ...others] = new Set(reasons)
+	const [
+		text = title.issues > 0 ? (REASONS.get(title.cause ?? '') ?? title.note) : null,
+		...others
+	] = new Set(reasons)
 
 	return text === null ? null : { text, others: others.length }
 }

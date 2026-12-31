@@ -6,7 +6,7 @@ import type { DownloadState } from './downloads-transfers'
  */
 export interface ActiveAnswer {
 	/**
-	 * Every transfer except seeding and completed transfers.
+	 * Every transfer under way, and those that finished in the last minutes.
 	 */
 	transfers: ActiveTransfer[]
 	/**

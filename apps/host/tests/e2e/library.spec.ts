@@ -262,6 +262,19 @@ test.describe('library', () => {
 		)
 	})
 
+	test('a title that is gone leaves a page that was open on it', async ({ page }) => {
+		await signIn(page)
+
+		const path = '/library/radarr/movie/99999'
+		const visit = await page.request.get(path)
+		const update = await page.request.get(path, { headers: { 'Oc-Fragment': '1' } })
+
+		expect(visit.status()).toBe(404)
+		// The open page takes an update only when it came with a 2xx
+		expect(update.status()).toBe(200)
+		expect(await update.text()).toContain('data-title-failed')
+	})
+
 	test('a poster comes through the engine, and a stranger gets none', async ({ page, request }) => {
 		const refused = await request.get('/api/v1/healer/poster/radarr/movie/1')
 

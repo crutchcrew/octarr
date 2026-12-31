@@ -1,6 +1,6 @@
 ---
 import App from '@octarr/core/layouts/app'
-import { signedOut } from '@octarr/core/lib/fragment'
+import { isFragment, signedOut } from '@octarr/core/lib/fragment'
 import { Live } from '@octarr/ui/live'
 
 import { liveTransfers } from '#/lib/flow'
@@ -25,7 +25,8 @@ if (!detail.ok && detail.status === 401) {
 	return signedOut(Astro.request)
 }
 
-if (!detail.ok) {
+// A live region shows only what came with a 2xx: a title that was removed has to leave its page
+if (!detail.ok && !(detail.status === 404 && isFragment(Astro.request))) {
 	Astro.response.status = detail.status
 }
 

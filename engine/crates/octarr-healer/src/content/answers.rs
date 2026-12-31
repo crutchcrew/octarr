@@ -129,7 +129,7 @@ pub struct ContentAnswer {
 	#[cfg_attr(feature = "ts", ts(type = "number"))]
 	pub pages: i64,
 	pub titles: Vec<ContentTitle>,
-	/// Queue rows whose library kind is unknown.
+	/// Queue rows that name no title.
 	#[cfg_attr(feature = "ts", ts(type = "number"))]
 	pub unmatched_downloads: i64,
 }
@@ -167,8 +167,10 @@ pub struct ContentTitle {
 	/// The next future episode air time.
 	#[cfg_attr(feature = "ts", ts(type = "number | null"))]
 	pub next_air_at: Option<i64>,
-	/// The movie item explanation; absent for series.
+	/// The movie item's explanation, or that of a series' first episode with an issue.
 	pub note: Option<String>,
+	/// The cause's id of the same item, such as `F-S1`.
+	pub cause: Option<String>,
 	/// Each transfer once, including shared season packs.
 	pub downloads: Vec<ContentDownload>,
 }
@@ -200,7 +202,7 @@ pub struct ContentDownload {
 	pub cause: Option<String>,
 	/// The queue cause description.
 	pub problem: Option<String>,
-	/// Distinct app messages, at most five.
+	/// Distinct app messages, at most five: the first four and the last.
 	pub messages: Vec<String>,
 }
 

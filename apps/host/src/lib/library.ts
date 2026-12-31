@@ -267,8 +267,14 @@ export function seasonViews(
 	})
 }
 
-/** The filters a show's own episodes can be narrowed by, each with how many it would list. */
-export function episodeFilters(seasons: readonly ContentSeason[]): ContentStatusCount[] {
+/**
+ * The filters a show's own episodes can be narrowed by, each with how many it would list. The
+ * current one stays when nothing has it any more, so it can be let go.
+ */
+export function episodeFilters(
+	seasons: readonly ContentSeason[],
+	current: ContentFilter | null = null,
+): ContentStatusCount[] {
 	const episodes = seasons.flatMap((season) => season.episodes)
 
 	return Object.keys(STATUSES)
@@ -277,5 +283,5 @@ export function episodeFilters(seasons: readonly ContentSeason[]): ContentStatus
 			status,
 			count: episodes.filter((episode) => matches(episode, status)).length,
 		}))
-		.filter(({ count }) => count > 0)
+		.filter(({ status, count }) => count > 0 || status === current)
 }

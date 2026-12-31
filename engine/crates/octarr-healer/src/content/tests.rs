@@ -17,7 +17,7 @@ async fn fixture() -> Result<(Database, std::path::PathBuf), Box<dyn std::error:
   INSERT INTO healer_files (app,kind,id,owner_id,size,quality,cutoff_unmet,resolution) VALUES ('tv','episode',101,11,300,'HD',0,'1080p');
   INSERT INTO healer_movies (app,id,item_movie,title,year,tmdb_id,monitored,has_file,file_id,minimum_availability,in_cinemas) VALUES ('films',1,1,'Alpha Movie',2020,1,1,1,0,'released',1),('films',2,2,'Zeta Missing',0,2,1,0,0,'released',1);
   INSERT INTO healer_transfers (client,id,name,state,progress_permille,size,downloaded,seeds,first_seen_at,last_observed_at,state_since,joined) VALUES ('client','pack','Season pack','downloading',500,1000,500,3,1,1,1,1);
-  INSERT INTO healer_queue (app,id,kind,series_id,episode_id,movie_id,season,title,status,tracked_status,tracked_state,protocol,client_name,size,sizeleft,messages,first_seen_at,last_observed_at,transfer_client,transfer_id,link,absent_reads,cause) VALUES ('tv',1,'episode',1,NULL,NULL,1,'Pack','downloading','ok','downloading','torrent','client',1000,500,'[\"hello\",\"hello\",\"again\"]',1,1,'client','pack','joined',0,NULL),('films',2,'movie',NULL,NULL,1,NULL,'Upgrade','warning','warning','importBlocked','torrent','client',100,100,'[]',1,1,NULL,NULL,'pending',0,'F-I9');")?;
+  INSERT INTO healer_queue (app,id,kind,series_id,episode_id,movie_id,season,title,status,tracked_status,tracked_state,protocol,client_name,size,sizeleft,messages,first_seen_at,last_observed_at,transfer_client,transfer_id,link,absent_reads,cause) VALUES ('tv',1,'unknown',1,NULL,NULL,1,'Pack','downloading','ok','downloading','torrent','client',1000,500,'[\"hello\",\"hello\",\"a\",\"b\",\"c\",\"d\",\"the error\"]',1,1,'client','pack','joined',0,NULL),('films',2,'movie',NULL,NULL,1,NULL,'Upgrade','warning','warning','importBlocked','torrent','client',100,100,'[]',1,1,NULL,NULL,'pending',0,'F-I9');")?;
   Ok::<_,DbError>(())
  }).await?;
 	Ok((db, path))
@@ -143,7 +143,10 @@ async fn content_detail_counts_shared_packs_upgrades_and_specials() -> TestResul
 		.ok_or("missing series")?;
 	assert_eq!(detail.title.status, ContentStatus::Downloading);
 	assert_eq!(detail.title.downloads.len(), 1);
-	assert_eq!(detail.title.downloads[0].messages, ["hello", "again"]);
+	assert_eq!(
+		detail.title.downloads[0].messages,
+		["hello", "a", "b", "c", "the error"]
+	);
 	assert_eq!(detail.title.downloads[0].cause, None);
 	let movie = read::detail(&scope, "films".into(), ContentKind::Movie, 1)
 		.await?
@@ -227,5 +230,29 @@ async fn content_leaves_out_removed_apps_and_says_which_answers_are_old() -> Tes
 			.await?
 			.is_none()
 	);
+	close(db, path).await
+}
+
+#[tokio::test]
+async fn a_show_with_an_issue_says_why_without_a_download() -> TestResult {
+	let (db, path) = fixture().await?;
+	let scope = db.confined_for_tests("healer");
+	db.write(|tx| {
+		tx.execute_batch(
+			"DELETE FROM healer_queue;
+			INSERT INTO healer_items (key, kind, app, episode_id, state, missing, overdue, cause,
+					explanation, first_seen_at, state_since, last_observed_at)
+				VALUES ('k', 'episode', 'tv', 12, 'wanted', 1, 1, 'F-S1', 'No search ran in time.', 1, 1, 1);",
+		)?;
+		Ok::<_, DbError>(())
+	})
+	.await?;
+	let shows = read::list(&scope, Asked::parse(Some("tab=shows&status=issues"))).await?;
+	assert_eq!(shows.matched, 1);
+	assert_eq!(
+		shows.titles[0].note.as_deref(),
+		Some("No search ran in time.")
+	);
+	assert_eq!(shows.titles[0].cause.as_deref(), Some("F-S1"));
 	close(db, path).await
 }

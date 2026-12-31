@@ -30,7 +30,7 @@ export interface ContentAnswer {
 	pages: number
 	titles: ContentTitle[]
 	/**
-	 * Queue rows whose library kind is unknown.
+	 * Queue rows that name no title.
 	 */
 	unmatchedDownloads: number
 }
@@ -71,7 +71,7 @@ export interface ContentDownload {
 	 */
 	problem: string | null
 	/**
-	 * Distinct app messages, at most five.
+	 * Distinct app messages, at most five: the first four and the last.
 	 */
 	messages: string[]
 }
@@ -201,9 +201,13 @@ export interface ContentTitle {
 	 */
 	nextAirAt: number | null
 	/**
-	 * The movie item explanation; absent for series.
+	 * The movie item's explanation, or that of a series' first episode with an issue.
 	 */
 	note: string | null
+	/**
+	 * The cause's id of the same item, such as `F-S1`.
+	 */
+	cause: string | null
 	/**
 	 * Each transfer once, including shared season packs.
 	 */

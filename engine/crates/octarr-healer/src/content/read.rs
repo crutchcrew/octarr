@@ -36,7 +36,7 @@ fn queues(connection: &Connection) -> Result<Vec<Queue>, DbError> {
 			q.messages, t.client, t.id, t.state, t.progress_permille, t.size, t.downloaded, t.seeds, q.tracked_status
 		FROM healer_queue q
 		LEFT JOIN healer_transfers t ON t.client = q.transfer_client AND t.id = q.transfer_id
-		WHERE q.kind != 'unknown' ORDER BY q.app, q.id",
+		WHERE coalesce(q.movie_id, q.episode_id, q.series_id) IS NOT NULL ORDER BY q.app, q.id",
 	)?;
 	let rows = statement
 		.query_map([], |r| {
@@ -55,9 +55,10 @@ fn queues(connection: &Connection) -> Result<Vec<Queue>, DbError> {
 				if !messages.contains(&message) {
 					messages.push(message);
 				}
-				if messages.len() == 5 {
-					break;
-				}
+			}
+			// The app's own error comes last, after a line for each file: it is never the one left out
+			if messages.len() > 5 {
+				messages.drain(4..messages.len() - 1);
 			}
 			Ok(Queue {
 				app: r.get(0)?,
@@ -195,6 +196,7 @@ fn title(r: &Row<'_>, kind: ContentKind) -> Result<ContentTitle, octarr_core::db
 		present: 0,
 		next_air_at: None,
 		note: None,
+		cause: None,
 		downloads: Vec::new(),
 	})
 }
@@ -241,7 +243,8 @@ fn metadata(connection: &Connection, selected: Option<&TitleKey>) -> Result<Mirr
 		library_stale: false,
 		queue_stale: false,
 		unmatched: connection.query_row(
-			"SELECT count(*) FROM healer_queue WHERE kind='unknown'",
+			"SELECT count(*) FROM healer_queue
+			WHERE coalesce(movie_id, episode_id, series_id) IS NULL",
 			[],
 			|r| r.get(0),
 		)?,
@@ -598,7 +601,8 @@ impl Scan<'_> {
 					.into_iter()
 					.flatten(),
 			);
-			if season.is_some() {
+			// Nobody can tell which episodes it is for, but not ones that have yet to air
+			if season.is_some() && aired {
 				indices.extend(
 					self.index
 						.packs
@@ -650,10 +654,12 @@ impl Scan<'_> {
 					);
 			}
 		}
-		if kind == ContentKind::Movie
-			&& let Some(title) = self.lib.titles.get_mut(&key)
+		if let Some(title) = self.lib.titles.get_mut(&key)
+			&& (kind == ContentKind::Movie
+				|| (issue && counted && title.note.is_none() && title.cause.is_none()))
 		{
 			title.note.clone_from(&note);
+			title.cause = r.get(14)?;
 		}
 		if self.selected == Some(&key) {
 			self.keep_detail(
