@@ -20,7 +20,7 @@ const REASONS = new Map([
 	['F-Q5', 'Port is closed'],
 	['F-Q7', 'Client is offline'],
 	['F-Q9', 'Gone from client'],
-	['F-Q10', 'Disk is full'],
+	['F-Q10', 'Low disk space'],
 	['F-Q12', 'Access refused'],
 	['F-Q13', 'Very slow'],
 	['F-I0', 'Not imported'],

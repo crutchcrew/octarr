@@ -45,7 +45,10 @@ const live = liveTransfers(active?.ok ? active.data : null)
 
 const filter = filterOf(Astro.url.searchParams.get('status'))
 
-const src = detail.ok ? titleHref(detail.data.title, filter) : Astro.url.pathname
+// Without a title yet, the page's own address: the next answer has to be narrowed all the same
+const narrowed = filter === null ? '' : `?${new URLSearchParams({ status: filter })}`
+
+const src = detail.ok ? titleHref(detail.data.title, filter) : `${Astro.url.pathname}${narrowed}`
 
 // Back to where the title is listed, not to the first tab
 const tab = detail.ok ? tabOf(detail.data.title) : null

@@ -258,12 +258,15 @@ export function seasonViews(
 ): SeasonView[] {
 	const quiet = !seasons.some((season) => isBusy(season))
 
-	return seasons.flatMap((season, index) => {
+	// A season nothing is known of yet is not listed, so it is not the one to open
+	const newest = seasons.find(({ episodes }) => episodes.length > 0)
+
+	return seasons.flatMap((season) => {
 		const episodes = season.episodes.filter((episode) => matches(episode, filter))
 
-		return episodes.length === 0
-			? []
-			: [{ season, episodes, open: filter !== null || isBusy(season) || (quiet && index === 0) }]
+		const open = filter !== null || isBusy(season) || (quiet && season === newest)
+
+		return episodes.length === 0 ? [] : [{ season, episodes, open }]
 	})
 }
 

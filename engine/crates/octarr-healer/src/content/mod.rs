@@ -17,7 +17,7 @@ use octarr_core::{
 	db::DbError,
 	service::{Context, json},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The tabs, in the order a page lists them.
 const TABS: [ContentTab; 3] = [ContentTab::Movies, ContentTab::Shows, ContentTab::Anime];
@@ -100,8 +100,29 @@ fn rank(title: &ContentTitle) -> u8 {
 		_ => 5,
 	}
 }
+/// Whether a field holds a word of the engine's own, or a transfer's reference. A credential that
+/// is part of one, such as a login called `movie`, would otherwise take the whole page down.
+fn is_own(name: &str, value: &serde_json::Value) -> bool {
+	match name {
+		"status" => ContentFilter::deserialize(value).is_ok(),
+		"tab" => ContentTab::deserialize(value).is_ok(),
+		"kind" => ContentKind::deserialize(value).is_ok(),
+		"reference" => value
+			.as_str()
+			.and_then(|text| text.strip_prefix('t'))
+			.is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())),
+		_ => false,
+	}
+}
+
 fn answered<T: Serialize>(context: &Context, result: Result<T, DbError>) -> Response {
-	match result.and_then(|a| crate::explain::scrubbed_value(context, a)) {
+	let written = result.and_then(|answer| {
+		let mut value =
+			serde_json::to_value(answer).map_err(|error| DbError::Task(error.to_string()))?;
+		crate::explain::scrubbed(context.apps().redactor(), &mut value, is_own);
+		Ok(value)
+	});
+	match written {
 		Ok(a) => json(StatusCode::OK, &a),
 		Err(_) => json(
 			StatusCode::SERVICE_UNAVAILABLE,

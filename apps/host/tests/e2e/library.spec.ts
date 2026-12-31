@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page, test } from '@playwright/test'
 
 import { setUp, signIn } from './account'
+import { updated } from './live'
 
 /* A title's name as the shelf has it. */
 const NAME = '[data-slot="shelf-item-name"]'
@@ -150,7 +151,7 @@ test.describe('library', () => {
 		expect(await last.boundingBox()).toEqual(before)
 
 		// The list is asked for again as downloads go on, and the card stays up
-		await page.waitForResponse((response) => new URL(response.url()).pathname === '/')
+		await updated(page)
 		await expect(panel).toBeVisible()
 
 		const ferry = card(page, 'Night Ferry')
@@ -171,7 +172,7 @@ test.describe('library', () => {
 		await tide.locator('summary').press('Enter')
 		await expect(tide.locator('[data-title-panel]')).toBeVisible()
 		// An update leaves it open
-		await page.waitForResponse((response) => new URL(response.url()).pathname === '/')
+		await updated(page)
 		await expect(tide.locator('[data-title-panel]')).toBeVisible()
 
 		await ferry.locator('summary').press('Enter')

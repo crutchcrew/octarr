@@ -29,6 +29,10 @@ if ([home, library].some((answer) => !answer.ok && answer.status === 401)) {
 	return signedOut(Astro.request)
 }
 
+// Off: neither Sonarr nor Radarr is configured. Any other failure may pass while the page is open,
+// and what is outside the live region has to be there by then
+const on = library.ok || library.status !== 404
+
 const joined =
 	library.ok &&
 	library.data.titles.some((title) =>
@@ -54,14 +58,14 @@ const src = libraryHref(query, { page: query.get('page'), tab: shown ?? query.ge
 
 // Each pass of the healer is a job run, and a finished job is published; the clients tell of their
 // transfers themselves
-const topics = ['core.apps', 'core.jobs', ...(library.ok ? ['downloads'] : [])]
+const topics = ['core.apps', 'core.jobs', ...(on ? ['downloads'] : [])]
 ---
 
 <App title="Home">
-	{library.ok && <WatchStream />}
+	{on && <WatchStream />}
 	<h1 class="sr-only">Library</h1>
 	<div class="relative flex flex-col gap-4">
-		{library.ok && (
+		{on && (
 			<div class="sm:absolute sm:end-0 sm:top-0 sm:w-64">
 				<LibrarySearch {query} />
 			</div>

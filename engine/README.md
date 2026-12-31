@@ -271,8 +271,8 @@ reads a movie or a series with every episode, newest seasons first and specials 
 `GET /api/v1/healer/poster/{app}/{kind}/{id}` forwards a raster poster through the configured app
 without exposing its key. Here `kind` is `movie` or `series`.
 
-`GET /api/v1/downloads/active` reads live numbers for every transfer except seeding and completed
-transfers, with opaque references shared with the library, aggregate speeds and silent clients.
+`GET /api/v1/downloads/active` reads live numbers for every transfer under way, and for five minutes
+after for one that finished, with opaque references shared with the library, aggregate speeds and silent clients.
 It gives the clients two seconds to answer while the Home library is open. The Home summary
 continues to use cached answers.
 

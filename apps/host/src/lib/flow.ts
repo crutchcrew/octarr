@@ -54,18 +54,19 @@ export function flowOf(downloads: readonly ContentDownload[], live: LiveTransfer
 
 	const told = parts.flatMap((part) => (part.now === undefined ? [] : [part.now]))
 	const waits = parts.filter((part) => part.progress < 1)
-	const etas = waits.flatMap((part) => part.now?.etaSeconds ?? [])
 
 	const speed =
 		told.length === 0 ? null : told.reduce((sum, transfer) => sum + transfer.downloadSpeed, 0)
 
 	// A client may go on naming a time for a transfer that stands still
-	const known = speed !== null && speed > 0 && etas.length === waits.length && etas.length > 0
+	const etas = waits.flatMap(({ now }) =>
+		now !== undefined && now.downloadSpeed > 0 ? (now.etaSeconds ?? []) : [],
+	)
 
 	return {
 		progress,
 		speed,
-		eta: known ? Math.max(...etas) : null,
+		eta: etas.length > 0 && etas.length === waits.length ? Math.max(...etas) : null,
 		seeds: parts.length === 1 ? (parts[0]?.seeds ?? null) : null,
 	}
 }

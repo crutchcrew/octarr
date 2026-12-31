@@ -151,6 +151,10 @@ describe('library', () => {
 
 		expect(seasonViews(calm, null).map((view) => view.open)).toEqual([true, false])
 		expect(seasonViews(busy, null).map((view) => view.open)).toEqual([false, false, true])
+		// A season without an episode is not listed, and the next one opens in its place
+		expect(
+			seasonViews([season(9, 'upcoming', []), ...calm], null).map((view) => view.open),
+		).toEqual([true, false])
 	})
 
 	it('narrows a show to the episodes in one status', () => {

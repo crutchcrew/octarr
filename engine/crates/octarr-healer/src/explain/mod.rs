@@ -99,18 +99,20 @@ fn bad(BadQuery(message): BadQuery) -> Response {
 /// `value` with every text in it scrubbed of the configured apps' credentials. What the tables
 /// hold came from the apps (a title, a message an indexer wrote), and an app's text can hold a
 /// key; what the query asked is echoed back, and a query can hold one too.
-fn scrubbed(redactor: &Redactor, value: &mut Value) {
+///
+/// A field `keep` answers for is the engine's own and stays as it is.
+pub(crate) fn scrubbed(redactor: &Redactor, value: &mut Value, keep: fn(&str, &Value) -> bool) {
 	match value {
 		Value::String(text) => *text = redactor.scrub(text),
 		Value::Array(values) => {
 			for value in values {
-				scrubbed(redactor, value);
+				scrubbed(redactor, value, keep);
 			}
 		}
 		Value::Object(fields) => {
 			for (name, value) in fields.iter_mut() {
-				if !is_cursor(name, value) {
-					scrubbed(redactor, value);
+				if !keep(name, value) {
+					scrubbed(redactor, value, keep);
 				}
 			}
 		}
@@ -126,7 +128,7 @@ fn scrubbed(redactor: &Redactor, value: &mut Value) {
 pub(crate) fn scrubbed_value<T: Serialize>(context: &Context, answer: T) -> Result<Value, DbError> {
 	let mut value =
 		serde_json::to_value(answer).map_err(|error| DbError::Task(error.to_string()))?;
-	scrubbed(context.apps().redactor(), &mut value);
+	scrubbed(context.apps().redactor(), &mut value, is_cursor);
 	Ok(value)
 }
 

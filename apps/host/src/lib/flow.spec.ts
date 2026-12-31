@@ -87,7 +87,16 @@ describe('flow', () => {
 	})
 
 	it('names no time left for a transfer that stands still', () => {
-		const flow = flowOf([download()], live(transfer({ downloadSpeed: 0, etaSeconds: 90 })))
+		const still = transfer({ downloadSpeed: 0, etaSeconds: 90 })
+
+		const both = flowOf(
+			[download(), download({ reference: 't2' })],
+			live(still, transfer({ reference: 't2' })),
+		)
+
+		expect(both?.eta).toBeNull()
+
+		const flow = flowOf([download()], live(still))
 
 		expect(flow?.speed).toBe(0)
 		expect(flow?.eta).toBeNull()

@@ -19,6 +19,8 @@ type TitleKey = (String, ContentKind, i64);
 struct Queue {
 	app: String,
 	id: i64,
+	/// The app's name for the download: a pack has a row for each episode, all with the same.
+	pack: Option<String>,
 	series: Option<i64>,
 	episode: Option<i64>,
 	movie: Option<i64>,
@@ -33,7 +35,8 @@ fn queues(connection: &Connection) -> Result<Vec<Queue>, DbError> {
 	let mut statement = connection.prepare(
 		"SELECT q.app, q.id, q.kind, q.series_id, q.episode_id, q.movie_id, q.season,
 			q.tracked_state, q.link, q.cause, q.title, q.client_name, q.size, q.sizeleft,
-			q.messages, t.client, t.id, t.state, t.progress_permille, t.size, t.downloaded, t.seeds, q.tracked_status
+			q.messages, t.client, t.id, t.state, t.progress_permille, t.size, t.downloaded, t.seeds, q.tracked_status,
+			q.download_id
 		FROM healer_queue q
 		LEFT JOIN healer_transfers t ON t.client = q.transfer_client AND t.id = q.transfer_id
 		WHERE coalesce(q.movie_id, q.episode_id, q.series_id) IS NOT NULL ORDER BY q.app, q.id",
@@ -59,6 +62,7 @@ fn queues(connection: &Connection) -> Result<Vec<Queue>, DbError> {
 			Ok(Queue {
 				app: r.get(0)?,
 				id: r.get(1)?,
+				pack: r.get(23)?,
 				series: r.get(3)?,
 				episode: r.get(4)?,
 				movie: r.get(5)?,
@@ -169,7 +173,10 @@ fn downloads(indices: &BTreeSet<usize>, queue: &[Queue]) -> Vec<ContentDownload>
 			.download
 			.reference
 			.clone()
-			.unwrap_or_else(|| format!("{}:{}", q.app, q.id));
+			.unwrap_or_else(|| match &q.pack {
+				Some(pack) => format!("{}:pack:{pack}", q.app),
+				None => format!("{}:{}", q.app, q.id),
+			});
 		let Some(&at) = seen.get(&key) else {
 			seen.insert(key, result.len());
 			result.push(q.download.clone());
@@ -387,11 +394,13 @@ fn load(connection: &Connection, selected: Option<&TitleKey>) -> Result<Mirror, 
 			.map(|id| (ContentKind::Movie, id))
 			.or_else(|| row.series.map(|id| (ContentKind::Series, id)));
 		if let Some((kind, id)) = owner {
-			aggregates
-				.entry((row.app.clone(), kind, id))
-				.or_default()
-				.downloads
-				.insert(position);
+			let title = aggregates.entry((row.app.clone(), kind, id)).or_default();
+			// No item carries it, so what is wrong with it is the title's own issue
+			if title.downloads.insert(position)
+				&& status::issue(ContentStatus::Upcoming, false, false, &[&row.state])
+			{
+				title.issues += 1;
+			}
 		}
 	}
 

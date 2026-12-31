@@ -286,3 +286,63 @@ async fn a_pack_with_a_row_for_each_episode_keeps_what_is_wrong_with_any() -> Te
 	assert_eq!(show.title.downloads[0].messages, ["no video"]);
 	close(db, path).await
 }
+
+#[tokio::test]
+async fn a_pack_no_client_is_joined_to_is_one_download() -> TestResult {
+	let (db, path) = fixture().await?;
+	let scope = db.confined_for_tests("healer");
+	db.write(|tx| {
+		tx.execute_batch(
+			"DELETE FROM healer_queue;
+			INSERT INTO healer_queue (app,id,kind,series_id,episode_id,season,title,status,tracked_status,tracked_state,download_id,protocol,client_name,size,sizeleft,messages,first_seen_at,last_observed_at,link,absent_reads)
+				VALUES ('tv',1,'episode',1,12,1,'Pack','downloading','ok','downloading','nzb','usenet','sab',1000,500,'[]',1,1,'pending',0),
+					('tv',2,'episode',1,13,1,'Pack','downloading','ok','downloading','nzb','usenet','sab',1000,500,'[]',1,1,'pending',0);",
+		)?;
+		Ok::<_, DbError>(())
+	})
+	.await?;
+	let show = read::detail(&scope, "tv".into(), ContentKind::Series, 1)
+		.await?
+		.ok_or("missing series")?;
+	assert_eq!(show.title.downloads.len(), 1);
+	close(db, path).await
+}
+
+#[tokio::test]
+async fn a_failed_download_no_episode_carries_is_the_shows_issue() -> TestResult {
+	let (db, path) = fixture().await?;
+	let scope = db.confined_for_tests("healer");
+	db.write(|tx| {
+		tx.execute_batch(
+			"UPDATE healer_queue SET series_id = 3, season = NULL, tracked_state = 'importBlocked' WHERE id = 1;",
+		)?;
+		Ok::<_, DbError>(())
+	})
+	.await?;
+	let shows = read::list(&scope, Asked::parse(Some("tab=shows&status=issues"))).await?;
+	assert_eq!(shows.matched, 1);
+	assert_eq!(shows.titles[0].title, "Empty Show");
+	assert_eq!(shows.titles[0].issues, 1);
+	close(db, path).await
+}
+
+#[test]
+fn a_credential_that_is_one_of_the_engines_words_leaves_them_alone() {
+	let apps = octarr_core::apps::Apps::new().with_secrets(["miss", "movie", "0"]);
+	let reference = octarr_tentacles::download::transfer_reference("client", "pack");
+	let mut value = serde_json::json!({
+		"status": "missing",
+		"tab": "movies",
+		"kind": "movie",
+		"reference": reference,
+		"note": "a miss",
+		"title": { "status": "miss" },
+	});
+	crate::explain::scrubbed(apps.redactor(), &mut value, is_own);
+	assert_eq!(value["status"], "missing");
+	assert_eq!(value["tab"], "movies");
+	assert_eq!(value["kind"], "movie");
+	assert_eq!(value["reference"], reference);
+	assert_ne!(value["note"], "a miss");
+	assert_ne!(value["title"]["status"], "miss");
+}
