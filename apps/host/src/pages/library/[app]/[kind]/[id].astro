@@ -1,0 +1,72 @@
+---
+import App from '@octarr/core/layouts/app'
+import { isFragment, signedOut } from '@octarr/core/lib/fragment'
+import { Live } from '@octarr/ui/live'
+
+import { liveTransfers } from '#/lib/flow'
+import { filterOf, libraryHref, tabOf, TABS, titleHref } from '#/lib/library'
+import { libraryApi } from '#/server/library'
+
+import LibraryTitle from '#/components/library-title.astro'
+import WatchStream from '#/components/watch-stream.astro'
+
+const { app = '', kind, id = '' } = Astro.params
+
+const api = libraryApi()
+
+// An address that can name no title is answered as one the library does not have
+const detail =
+	(kind === 'movie' || kind === 'series') && /^\d{1,15}$/u.test(id)
+		? await api.title(Astro.request, { app, kind, id })
+		: { ok: false as const, status: 404, message: 'The library has no such title.' }
+
+if (!detail.ok && detail.status === 401) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return signedOut(Astro.request)
+}
+
+// A live region shows only what came with a 2xx: a title that was removed has to leave its page
+if (!detail.ok && !(detail.status === 404 && isFragment(Astro.request))) {
+	Astro.response.status = detail.status
+}
+
+const downloads = detail.ok ? detail.data.title.downloads : []
+
+const active = downloads.some(({ reference }) => reference !== null)
+	? await api.active(Astro.request)
+	: null
+
+if (active?.ok === false && active.status === 401) {
+	// oxlint-disable-next-line unicorn/prefer-module -- Astro frontmatter returns an HTTP response
+	return signedOut(Astro.request)
+}
+
+const live = liveTransfers(active?.ok ? active.data : null)
+
+const filter = filterOf(Astro.url.searchParams.get('status'))
+
+// Without a title yet, the page's own address: the next answer has to be narrowed all the same
+const narrowed = filter === null ? '' : `?${new URLSearchParams({ status: filter })}`
+
+const src = detail.ok ? titleHref(detail.data.title, filter) : `${Astro.url.pathname}${narrowed}`
+
+// Back to where the title is listed, not to the first tab
+const tab = detail.ok ? tabOf(detail.data.title) : null
+
+const back = libraryHref(new URLSearchParams(), { tab })
+
+const topics = ['core.apps', 'core.jobs', 'downloads']
+---
+
+<App title={detail.ok ? detail.data.title.title : 'Not in the library'}>
+	<WatchStream />
+	<nav aria-label="Back" class="text-sm">
+		<a href={back} class="font-medium text-accent hover:underline">
+			{tab === null ? 'Library' : TABS[tab]}
+		</a>
+	</nav>
+	<Live topic={topics} {src}>
+		<LibraryTitle {detail} {filter} {live} />
+	</Live>
+	<LibraryTitle slot="fragment" {detail} {filter} {live} />
+</App>

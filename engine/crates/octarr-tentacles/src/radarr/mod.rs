@@ -111,6 +111,14 @@ pub struct Radarr {
 }
 
 impl Radarr {
+	/// The title's poster, read now and restricted to raster image formats.
+	///
+	/// # Errors
+	/// Returns an invalid-input error for nonpositive ids, or the image request's error.
+	pub async fn poster(&self, id: i64, deadline: Instant) -> Result<crate::http::Image, Error> {
+		crate::arr::poster(self.base.client(), id, deadline).await
+	}
+
 	/// The connection settings of a Radarr at `base_url` that takes `api_key`.
 	///
 	/// # Errors

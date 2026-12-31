@@ -27,6 +27,8 @@ mod audit;
 mod client;
 mod decode;
 mod error;
+mod image;
+pub use image::Image;
 pub mod gate;
 pub mod pace;
 mod secret;

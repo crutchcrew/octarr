@@ -1,0 +1,42 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+import { cx } from '../../lib/class-names'
+
+interface Props extends HTMLAttributes<'span'> {
+	/* The title the poster belongs to: shown in its place until the picture loads, or when there is none. */
+	title: string
+	src?: string
+}
+
+const { title, src, class: className, ...props } = Astro.props
+
+// The words beside a poster name the title already, so the whole of it is a picture to look at and
+// screen readers skip it
+---
+
+<ui-avatar
+	aria-hidden="true"
+	class={cx(
+		'relative grid aspect-2/3 w-full place-items-center overflow-hidden rounded-lg bg-muted text-muted-foreground select-none',
+		className,
+	)}
+	{...props}
+>
+	{src && (
+		<img
+			{src}
+			alt=""
+			loading="lazy"
+			decoding="async"
+			class="absolute inset-0 size-full object-cover"
+		/>
+	)}
+	<ui-avatar-fallback class="px-3 text-center text-sm font-medium text-balance">
+		{title}
+	</ui-avatar-fallback>
+</ui-avatar>
+
+<script>
+	import '@ui-sdk/web/avatar'
+</script>

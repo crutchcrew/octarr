@@ -1,0 +1,18 @@
+---
+import StatusIcon from './status-icon.astro'
+---
+
+<div class="flex flex-wrap items-center gap-3">
+	<StatusIcon glyph="check" tone="success" label="Available" />
+	<StatusIcon glyph="half" tone="warning" label="Partly available" />
+	<StatusIcon glyph="arrow" tone="accent" label="Downloading, 42%" progress={0.42} />
+	<StatusIcon glyph="clock" label="Queued" />
+	<StatusIcon glyph="folder" tone="accent" label="Importing" />
+	<StatusIcon glyph="pause" tone="destructive" label="Stalled, 10%" progress={0.1} />
+	<StatusIcon glyph="blocked" tone="destructive" label="Import blocked" />
+	<StatusIcon glyph="cross" tone="destructive" label="Download failed" />
+	<StatusIcon glyph="gap" tone="warning" label="Missing" />
+	<StatusIcon glyph="calendar" tone="info" label="Upcoming" />
+	<StatusIcon glyph="hidden" label="Not monitored" />
+	<StatusIcon glyph="alert" tone="destructive" label="Has issues" />
+</div>

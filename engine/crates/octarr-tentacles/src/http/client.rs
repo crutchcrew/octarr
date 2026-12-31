@@ -326,6 +326,8 @@ pub struct Request {
 	raw: Option<(String, Vec<u8>)>,
 	accepted: Vec<StatusCode>,
 	kept: Vec<&'static str>,
+	/// What comes of it says nothing to the breaker.
+	aside: bool,
 }
 
 impl Request {
@@ -381,6 +383,7 @@ impl Request {
 			raw: None,
 			accepted: Vec::new(),
 			kept: Vec::new(),
+			aside: false,
 		}
 	}
 
@@ -417,6 +420,14 @@ impl Request {
 	#[must_use]
 	pub(crate) fn keep_header(mut self, name: &'static str) -> Self {
 		self.kept.push(name);
+		self
+	}
+
+	/// Keeps what comes of the request out of the breaker and the app's health. For what is nice
+	/// to have, such as a picture: a page of broken ones must not cut off the reads that matter.
+	#[must_use]
+	pub(crate) const fn aside(mut self) -> Self {
+		self.aside = true;
 		self
 	}
 
@@ -505,6 +516,7 @@ impl fmt::Debug for Request {
 			.field("raw", &self.raw.is_some())
 			.field("accepted", &self.accepted)
 			.field("kept", &self.kept)
+			.field("aside", &self.aside)
 			.finish()
 	}
 }
@@ -656,6 +668,7 @@ impl Client {
 		finish: impl FnOnce(Response) -> Result<T, Error>,
 	) -> Result<T, Error> {
 		let inner = &*self.inner;
+		let aside = request.aside;
 		let mut flight = Flight {
 			client: inner,
 			class: request.class,
@@ -716,8 +729,12 @@ impl Client {
 		.map_err(|error| self.redact(error));
 
 		flight.outcome = Outcome::of(&result);
-		admission.record(signal(&result));
-		self.remember(&result);
+
+		// Dropped unrecorded, the admission gives the breaker's leave back
+		if !aside {
+			admission.record(signal(&result));
+			self.remember(&result);
+		}
 
 		result
 	}

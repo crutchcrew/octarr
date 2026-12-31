@@ -1,0 +1,76 @@
+---
+import ArrowDown from '@lucide/astro/icons/arrow-down'
+import Calendar from '@lucide/astro/icons/calendar'
+import Check from '@lucide/astro/icons/check'
+import CircleDashed from '@lucide/astro/icons/circle-dashed'
+import Clock from '@lucide/astro/icons/clock'
+import Contrast from '@lucide/astro/icons/contrast'
+import EyeOff from '@lucide/astro/icons/eye-off'
+import FolderInput from '@lucide/astro/icons/folder-input'
+import FolderX from '@lucide/astro/icons/folder-x'
+import Pause from '@lucide/astro/icons/pause'
+import TriangleAlert from '@lucide/astro/icons/triangle-exclamation-point'
+import X from '@lucide/astro/icons/x'
+import type { HTMLAttributes } from 'astro/types'
+
+import { type StatusGlyph, statusIconVariants, type StatusTone } from './status-icon.variants'
+
+interface Props extends HTMLAttributes<'span'> {
+	glyph: StatusGlyph
+	tone?: StatusTone
+	/* What it stands for, for a pointer and a screen reader. Leave it out where words say it. */
+	label?: string
+	/* How far along it is, from 0 to 1: drawn as a ring around it. */
+	progress?: number
+}
+
+const { glyph, tone, label, progress, class: className, ...props } = Astro.props
+
+const glyphs = {
+	alert: TriangleAlert,
+	arrow: ArrowDown,
+	blocked: FolderX,
+	calendar: Calendar,
+	check: Check,
+	clock: Clock,
+	cross: X,
+	folder: FolderInput,
+	gap: CircleDashed,
+	half: Contrast,
+	hidden: EyeOff,
+	pause: Pause,
+} satisfies Record<StatusGlyph, typeof Check>
+
+const Glyph = glyphs[glyph]
+---
+
+<span
+	data-slot="status-icon"
+	role={label === undefined ? undefined : 'img'}
+	aria-label={label}
+	aria-hidden={label === undefined ? 'true' : undefined}
+	title={label}
+	class={statusIconVariants({ tone, class: className })}
+	{...props}
+>
+	<Glyph stroke-width={2.5} aria-hidden="true" />
+	{progress !== undefined && (
+		<svg
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			stroke-width="2"
+			class="absolute inset-0 size-full! -rotate-90"
+			aria-hidden="true"
+		>
+			<circle cx="12" cy="12" r="11" class="opacity-25" />
+			<circle
+				cx="12"
+				cy="12"
+				r="11"
+				pathLength="100"
+				stroke-dasharray={`${Math.round(progress * 100)} 100`}
+			/>
+		</svg>
+	)}
+</span>

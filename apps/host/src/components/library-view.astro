@@ -1,0 +1,149 @@
+---
+import type { ContentAnswer } from '@octarr/core/api/healer-content'
+import type { Answer } from '@octarr/core/server/engine/transport'
+import { Alert } from '@octarr/ui/alert'
+import { ButtonLink } from '@octarr/ui/button'
+import { EmptyState } from '@octarr/ui/empty-state'
+import { Pagination } from '@octarr/ui/pagination'
+import { Shelf } from '@octarr/ui/shelf'
+
+import { type LiveTransfers } from '#/lib/flow'
+import { libraryHref, TABS } from '#/lib/library'
+
+import LibraryCard from './library-card.astro'
+import LibraryFilters from './library-filters.astro'
+import LibraryStale from './library-stale.astro'
+
+interface Props {
+	/* The titles asked for. */
+	library: Answer<ContentAnswer>
+	/* The library's query, as the page's address has it. */
+	query: URLSearchParams
+	live: LiveTransfers
+}
+
+const { library, query, live } = Astro.props
+
+const answer = library.ok ? library.data : null
+
+// Off: neither Sonarr nor Radarr is configured
+const off = !library.ok && library.status === 404
+
+// The engine leaves out an address's words it does not know, so what it read is what is current
+const asked = answer?.query
+
+const narrowed = asked !== undefined && (asked.status !== null || asked.q !== null)
+
+// The page may be at no tab in particular. Its links stay at the one it shows
+const here = new URLSearchParams(query)
+
+if (asked !== undefined) {
+	here.set('tab', asked.tab)
+}
+
+const unmatched = answer?.unmatchedDownloads ?? 0
+---
+
+<div class="flex flex-col gap-6" data-library>
+	{off && (
+		<EmptyState
+			title="No library yet"
+			description="Connect Sonarr for shows or Radarr for movies, and everything they manage shows up here."
+			class="rounded-2xl border border-dashed border-border"
+		>
+			<ButtonLink href="/apps?service=healer">Add an app</ButtonLink>
+		</EmptyState>
+	)}
+	{!library.ok && !off && (
+		<Alert variant="destructive" title="The library can't be shown">
+			{library.message}
+		</Alert>
+	)}
+	{answer !== null && answer.lastFullAt === null && (
+		<EmptyState
+			title="Reading your library"
+			description="The first read of Sonarr and Radarr takes a minute or two. This page fills in by itself."
+			class="rounded-2xl border border-dashed border-border"
+			data-library-reading
+		/>
+	)}
+	{answer !== null && asked !== undefined && answer.lastFullAt !== null && (
+		<>
+			{(answer.libraryStale || answer.queueStale) && <LibraryStale library={answer.libraryStale} />}
+			{(narrowed || answer.titles.length > 0 || answer.tabs.length > 1) && (
+				<div class="flex flex-col gap-3">
+					<nav
+						aria-label="Library"
+						class="flex min-h-10 flex-wrap items-center gap-x-6 gap-y-1 text-lg sm:pe-72"
+					>
+						{answer.tabs.map(({ tab, count, issues }) => (
+							<a
+								href={libraryHref(here, { tab })}
+								aria-current={tab === asked.tab ? 'page' : undefined}
+								class="relative rounded-sm font-semibold text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring aria-[current=page]:text-foreground"
+								data-tab={tab}
+							>
+								{TABS[tab]}{' '}
+								<span class="text-sm font-normal text-muted-foreground tabular-nums">{count}</span>
+								{issues > 0 && (
+									<span
+										class="absolute -end-2 top-1 size-1.5 rounded-full bg-destructive"
+										role="img"
+										aria-label={`${issues} with issues`}
+										title={`${issues} with issues`}
+									/>
+								)}
+							</a>
+						))}
+					</nav>
+					<LibraryFilters
+						filters={answer.statuses}
+						current={asked.status}
+						href={(status) => libraryHref(here, { status })}
+					/>
+				</div>
+			)}
+			{answer.titles.length > 0 ? (
+				<Shelf aria-label="Titles">
+					{answer.titles.map((title) => (
+						<LibraryCard {title} {live} filter={asked.status} />
+					))}
+				</Shelf>
+			) : (
+				<EmptyState
+					title={narrowed ? 'Nothing matches' : 'Nothing here yet'}
+					description={
+						narrowed
+							? `No title under ${TABS[asked.tab]} fits.`
+							: 'Titles you add in Sonarr or Radarr show up here.'
+					}
+					data-library-empty
+				>
+					{narrowed && (
+						<ButtonLink href={libraryHref(here, { status: null, q: null })} variant="outline">
+							{`Show all ${TABS[asked.tab]}`}
+						</ButtonLink>
+					)}
+				</EmptyState>
+			)}
+			{answer.pages > 1 && (
+				<Pagination
+					label="Library pages"
+					page={asked.page}
+					pageCount={answer.pages}
+					getHref={(page) => libraryHref(here, { page: page === 1 ? null : `${page}` })}
+				/>
+			)}
+			{unmatched > 0 && (
+				<p class="text-sm text-muted-foreground" data-unmatched>
+					{unmatched === 1
+						? '1 download matches nothing in the library.'
+						: `${unmatched} downloads match nothing in the library.`}{' '}
+					<a href="/healer/queue" class="font-medium text-accent hover:underline">
+						See the queue
+					</a>
+				</p>
+			)}
+		</>
+	)}
+</div>

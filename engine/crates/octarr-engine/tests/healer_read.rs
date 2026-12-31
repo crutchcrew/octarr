@@ -778,6 +778,31 @@ async fn no_read_route_of_the_healer_gives_away_a_credential() {
 		),
 		("/api/v1/healer/overview".to_owned(), StatusCode::OK),
 		("/api/v1/healer/library".to_owned(), StatusCode::OK),
+		("/api/v1/healer/content".to_owned(), StatusCode::OK),
+		(
+			"/api/v1/healer/content/sonarr/series/1".to_owned(),
+			StatusCode::OK,
+		),
+		(
+			format!("/api/v1/healer/content/{NTFY_USER}/movie/1"),
+			StatusCode::OK,
+		),
+		(
+			format!(
+				"/api/v1/healer/content?q={}",
+				encode(key_of("SONARR_API_KEY"))
+			),
+			StatusCode::OK,
+		),
+		("/api/v1/downloads/active".to_owned(), StatusCode::OK),
+		(
+			"/api/v1/healer/content/no-app/series/1".to_owned(),
+			StatusCode::NOT_FOUND,
+		),
+		(
+			"/api/v1/healer/poster/no-app/series/1".to_owned(),
+			StatusCode::NOT_FOUND,
+		),
 		("/api/v1/healer/queue".to_owned(), StatusCode::OK),
 		("/api/v1/healer/status".to_owned(), StatusCode::OK),
 		// The refusals say why, and nothing more

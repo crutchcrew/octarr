@@ -1,0 +1,12 @@
+---
+import Poster from './poster.astro'
+
+const picture =
+	"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 30'%3E%3Crect width='20' height='30' fill='%236d5bd0'/%3E%3Ccircle cx='10' cy='11' r='5' fill='%23fff'/%3E%3C/svg%3E"
+---
+
+<div class="flex gap-4">
+	<Poster title="Harbour Lights" src={picture} class="w-32" />
+	<Poster title="No picture yet" class="w-32" />
+	<Poster title="A picture that is gone" src="/missing.jpg" class="w-32" />
+</div>

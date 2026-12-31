@@ -68,7 +68,7 @@ test.describe('accounts', () => {
 		await page.getByRole('button', { name: 'Create account' }).click()
 
 		await expect(page).toHaveURL('/')
-		await expect(page.getByRole('heading', { name: 'Home' })).toBeVisible()
+		await expect(page.getByRole('heading', { name: 'Library' })).toBeVisible()
 		await expect(page.getByRole('link', { name: USERNAME })).toBeVisible()
 
 		const [cookie] = await page.context().cookies()
@@ -156,7 +156,7 @@ test.describe('accounts', () => {
 		await signIn(page, PASSWORD)
 
 		await expect(page).toHaveURL('/')
-		await expect(page.getByRole('heading', { name: 'Home' })).toBeVisible()
+		await expect(page.getByRole('heading', { name: 'Library' })).toBeVisible()
 
 		await context.close()
 	})
@@ -218,7 +218,7 @@ test.describe('accounts', () => {
 		// This device stays signed in; the other one is out
 		await page.goto('/')
 
-		await expect(page.getByRole('heading', { name: 'Home' })).toBeVisible()
+		await expect(page.getByRole('heading', { name: 'Library' })).toBeVisible()
 
 		await otherPage.goto('/')
 

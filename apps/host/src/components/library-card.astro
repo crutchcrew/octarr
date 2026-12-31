@@ -1,0 +1,79 @@
+---
+import type { ContentFilter, ContentTitle } from '@octarr/core/api/healer-content'
+import { ShelfItem } from '@octarr/ui/shelf'
+
+import type { LiveTransfers } from '#/lib/flow'
+import { titleHref, titleLine, titleSummary } from '#/lib/library'
+
+import LibraryDownloads from './library-downloads.astro'
+import LibraryFilters from './library-filters.astro'
+import LibraryPoster from './library-poster.astro'
+import LibrarySign from './library-sign.astro'
+
+interface Props {
+	title: ContentTitle
+	live: LiveTransfers
+	/* What the library is narrowed to: the title's page opens narrowed to the same. */
+	filter: ContentFilter | null
+}
+
+const { title, live, filter } = Astro.props
+
+const { downloads, more, reason } = titleSummary(title)
+
+// A show is only ever partly there as a whole, never one of its episodes
+const carried = title.kind === 'movie' || filter === 'partial' ? null : filter
+
+const href = titleHref(title, carried)
+---
+
+<ShelfItem
+	id={`title-${encodeURIComponent(title.app)}-${title.kind}-${title.id}`}
+	group="library"
+	name={title.title}
+	{href}
+	data-title={title.id}
+	data-kind={title.kind}
+	data-status={title.status}
+>
+	<LibraryPoster slot="face" {title} {live} />
+	<div class="flex flex-col gap-3 text-sm" data-title-panel>
+		<div>
+			<p class="text-muted-foreground">{titleLine(title)}</p>
+			{reason !== null && (
+				<p
+					class:list={[
+						'-ms-1 flex items-center',
+						title.issues > 0 ? 'text-destructive' : 'ps-1 text-muted-foreground',
+					]}
+					data-reason
+				>
+					{title.issues > 0 && <LibrarySign status="issues" silent />}
+					<span class="truncate" title={reason.text}>
+						{reason.text}
+					</span>
+					{reason.others > 0 && <span class="ps-1.5 tabular-nums">+{reason.others}</span>}
+				</p>
+			)}
+		</div>
+		{title.kind === 'series' && title.statuses.length > 0 && (
+			<LibraryFilters
+				filters={title.statuses}
+				href={(status) => titleHref(title, status)}
+				label={`Episodes of ${title.title}`}
+			/>
+		)}
+		<LibraryDownloads {downloads} {live} brief />
+		{more > 0 && (
+			<p class="text-xs text-muted-foreground">
+				{more === 1 ? 'And 1 more download' : `And ${more} more downloads`}
+			</p>
+		)}
+		<a
+			{href}
+			class="self-start rounded-sm font-medium text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+		>
+			{title.kind === 'series' ? 'Episodes' : 'Details'}
+		</a>
+	</div>
+</ShelfItem>

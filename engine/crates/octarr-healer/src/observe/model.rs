@@ -100,6 +100,8 @@ pub struct SeriesRecord {
 	pub id: i64,
 	/// The series lifecycle reported by Sonarr, independent of which episodes have files.
 	pub airing: &'static str,
+	/// How Sonarr numbers this series, including its anime designation.
+	pub series_type: &'static str,
 	pub title: String,
 	pub monitored: bool,
 	pub tvdb_id: i64,

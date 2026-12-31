@@ -1,0 +1,33 @@
+---
+import type { ContentTitle } from '@octarr/core/api/healer-content'
+import { Poster } from '@octarr/ui/poster'
+
+import { flowOf, type LiveTransfers, ringOf } from '#/lib/flow'
+import { posterSrc, unsaid } from '#/lib/library'
+
+import LibrarySign from './library-sign.astro'
+
+interface Props {
+	title: ContentTitle
+	live: LiveTransfers
+	/* Classes of the picture. */
+	class?: string
+}
+
+const { title, live, class: className } = Astro.props
+---
+
+<span class="relative block">
+	<Poster title={title.title} src={posterSrc(title)} class={className} />
+	<span class="absolute end-1.5 top-1.5 flex gap-1">
+		{unsaid({ status: title.status, issue: title.issues > 0 }) && (
+			<LibrarySign status="issues" class="bg-surface-raised" data-title-issues />
+		)}
+		<LibrarySign
+			status={title.status}
+			progress={ringOf(title.status, flowOf(title.downloads, live))}
+			class="bg-surface-raised"
+			data-title-status
+		/>
+	</span>
+</span>

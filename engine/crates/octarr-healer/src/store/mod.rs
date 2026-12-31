@@ -1111,26 +1111,7 @@ fn write_library(tx: &Transaction<'_>, app: &LibraryApp) -> Result<(), rusqlite:
 		tx.execute(&format!("DELETE FROM {table} WHERE app = ?1"), [&app.name])?;
 	}
 
-	let mut series = tx.prepare(
-		"INSERT INTO healer_series (app, id, item_series, title, monitored, tvdb_id, path,
-			runtime_minutes, quality_profile_id, airing)
-		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-	)?;
-	for one in &app.series {
-		series.execute(params![
-			app.name,
-			one.id,
-			count(crate::observe::model::item_id(app.instance, one.id)),
-			one.title,
-			flag(one.monitored),
-			one.tvdb_id,
-			one.path,
-			one.runtime_minutes,
-			one.quality_profile_id,
-			one.airing,
-		])?;
-	}
-	drop(series);
+	write_series(tx, app)?;
 
 	let mut episode = tx.prepare(
 		"INSERT INTO healer_episodes (app, id, series_id, season, number, title, air_date,
@@ -1292,6 +1273,32 @@ pub async fn webhook(
 		Ok::<_, DbError>(())
 	})
 	.await
+}
+
+fn write_series(tx: &Transaction<'_>, app: &LibraryApp) -> Result<(), rusqlite::Error> {
+	let mut series = tx.prepare(
+		"INSERT INTO healer_series (app, id, item_series, title, monitored, tvdb_id, path,
+			runtime_minutes, quality_profile_id, airing, series_type)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+	)?;
+	for one in &app.series {
+		series.execute(params![
+			app.name,
+			one.id,
+			count(crate::observe::model::item_id(app.instance, one.id)),
+			one.title,
+			flag(one.monitored),
+			one.tvdb_id,
+			one.path,
+			one.runtime_minutes,
+			one.quality_profile_id,
+			one.airing,
+			one.series_type,
+		])?;
+	}
+	drop(series);
+
+	Ok(())
 }
 
 #[cfg(test)]

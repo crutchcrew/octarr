@@ -48,6 +48,9 @@ fn write_the_api_types() -> Result<(), Box<dyn std::error::Error>> {
 	octarr_core::actions::OneTapAnswer::export_all(&config)?;
 	octarr_core::service::ServiceError::export_all(&config)?;
 	octarr_healer::HealerStatus::export_all(&config)?;
+	octarr_healer::content::answers::ContentAnswer::export_all(&config)?;
+	octarr_healer::content::answers::ContentDetail::export_all(&config)?;
+	octarr_downloads::active::ActiveAnswer::export_all(&config)?;
 	octarr_healer::web::answers::OverviewAnswer::export_all(&config)?;
 	octarr_healer::web::answers::LibraryAnswer::export_all(&config)?;
 	octarr_healer::web::preferences::Preferences::export_all(&config)?;

@@ -436,6 +436,7 @@ pub async fn start_on(listen: SocketAddr, state: RadarrState) -> io::Result<Mock
 	let state = Arc::new(Mutex::new(state));
 	let routes = settings_routes(Router::new())
 		.route("/api/v3/system/status", get(system_status))
+		.route("/api/v3/mediacover/{id}/{file}", get(poster))
 		.route("/api/v3/movie", get(movies))
 		.route(
 			"/api/v3/movie/{id}",
@@ -656,5 +657,14 @@ impl Settings for RadarrState {
 
 	fn records(&mut self) -> &mut Vec<Value> {
 		&mut self.movies
+	}
+}
+
+async fn poster(State(state): Shared, Path((id, _file)): Path<(i64, String)>) -> Response {
+	let known = lock(&state).movies.iter().any(|record| record["id"] == id);
+	if known {
+		crate::arr::poster()
+	} else {
+		not_found().await
 	}
 }

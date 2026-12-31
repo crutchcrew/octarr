@@ -17,6 +17,7 @@ import {
 	SERVICES,
 } from './tests/e2e/apps'
 import { DESIRED, DOWNLOAD_ACTIONS } from './tests/e2e/changed-apps'
+import { LIBRARY } from './tests/e2e/library'
 
 /** The code the suite types on the setup page. The server otherwise makes one up and logs it. */
 export const SETUP_CODE = 'e2e-setup-code'
@@ -172,6 +173,18 @@ const outcomes = server(15, {
 	...OUTCOME_PATHS,
 })
 
+// The library on Home, of movies and shows in every state, with downloads under way
+const library = server(17, { OCTARR_CONFIG_DIR: join(LIBRARY.dir, 'config'), ...LIBRARY.keys })
+
+/** The library spec's own mock apps, up before its engine. */
+const libraryMocks = {
+	reuseExistingServer: false,
+	stdout: 'pipe',
+	stderr: 'pipe',
+	command: `"${mockBinary}" "${join(LIBRARY.dir, 'mocks.json')}"`,
+	port: LIBRARY.ports.radarr,
+} as const
+
 /** The mock apps, up before the engines that read them. */
 const mocks = {
 	reuseExistingServer: false,
@@ -212,6 +225,7 @@ export default defineConfig({
 		project('desired', 'healer-desired.spec.ts', desired),
 		project('apps', 'apps.spec.ts', apps),
 		project('saved-apps', 'saved-apps.spec.ts', savedApps),
+		project('library', 'library.spec.ts', library),
 	],
 	webServer: [
 		accounts.webServer,
@@ -237,5 +251,7 @@ export default defineConfig({
 		savedApps.webServer,
 		outcomeMocks,
 		outcomes.webServer,
+		libraryMocks,
+		library.webServer,
 	],
 })

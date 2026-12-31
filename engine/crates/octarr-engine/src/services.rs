@@ -252,8 +252,9 @@ pub async fn mount(
 		.map_err(|problem| format!("cannot mount the services: {problem}"))?;
 	// A page may watch only a service that is there and on; any other name is dropped
 	events.watches().admit(services.admission());
-	// The download clients hear from octarr only while a Downloads page is open, and only as much
-	// as they may be asked: the downloads service probes them then, and the health job never
+	// The download clients hear from octarr only while Home or a Downloads page is open, and only
+	// as much as they may be asked: the downloads service probes them then, and the health job
+	// never
 	let apps = Arc::new(
 		AppRegistry::new(registry)?
 			.telling(events)
